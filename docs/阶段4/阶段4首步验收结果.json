@@ -1,0 +1,48 @@
+{
+  "date": "2026-12-10",
+  "step": "阶段4第1步：工具接口与任务副本",
+  "implementation": {
+    "module": "backend/src/migration_agent/tools.py",
+    "cli": "backend/src/migration_agent/cli.py",
+    "tests": "backend/tests/test_tools.py",
+    "capabilities": [
+      "structured file read and text search",
+      "bounded unified diff patch application",
+      "validation command with timeout, exit status, and bounded output",
+      "before/after file snapshots and unified diff",
+      "isolated directory copy with initial Git checkpoint",
+      "checkpoint creation and restore restricted to managed task copies"
+    ]
+  },
+  "validation": {
+    "tool_tests_passed": 9,
+    "existing_tests_passed": 48,
+    "ruff_check": "passed",
+    "ruff_format_check": "passed",
+    "formatted_python_files": 16,
+    "commands": [
+      "uv run --locked python --version",
+      "uv run --locked pytest",
+      "uv run --locked ruff check src tests scripts",
+      "uv run --locked ruff format --check src tests scripts"
+    ],
+    "full_suite": {
+      "collected": 57,
+      "passed": 57,
+      "failed": 0,
+      "failed_tests": []
+    }
+  },
+  "environment": {
+    "expected_python": "3.12.15",
+    "verified_python": "3.12.15",
+    "pytest": "9.2.0",
+    "uv_run": "passed in the normal local environment",
+    "verification_note": "Reverified on 2026-12-10 using the locked project environment with normal local permissions. Restricted execution still reports a cache access denial; the earlier conclusion that Python 3.12 was missing was incorrect. All 57 tests, including the three baseline-runner tests, passed."
+  },
+  "limitations": [
+    "Task copies and Git checkpoints isolate file changes from the input tree but do not sandbox command execution at the operating-system level.",
+    "A real Docker or equivalent worker with CPU, memory, disk, network, and lifecycle limits is still required before running untrusted repositories autonomously.",
+    "Full manually orchestrated migration on the registered Pydantic baseline remains the next stage-4 step."
+  ]
+}

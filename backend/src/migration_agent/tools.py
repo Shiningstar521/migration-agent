@@ -1,0 +1,801 @@
+"""Bounded, structured tools used by a migration task.
+
+The functions in this module deliberately do not know anything about an LLM.  They
+provide small, deterministic operations with explicit limits so that a future Agent
+can call them without receiving an unstructured shell transcript.
+"""
+
+from __future__ import annotations
+
+import difflib
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import tokenize
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, field
+from pathlib import Path, PurePosixPath
+
+
+class ToolError(Exception):
+    """An invalid tool request or a safely contained execution failure."""
+
+    def __init__(self, code: str, message: str, *, details: Mapping[str, object] | None = None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details = dict(details or {})
+
+
+@dataclass(frozen=True)
+class ToolErrorInfo:
+    code: str
+    message: str
+    details: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass
+class ToolResult:
+    """Stable envelope returned by every public tool operation."""
+
+    tool: str
+    ok: bool
+    data: dict[str, object] | None = None
+    error: ToolErrorInfo | None = None
+    schema_version: int = 1
+
+    def to_dict(self) -> dict[str, object]:
+        return asdict(self)
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict(), ensure_ascii=False, indent=2)
+
+
+MAX_READ_BYTES = 1_000_000
+MAX_INTERNAL_FILE_BYTES = 20_000_000
+MAX_SEARCH_FILES = 10_000
+MAX_SEARCH_MATCHES = 2_000
+MAX_COMMAND_ARGS = 128
+MAX_COMMAND_OUTPUT_BYTES = 2_000_000
+
+
+def _failure(tool: str, error: ToolError) -> ToolResult:
+    return ToolResult(
+        tool=tool,
+        ok=False,
+        error=ToolErrorInfo(error.code, error.message, error.details),
+    )
+
+
+def _success(tool: str, **data: object) -> ToolResult:
+    return ToolResult(tool=tool, ok=True, data=data)
+
+
+def _root(path: Path) -> Path:
+    resolved = path.expanduser().resolve()
+    if not resolved.is_dir():
+        raise ToolError("invalid_root", f"Directory does not exist: {resolved}")
+    return resolved
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+
+
+def _safe_path(root: Path, relative: str, *, allow_missing: bool = False) -> Path:
+    if not isinstance(relative, str) or not relative.strip():
+        raise ToolError("invalid_path", "A non-empty relative path is required.")
+    # Patch and search paths are always POSIX-style relative paths, even on Windows.
+    candidate_text = relative.replace("\\", "/")
+    candidate = PurePosixPath(candidate_text)
+    if candidate.is_absolute() or ".." in candidate.parts or ":" in candidate_text:
+        raise ToolError("path_escape", f"Path must stay inside the task root: {relative}")
+    target = (root / Path(*candidate.parts)).resolve()
+    if not target.is_relative_to(root):
+        raise ToolError("path_escape", f"Path must stay inside the task root: {relative}")
+    current = root
+    for part in candidate.parts:
+        current = current / part
+        if _is_link(current):
+            raise ToolError("unsafe_path", f"Symlinks and junctions are not allowed: {relative}")
+    if not allow_missing and not target.exists():
+        raise ToolError("missing_path", f"File does not exist: {relative}")
+    return target
+
+
+def _read_bytes(path: Path, max_bytes: int) -> bytes:
+    if not 1 <= max_bytes <= MAX_INTERNAL_FILE_BYTES:
+        raise ToolError(
+            "invalid_limit", f"max_bytes must be between 1 and {MAX_INTERNAL_FILE_BYTES}."
+        )
+    try:
+        with path.open("rb") as stream:
+            payload = stream.read(max_bytes + 1)
+    except OSError as error:
+        raise ToolError("read_error", f"Could not read {path.name}: {error}") from error
+    if len(payload) > max_bytes:
+        raise ToolError(
+            "byte_limit",
+            f"File exceeds the {max_bytes}-byte read limit.",
+            details={"required_bytes_at_least": len(payload)},
+        )
+    return payload
+
+
+def _decode(payload: bytes) -> tuple[str, str]:
+    try:
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(payload).readline)
+        return payload.decode(encoding), encoding
+    except (SyntaxError, UnicodeError, LookupError) as error:
+        raise ToolError("decode_error", f"Could not decode source bytes: {error}") from error
+
+
+def read_file(root: Path, relative: str, *, max_bytes: int = 200_000) -> ToolResult:
+    """Read one file without following links or crossing the root."""
+
+    try:
+        resolved_root = _root(root)
+        if not 1 <= max_bytes <= MAX_READ_BYTES:
+            raise ToolError("invalid_limit", f"max_bytes must be between 1 and {MAX_READ_BYTES}.")
+        target = _safe_path(resolved_root, relative)
+        if not target.is_file():
+            raise ToolError("not_file", f"Path is not a regular file: {relative}")
+        payload = _read_bytes(target, max_bytes)
+        text, encoding = _decode(payload)
+        return _success(
+            "read_file",
+            path=relative.replace("\\", "/"),
+            content=text,
+            encoding=encoding,
+            byte_count=len(payload),
+            sha256=hashlib.sha256(payload).hexdigest(),
+        )
+    except ToolError as error:
+        return _failure("read_file", error)
+
+
+def _iter_files(root: Path, glob: str | None) -> list[Path]:
+    paths: list[Path] = []
+    for directory, directories, files in os.walk(root, followlinks=False):
+        base = Path(directory)
+        directories[:] = sorted(
+            name
+            for name in directories
+            if not _is_link(base / name)
+            and name
+            not in {
+                ".git",
+                ".venv",
+                "venv",
+                "__pycache__",
+                ".cache",
+                ".pytest_cache",
+                ".ruff_cache",
+            }
+        )
+        for name in sorted(files):
+            path = base / name
+            if _is_link(path):
+                continue
+            relative = path.relative_to(root).as_posix()
+            relative_path = PurePosixPath(relative)
+            matches_glob = glob is None or relative_path.match(glob)
+            if glob is not None and glob.startswith("**/"):
+                matches_glob = matches_glob or relative_path.match(glob[3:])
+            if matches_glob:
+                paths.append(path)
+                if len(paths) > MAX_SEARCH_FILES:
+                    raise ToolError("file_limit", f"Search exceeds {MAX_SEARCH_FILES} files.")
+    return paths
+
+
+def search_text(
+    root: Path,
+    query: str,
+    *,
+    glob: str | None = "**/*.py",
+    regex: bool = False,
+    max_matches: int = 200,
+    max_file_bytes: int = 500_000,
+) -> ToolResult:
+    """Search source text and return bounded line/column/snippet matches."""
+
+    try:
+        resolved_root = _root(root)
+        if not query:
+            raise ToolError("invalid_query", "query must not be empty.")
+        if not 1 <= max_matches <= MAX_SEARCH_MATCHES:
+            raise ToolError(
+                "invalid_limit", f"max_matches must be between 1 and {MAX_SEARCH_MATCHES}."
+            )
+        pattern = re.compile(query) if regex else None
+        matches: list[dict[str, object]] = []
+        skipped: list[dict[str, object]] = []
+        for path in _iter_files(resolved_root, glob):
+            relative = path.relative_to(resolved_root).as_posix()
+            try:
+                payload = _read_bytes(path, max_file_bytes)
+                text, _ = _decode(payload)
+            except ToolError as error:
+                skipped.append({"path": relative, "reason": error.code})
+                continue
+            for line_number, line in enumerate(text.splitlines(), 1):
+                found = pattern.search(line) if pattern else (query in line)
+                if not found:
+                    continue
+                column = found.start() + 1 if pattern else line.index(query) + 1
+                matches.append(
+                    {"path": relative, "line": line_number, "column": column, "text": line}
+                )
+                if len(matches) >= max_matches:
+                    return _success(
+                        "search_text",
+                        query=query,
+                        regex=regex,
+                        truncated=True,
+                        matches=matches,
+                        skipped=skipped,
+                    )
+        return _success(
+            "search_text",
+            query=query,
+            regex=regex,
+            truncated=False,
+            matches=matches,
+            skipped=skipped,
+        )
+    except (ToolError, re.error) as error:
+        if isinstance(error, re.error):
+            error = ToolError("invalid_regex", str(error))
+        return _failure("search_text", error)
+
+
+@dataclass(frozen=True)
+class _Hunk:
+    old_start: int
+    old_count: int
+    new_start: int
+    new_count: int
+    lines: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _PatchFile:
+    old_path: str | None
+    new_path: str | None
+    hunks: tuple[_Hunk, ...]
+
+
+def _patch_path(value: str) -> str | None:
+    value = value.split("\t", 1)[0].strip()
+    if value == "/dev/null":
+        return None
+    if value.startswith("a/") or value.startswith("b/"):
+        value = value[2:]
+    # A patch cannot name a Windows drive or use an escaping segment.
+    candidate = PurePosixPath(value.replace("\\", "/"))
+    if candidate.is_absolute() or ".." in candidate.parts or ":" in value or not value:
+        raise ToolError("path_escape", f"Patch path is not a safe relative path: {value}")
+    return "/".join(candidate.parts)
+
+
+def _parse_patch(patch: str) -> tuple[_PatchFile, ...]:
+    lines = patch.splitlines(keepends=True)
+    if not lines:
+        raise ToolError("invalid_patch", "Patch is empty.")
+    files: list[_PatchFile] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if line.startswith("*** Begin Patch") or line.startswith("*** End Patch"):
+            index += 1
+            continue
+        if not line.startswith("--- "):
+            index += 1
+            continue
+        if index + 1 >= len(lines) or not lines[index + 1].startswith("+++ "):
+            raise ToolError("invalid_patch", "Each patch file needs --- and +++ headers.")
+        old_path = _patch_path(line[4:])
+        new_path = _patch_path(lines[index + 1][4:])
+        if old_path is None and new_path is None:
+            raise ToolError("invalid_patch", "A patch file cannot delete and add /dev/null.")
+        index += 2
+        hunks: list[_Hunk] = []
+        while index < len(lines) and not lines[index].startswith("--- "):
+            if not lines[index].startswith("@@ "):
+                index += 1
+                continue
+            match = re.match(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", lines[index])
+            if not match:
+                raise ToolError("invalid_patch", f"Invalid hunk header: {lines[index].rstrip()}")
+            old_start, old_count, new_start, new_count = match.groups()
+            old_count = int(old_count or 1)
+            new_count = int(new_count or 1)
+            index += 1
+            hunk_lines: list[str] = []
+            old_seen = new_seen = 0
+            while index < len(lines) and not lines[index].startswith(("@@ ", "--- ")):
+                hunk_line = lines[index]
+                if hunk_line.startswith("\\ No newline at end of file"):
+                    index += 1
+                    continue
+                if not hunk_line or hunk_line[0] not in " +-":
+                    raise ToolError("invalid_patch", "Hunk lines must begin with space, +, or -.")
+                hunk_lines.append(hunk_line)
+                if hunk_line[0] in " -":
+                    old_seen += 1
+                if hunk_line[0] in " +":
+                    new_seen += 1
+                index += 1
+            if old_seen != old_count or new_seen != new_count:
+                raise ToolError(
+                    "invalid_patch",
+                    "Hunk line counts do not match the hunk header.",
+                    details={
+                        "old_expected": old_count,
+                        "old_seen": old_seen,
+                        "new_expected": new_count,
+                        "new_seen": new_seen,
+                    },
+                )
+            hunks.append(
+                _Hunk(int(old_start), old_count, int(new_start), new_count, tuple(hunk_lines))
+            )
+        if not hunks:
+            raise ToolError("invalid_patch", "Each patch file needs at least one hunk.")
+        if old_path is None:
+            assert new_path is not None
+        if new_path is None:
+            assert old_path is not None
+        files.append(_PatchFile(old_path, new_path, tuple(hunks)))
+    if not files:
+        raise ToolError("invalid_patch", "No unified-diff file headers were found.")
+    return tuple(files)
+
+
+def _apply_file_patch(root: Path, patch_file: _PatchFile) -> tuple[str, bytes | None]:
+    old_target = _safe_path(root, patch_file.old_path) if patch_file.old_path else None
+    new_target = (
+        _safe_path(root, patch_file.new_path, allow_missing=True) if patch_file.new_path else None
+    )
+    if old_target is not None and (not old_target.is_file() or _is_link(old_target)):
+        raise ToolError(
+            "invalid_target", f"Patch source is not a regular file: {patch_file.old_path}"
+        )
+    if new_target is not None:
+        parent = new_target.parent
+        if not parent.is_dir():
+            raise ToolError(
+                "missing_parent",
+                f"Patch destination directory does not exist: {patch_file.new_path}",
+            )
+    original = b"" if old_target is None else _read_bytes(old_target, MAX_READ_BYTES)
+    text, encoding = _decode(original) if original else ("", "utf-8")
+    source_lines = text.splitlines(keepends=True)
+    newline = "\r\n" if "\r\n" in text else "\n"
+    output: list[str] = []
+    cursor = 0
+    for hunk in patch_file.hunks:
+        start = max(hunk.old_start - 1, 0)
+        if start < cursor or start > len(source_lines):
+            raise ToolError("patch_mismatch", f"Hunk starts outside {patch_file.old_path}.")
+        output.extend(source_lines[cursor:start])
+        cursor = start
+        for line in hunk.lines:
+            marker, content = line[0], line[1:]
+            if marker == " ":
+                if cursor >= len(source_lines) or source_lines[cursor].rstrip(
+                    "\r\n"
+                ) != content.rstrip("\r\n"):
+                    raise ToolError(
+                        "patch_mismatch", f"Context does not match {patch_file.old_path}."
+                    )
+                output.append(source_lines[cursor])
+                cursor += 1
+            elif marker == "-":
+                if cursor >= len(source_lines) or source_lines[cursor].rstrip(
+                    "\r\n"
+                ) != content.rstrip("\r\n"):
+                    raise ToolError(
+                        "patch_mismatch", f"Removal does not match {patch_file.old_path}."
+                    )
+                cursor += 1
+            else:
+                output.append(content[:-1] + newline if content.endswith("\n") else content)
+    output.extend(source_lines[cursor:])
+    new_bytes = "".join(output).encode(encoding)
+    target = new_target or old_target
+    assert target is not None
+    return target.relative_to(root).as_posix(), None if new_target is None else new_bytes
+
+
+def apply_patch(root: Path, patch: str) -> ToolResult:
+    """Validate and apply a small unified diff, refusing unsafe paths and mismatches."""
+
+    try:
+        resolved_root = _root(root)
+        if not _is_task_repository(resolved_root):
+            raise ToolError(
+                "not_task_repository", "Patches can only be applied to a managed task copy."
+            )
+        patch_files = _parse_patch(patch)
+        changes: list[tuple[Path, bytes | None, str]] = []
+        seen: set[str] = set()
+        for patch_file in patch_files:
+            relative, payload = _apply_file_patch(resolved_root, patch_file)
+            if relative in seen:
+                raise ToolError(
+                    "duplicate_path", f"Patch contains the file more than once: {relative}"
+                )
+            seen.add(relative)
+            target = _safe_path(resolved_root, relative, allow_missing=True)
+            if (
+                patch_file.old_path is not None
+                and patch_file.new_path is not None
+                and patch_file.old_path != patch_file.new_path
+            ):
+                raise ToolError(
+                    "unsupported_rename", "File renames are not supported by this patch tool."
+                )
+            changes.append((target, payload, relative))
+        for target, payload, _ in changes:
+            if payload is None:
+                if target.exists():
+                    target.unlink()
+            else:
+                target.parent.mkdir(parents=False, exist_ok=True)
+                fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+                try:
+                    with os.fdopen(fd, "wb") as stream:
+                        stream.write(payload)
+                    os.replace(temporary, target)
+                finally:
+                    if os.path.exists(temporary):
+                        os.unlink(temporary)
+        return _success("apply_patch", changed_files=[relative for _, _, relative in changes])
+    except ToolError as error:
+        return _failure("apply_patch", error)
+
+
+def _truncate(data: bytes, max_bytes: int) -> tuple[str, bool]:
+    truncated = len(data) > max_bytes
+    payload = data[:max_bytes]
+    return payload.decode("utf-8", errors="replace"), truncated
+
+
+def _drain_output(stream, storage: bytearray, limit: int) -> None:
+    while chunk := stream.read(8_192):
+        remaining = limit + 1 - len(storage)
+        if remaining > 0:
+            storage.extend(chunk[:remaining])
+
+
+def run_validation(
+    root: Path,
+    command: Sequence[str],
+    *,
+    timeout_seconds: float = 120,
+    max_output_bytes: int = 200_000,
+    env: Mapping[str, str] | None = None,
+) -> ToolResult:
+    """Run one non-shell validation command inside the task root."""
+
+    try:
+        resolved_root = _root(root)
+        if not _is_task_repository(resolved_root):
+            raise ToolError(
+                "not_task_repository", "Validation commands can only run in a managed task copy."
+            )
+        if not command or not all(isinstance(item, str) and item for item in command):
+            raise ToolError(
+                "invalid_command", "command must contain at least one non-empty argument."
+            )
+        if len(command) > MAX_COMMAND_ARGS:
+            raise ToolError(
+                "argument_limit", f"command cannot contain more than {MAX_COMMAND_ARGS} arguments."
+            )
+        if not 0.1 <= timeout_seconds <= 3_600:
+            raise ToolError("invalid_timeout", "timeout_seconds must be between 0.1 and 3600.")
+        if not 1 <= max_output_bytes <= MAX_COMMAND_OUTPUT_BYTES:
+            raise ToolError(
+                "invalid_limit",
+                f"max_output_bytes must be between 1 and {MAX_COMMAND_OUTPUT_BYTES}.",
+            )
+        process_env = os.environ.copy()
+        if env:
+            process_env.update({str(key): str(value) for key, value in env.items()})
+        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        process = subprocess.Popen(
+            list(command),
+            cwd=resolved_root,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=process_env,
+            shell=False,
+            creationflags=creationflags,
+            start_new_session=(os.name != "nt"),
+        )
+        stdout_buffer = bytearray()
+        stderr_buffer = bytearray()
+        readers = [
+            threading.Thread(
+                target=_drain_output,
+                args=(process.stdout, stdout_buffer, max_output_bytes),
+                daemon=True,
+            ),
+            threading.Thread(
+                target=_drain_output,
+                args=(process.stderr, stderr_buffer, max_output_bytes),
+                daemon=True,
+            ),
+        ]
+        for reader in readers:
+            reader.start()
+        timed_out = False
+        try:
+            process.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            if os.name == "nt":
+                try:
+                    subprocess.run(
+                        ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                        capture_output=True,
+                        timeout=10,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            else:
+                try:
+                    os.killpg(process.pid, 9)
+                except ProcessLookupError:
+                    pass
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+        for reader in readers:
+            reader.join()
+        stdout = bytes(stdout_buffer)
+        stderr = bytes(stderr_buffer)
+        out_text, out_truncated = _truncate(stdout, max_output_bytes)
+        err_text, err_truncated = _truncate(stderr, max_output_bytes)
+        return _success(
+            "run_validation",
+            command=list(command),
+            returncode=process.returncode,
+            timed_out=timed_out,
+            passed=process.returncode == 0 and not timed_out,
+            stdout=out_text,
+            stderr=err_text,
+            stdout_truncated=out_truncated,
+            stderr_truncated=err_truncated,
+        )
+    except (ToolError, OSError) as error:
+        if isinstance(error, OSError):
+            error = ToolError("spawn_error", str(error), details={"command": list(command)})
+        return _failure("run_validation", error)
+
+
+@dataclass(frozen=True)
+class FileSnapshot:
+    files: dict[str, str]
+    contents: dict[str, bytes] = field(repr=False)
+
+
+def capture_snapshot(
+    root: Path, *, max_files: int = 20_000, max_bytes: int = 20_000_000
+) -> FileSnapshot:
+    """Capture regular files for deterministic before/after diffs."""
+
+    resolved_root = _root(root)
+    contents: dict[str, bytes] = {}
+    total = 0
+    for path in _iter_files(resolved_root, None):
+        relative = path.relative_to(resolved_root).as_posix()
+        if len(contents) >= max_files:
+            raise ToolError("file_limit", f"Snapshot exceeds {max_files} files.")
+        payload = _read_bytes(path, max_bytes)
+        total += len(payload)
+        if total > max_bytes:
+            raise ToolError("byte_limit", f"Snapshot exceeds {max_bytes} bytes.")
+        contents[relative] = payload
+    hashes = {name: hashlib.sha256(payload).hexdigest() for name, payload in contents.items()}
+    return FileSnapshot(hashes, contents)
+
+
+def generate_diff(root: Path, before: FileSnapshot, *, context_lines: int = 3) -> ToolResult:
+    """Generate a unified diff against a captured snapshot, including new/deleted files."""
+
+    try:
+        if context_lines < 0 or context_lines > 20:
+            raise ToolError("invalid_limit", "context_lines must be between 0 and 20.")
+        resolved_root = _root(root)
+        after = capture_snapshot(resolved_root)
+        names = sorted(set(before.contents) | set(after.contents))
+        patches: list[str] = []
+        changed_files: list[str] = []
+        for name in names:
+            old = (
+                before.contents.get(name, b"")
+                .decode("utf-8", errors="replace")
+                .splitlines(keepends=True)
+            )
+            new = (
+                after.contents.get(name, b"")
+                .decode("utf-8", errors="replace")
+                .splitlines(keepends=True)
+            )
+            if old == new and (name in before.contents) == (name in after.contents):
+                continue
+            changed_files.append(name)
+            patches.extend(
+                difflib.unified_diff(
+                    old, new, fromfile=f"a/{name}", tofile=f"b/{name}", n=context_lines
+                )
+            )
+        return _success("generate_diff", changed_files=changed_files, patch="".join(patches))
+    except ToolError as error:
+        return _failure("generate_diff", error)
+
+
+TASK_EXCLUDES = {
+    ".git",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    "node_modules",
+    "work",
+    "artifacts",
+    "build",
+    "dist",
+}
+
+
+def _git(directory: Path, *arguments: str, timeout: float = 30) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(directory), *arguments],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except FileNotFoundError as error:
+        raise ToolError(
+            "git_unavailable", "Git is not installed or is not available on PATH."
+        ) from error
+    except subprocess.TimeoutExpired as error:
+        raise ToolError("git_timeout", "Git did not finish within the allowed time.") from error
+    if result.returncode:
+        raise ToolError("git_error", result.stderr.strip() or "Git command failed.")
+    return result.stdout.strip()
+
+
+def _is_task_repository(root: Path) -> bool:
+    return (root / ".git").exists() and (root.parent / "task.json").is_file()
+
+
+def create_task_workspace(source: Path, workspace_root: Path) -> ToolResult:
+    """Copy a repository into a managed task directory and create its baseline commit."""
+
+    task_dir: Path | None = None
+    try:
+        source_root = _root(source)
+        tasks_root = workspace_root.expanduser().resolve()
+        if tasks_root == source_root or tasks_root.is_relative_to(source_root):
+            raise ToolError(
+                "unsafe_workspace", "Task workspaces must be outside the source repository."
+            )
+        tasks_root.mkdir(parents=True, exist_ok=True)
+        task_id = uuid.uuid4().hex
+        task_dir = tasks_root / task_id
+        repository = task_dir / "repo"
+        repository.mkdir(parents=True)
+        total_bytes = 0
+        file_count = 0
+        for directory, directories, files in os.walk(source_root, followlinks=False):
+            base = Path(directory)
+            relative_dir = base.relative_to(source_root)
+            directories[:] = sorted(
+                name
+                for name in directories
+                if name not in TASK_EXCLUDES and not _is_link(base / name)
+            )
+            destination_dir = repository / relative_dir
+            destination_dir.mkdir(parents=True, exist_ok=True)
+            for name in sorted(files):
+                source_file = base / name
+                if _is_link(source_file) or not source_file.is_file():
+                    continue
+                file_count += 1
+                if file_count > 20_000:
+                    raise ToolError("file_limit", "Source repository exceeds 20,000 copied files.")
+                payload = _read_bytes(source_file, 20_000_000)
+                total_bytes += len(payload)
+                if total_bytes > 1_000_000_000:
+                    raise ToolError(
+                        "byte_limit", "Source repository exceeds 1,000,000,000 copied bytes."
+                    )
+                shutil.copyfile(source_file, destination_dir / name)
+        metadata = {"task_id": task_id, "source": str(source_root), "repository": "repo"}
+        (task_dir / "task.json").write_text(
+            json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        _git(repository, "init", "--quiet", "--initial-branch=main")
+        _git(repository, "config", "user.name", "Migration Agent")
+        _git(repository, "config", "user.email", "migration-agent@localhost")
+        _git(repository, "config", "core.autocrlf", "false")
+        _git(repository, "add", "--all")
+        _git(repository, "commit", "--quiet", "-m", "Initial isolated task snapshot")
+        checkpoint = _git(repository, "rev-parse", "HEAD")
+        return _success(
+            "create_task_workspace",
+            task_id=task_id,
+            source=str(source_root),
+            task_directory=str(task_dir),
+            repository=str(repository),
+            initial_checkpoint=checkpoint,
+            copied_files=file_count,
+            copied_bytes=total_bytes,
+        )
+    except ToolError as error:
+        if task_dir is not None and task_dir.exists():
+            shutil.rmtree(task_dir, ignore_errors=True)
+        return _failure("create_task_workspace", error)
+    except OSError as error:
+        if task_dir is not None and task_dir.exists():
+            shutil.rmtree(task_dir, ignore_errors=True)
+        return _failure("create_task_workspace", ToolError("copy_error", str(error)))
+
+
+def create_checkpoint(
+    repository: Path, *, message: str = "Migration task checkpoint"
+) -> ToolResult:
+    """Commit the current task copy as a local recovery point."""
+
+    try:
+        root = _root(repository)
+        if not _is_task_repository(root):
+            raise ToolError("not_task_repository", "Repository is not a managed task copy.")
+        if not message.strip() or len(message) > 200:
+            raise ToolError(
+                "invalid_message", "Checkpoint message must contain 1 to 200 characters."
+            )
+        _git(root, "add", "--all")
+        status = _git(root, "status", "--porcelain")
+        if status:
+            _git(root, "commit", "--quiet", "-m", message)
+        checkpoint = _git(root, "rev-parse", "HEAD")
+        return _success("create_checkpoint", checkpoint=checkpoint, changed=bool(status))
+    except ToolError as error:
+        return _failure("create_checkpoint", error)
+
+
+def restore_checkpoint(repository: Path, checkpoint: str) -> ToolResult:
+    """Restore only a managed task copy to one of its existing checkpoints."""
+
+    try:
+        root = _root(repository)
+        if not _is_task_repository(root):
+            raise ToolError("not_task_repository", "Repository is not a managed task copy.")
+        if not re.fullmatch(r"[0-9a-fA-F]{7,40}", checkpoint):
+            raise ToolError("invalid_checkpoint", "checkpoint must be a hexadecimal Git commit id.")
+        resolved = _git(root, "rev-parse", "--verify", f"{checkpoint}^{{commit}}")
+        _git(root, "reset", "--hard", resolved)
+        _git(root, "clean", "-fd")
+        return _success("restore_checkpoint", checkpoint=resolved)
+    except ToolError as error:
+        return _failure("restore_checkpoint", error)

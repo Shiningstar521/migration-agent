@@ -1,0 +1,142 @@
+{
+  "date": "2026-12-10",
+  "historical_commit": "9c47b84e2af9dcca70c349e7567808d7ea5fc9c6",
+  "results": [
+    {
+      "report": "pagination-cross-file.json",
+      "schema_version": 2,
+      "complete": true,
+      "scanned_files": 88,
+      "findings": 41,
+      "models": 43,
+      "import_links": 663,
+      "context_files": 79,
+      "test_context_files": 32,
+      "resolved_model_candidates": 0,
+      "diagnostics": []
+    },
+    {
+      "report": "sample-cross-file.json",
+      "schema_version": 2,
+      "complete": true,
+      "scanned_files": 3,
+      "findings": 7,
+      "models": 2,
+      "import_links": 3,
+      "context_files": 2,
+      "test_context_files": 0,
+      "resolved_model_candidates": 3,
+      "diagnostics": []
+    }
+  ],
+  "sample_service_findings": [
+    {
+      "path": "sample_app/service.py",
+      "line": 5,
+      "column": 12,
+      "rule": "model-method",
+      "symbol": "Customer.parse_obj(data).dict",
+      "confidence": "resolved_model",
+      "message": "Review model_dump for sample_app.models.Customer.",
+      "reference": "https://docs.pydantic.dev/2.10/migration/",
+      "evidence": [
+        {
+          "path": "sample_app/service.py",
+          "line": 1,
+          "symbol": "sample_app.models.Customer",
+          "role": "import"
+        },
+        {
+          "path": "sample_app/models.py",
+          "line": 6,
+          "symbol": "sample_app.models.Customer",
+          "role": "definition"
+        },
+        {
+          "path": "sample_app/models.py",
+          "line": 3,
+          "symbol": "pydantic.BaseModel",
+          "role": "import"
+        }
+      ]
+    },
+    {
+      "path": "sample_app/service.py",
+      "line": 5,
+      "column": 12,
+      "rule": "model-method",
+      "symbol": "Customer.parse_obj",
+      "confidence": "resolved_model",
+      "message": "Review model_validate for sample_app.models.Customer.",
+      "reference": "https://docs.pydantic.dev/2.10/migration/",
+      "evidence": [
+        {
+          "path": "sample_app/service.py",
+          "line": 1,
+          "symbol": "sample_app.models.Customer",
+          "role": "import"
+        },
+        {
+          "path": "sample_app/models.py",
+          "line": 6,
+          "symbol": "sample_app.models.Customer",
+          "role": "definition"
+        },
+        {
+          "path": "sample_app/models.py",
+          "line": 3,
+          "symbol": "pydantic.BaseModel",
+          "role": "import"
+        }
+      ]
+    },
+    {
+      "path": "sample_app/service.py",
+      "line": 9,
+      "column": 13,
+      "rule": "model-method",
+      "symbol": "Purchase.parse_obj",
+      "confidence": "resolved_model",
+      "message": "Review model_validate for sample_app.models.Purchase.",
+      "reference": "https://docs.pydantic.dev/2.10/migration/",
+      "evidence": [
+        {
+          "path": "sample_app/service.py",
+          "line": 1,
+          "symbol": "sample_app.models.Purchase",
+          "role": "import"
+        },
+        {
+          "path": "sample_app/models.py",
+          "line": 24,
+          "symbol": "sample_app.models.Purchase",
+          "role": "definition"
+        },
+        {
+          "path": "sample_app/models.py",
+          "line": 3,
+          "symbol": "pydantic.BaseModel",
+          "role": "import"
+        }
+      ]
+    }
+  ],
+  "validation": {
+    "pytest_passed": 42,
+    "ruff_check": "passed",
+    "ruff_format_check": "passed"
+  },
+  "input_integrity": [
+    {
+      "task": "sample",
+      "python_files": 3,
+      "matches_registered_baseline": true
+    },
+    {
+      "task": "pagination",
+      "python_files": 88,
+      "matches_registered_baseline": true
+    }
+  ],
+  "report_status": "Reused successful reports from before interruption; final tests passed and input Python hashes match the registered baseline. A redundant refresh was not executed because automatic permission approval timed out."
+}

@@ -1,0 +1,29 @@
+# Project environment and generated data
+.venv/
+.cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+artifacts/
+work/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+.coverage
+htmlcov/
+
+# Editor-local settings
+.idea/
+.vscode/
+
+# Keep the registered target environment even if a global rule ignores target/.
+!backend/benchmarks/pydantic-v2/environments/target/
+!backend/benchmarks/pydantic-v2/environments/target/pyproject.toml
+!backend/benchmarks/pydantic-v2/environments/target/uv.lock

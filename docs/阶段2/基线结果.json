@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "run": "20261209T135032Z-753a405a",
+  "status": "completed",
+  "platform": "Windows-11-10.0.22631-SP0",
+  "driver_python": "3.12.15 (main, Oct 14 2026, 01:08:45) [MSC v.1944 64 bit (AMD64)]",
+  "environment_locks": {
+    "source": "e63298f59c3b62ca74c577734f09f92a01cc3755ca578ad202e1ef268c73f15c",
+    "target": "ba15dbc48798bc831ca0a2719382ae37aeed2d77b4448feb580a15ff183c04c4",
+    "codemod": "b8ed6025fceb8e6ba8a2fd081fffd8cd0d1bd9ea0795800ce737935ef63f4cc8"
+  },
+  "acceptance_hashes": {
+    "test_pagination_contract.py": "12a9d753ede4b897492c3c438935856ae96f9ff5ab8341764818bc7335a83643",
+    "test_sample_contract.py": "c600c0b5c169f2e43239a6da6f574a16518378784261d7eeb80fcf62c8a50b70"
+  },
+  "acceptance_unchanged": true,
+  "fixture_unchanged": true,
+  "tasks": [
+    {
+      "task": "sample",
+      "origin": {
+        "kind": "constructed_fixture",
+        "hashes": {
+          "sample_app\\__init__.py": "d966e9b6e4a786c3e915f4dbb657944f09f863f32781074ef2d603f7fa4835a6",
+          "sample_app\\models.py": "3fe0e76569d7c8d32bd08ad24ba6b4459bfd46eade2b334ff9b59c7c6fcf5830",
+          "sample_app\\service.py": "57c504b74e8091a7bf7818668405cc703a4dff46156163e25f9330361333cdf7"
+        }
+      },
+      "original_unchanged": true,
+      "conversion_returncode": 0,
+      "results": {
+        "source": {
+          "status": "passed",
+          "returncode": 0,
+          "tests": 10,
+          "failures": 0,
+          "collection_errors": null,
+          "seconds": 1.094
+        },
+        "direct_upgrade": {
+          "status": "verification_failed",
+          "returncode": 1,
+          "tests": 10,
+          "failures": 2,
+          "collection_errors": null,
+          "seconds": 1.421
+        },
+        "codemod": {
+          "status": "passed",
+          "returncode": 0,
+          "tests": 10,
+          "failures": 0,
+          "collection_errors": null,
+          "seconds": 1.188
+        }
+      }
+    },
+    {
+      "task": "pagination",
+      "origin": {
+        "kind": "historical_repository",
+        "url": "https://github.com/uriyyo/fastapi-pagination.git",
+        "commit": "9c47b84e2af9dcca70c349e7567808d7ea5fc9c6",
+        "archive_url": "https://codeload.github.com/uriyyo/fastapi-pagination/zip/9c47b84e2af9dcca70c349e7567808d7ea5fc9c6",
+        "archive_sha256": "d19b662e36a736f33395d16f83ff166570654a8fa8abe343be388b1a745fbbe6",
+        "scope": "core pagination, independent contract; optional integrations excluded"
+      },
+      "original_unchanged": true,
+      "conversion_returncode": 0,
+      "results": {
+        "source": {
+          "status": "passed",
+          "returncode": 0,
+          "tests": 8,
+          "failures": 0,
+          "collection_errors": null,
+          "seconds": 1.735
+        },
+        "direct_upgrade": {
+          "status": "collection_error",
+          "returncode": 2,
+          "tests": 0,
+          "failures": 0,
+          "collection_errors": 1,
+          "seconds": 1.937
+        },
+        "codemod": {
+          "status": "collection_error",
+          "returncode": 2,
+          "tests": 0,
+          "failures": 0,
+          "collection_errors": 1,
+          "seconds": 1.969
+        }
+      }
+    }
+  ],
+  "raw_artifact_directory": "backend/artifacts/baselines/20261209T135032Z-753a405a"
+}
