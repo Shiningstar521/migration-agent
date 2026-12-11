@@ -235,6 +235,40 @@
       "source_unchanged": true,
       "finished_at": "2026-12-11T12:31:24.320182+00:00",
       "note": "The model stopped naturally on execute turn 10 after returning no tool calls, so it was not truncated by the turn limit. It used 11 of 12 model calls and the Annotated/AfterValidator approach for per-item tag normalization."
+    },
+    "human_handoff_demo": {
+      "status": "plan_rejected",
+      "stop_reason": "plan_rejected",
+      "task_directory": "backend/work/agent-tasks/a01f07a8a20f46bd8301069555f2a492",
+      "confirmed": false,
+      "changed_files": [],
+      "validation": null,
+      "checkpoint": null,
+      "usage": {
+        "model_calls": 1,
+        "tool_calls": 0,
+        "total_tokens": 2385,
+        "elapsed_seconds": 10.922
+      },
+      "source_unchanged": true,
+      "note": "The CLI printed the plan and the actual acceptance configuration; the user answered n, so no edit or validation ran."
+    },
+    "budget_exhaustion_demo": {
+      "status": "budget_exhausted",
+      "stop_reason": "model_call_limit",
+      "task_directory": "backend/work/agent-tasks/68d03fa30e62426c87359823b8c9a812",
+      "confirmed": false,
+      "changed_files": [],
+      "validation": null,
+      "checkpoint": null,
+      "usage": {
+        "model_calls": 0,
+        "tool_calls": 0,
+        "total_tokens": 0,
+        "elapsed_seconds": 0.015
+      },
+      "source_unchanged": true,
+      "note": "max_model_calls=0 stopped before the first model request; no network call was made."
     }
   },
   "notes": [
@@ -247,9 +281,7 @@
     "The host-mode validation emitted a harmless VIRTUAL_ENV mismatch warning because the backend venv is active while uv runs the target project."
   ],
   "next": [
-    "Add a plan-rejection demonstration and record the human handoff result.",
-    "Add explicit budget-exhaustion and repeated-tool-failure demonstrations.",
-    "Tune prompts and context trimming based on the real trace.",
-    "Then enter stage 6 for persistence, interrupts and task scheduling."
+    "Stage 5 acceptance is complete: real success, plan rejection, budget exhaustion and tool failure are recorded.",
+    "Enter stage 6: task persistence, LangGraph interrupt/resume and background scheduling."
   ]
 }

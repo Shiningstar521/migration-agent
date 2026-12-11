@@ -2,7 +2,7 @@
 
 更新日期为 2026-12-11。阶段 5 的目标是完成一个命令行可运行的单任务迁移 Agent：模型读取结构化工具结果，提出计划，等待人工确认，执行修改，依据独立验收结果修复或结束，并记录调用预算与完整轨迹。
 
-本步已完成模型客户端、工具协议、LangGraph 图和本地确定性回放，并使用 `deepseek-flash` 完成真实鉴权、工具调用和固定样例迁移。下一步补充计划拒绝、预算耗尽和修复失败演示。
+本步已完成模型客户端、工具协议、LangGraph 图和本地确定性回放，并使用 `deepseek-flash` 完成真实鉴权、工具调用和固定样例迁移。计划拒绝、预算耗尽和工具失败场景也已记录，阶段 5 验收完成。
 
 ## 已实现内容
 
@@ -146,6 +146,30 @@ uv run --locked python scripts/run_agent_sample.py --yes
 
 默认使用 `deepseek-flash`。可用 `DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL`、`DEEPSEEK_TIMEOUT` 覆盖。先用 `smoke_deepseek.py` 确认该型号支持工具调用；如果返回格式或工具调用不符合预期，记录实际行为后再决定是否回退到 `deepseek-chat`。
 
+## 人工接管与预算失败演示
+
+### 人工拒绝计划
+
+执行 `scripts/run_agent_sample.py` 时不加 `--yes`，CLI 打印计划、`plan.validation` 的说明和实际验收配置；输入 `n` 后：
+
+- `status=plan_rejected`，`stop_reason=plan_rejected`；
+- `confirmed=false`，未进入执行或验收；
+- `changed_files=[]`，`source_unchanged=true`；
+- 1 次模型调用、2,385 tokens，任务目录 `backend/work/agent-tasks/a01f07a8…`。
+
+该场景演示了人工确认拒绝后不修改代码的接管路径。
+
+### 预算耗尽
+
+执行 `scripts/run_agent_sample.py --yes --max-model-calls 0`：
+
+- `status=budget_exhausted`，`stop_reason=model_call_limit`；
+- 0 次模型调用、0 次工具调用，未发起网络请求；
+- `changed_files=[]`，`source_unchanged=true`；
+- 任务目录 `backend/work/agent-tasks/68d03fa3…`。
+
+预算在第一次模型请求前生效，证明调用上限是硬停止条件。
+
 ## 产物与失败处理
 
 每个任务目录下的 `artifacts/` 包含：
@@ -215,8 +239,7 @@ uv run --locked pytest
 
 ## 下一步
 
-1. 补充人工拒绝计划的演示，记录 `plan_rejected` 和人工接管结果；
-2. 补充预算耗尽演示，例如 `--max-model-calls 0` 或较小的 `--max-tokens`；
-3. 补充修复失败和工具连续失败的演示，记录最终状态与保留产物；
-4. 根据真实轨迹调整系统提示、工具描述和上下文裁剪；
-5. 完成阶段 5 验收后进入阶段 6，加入持久化、interrupt 恢复和后台调度。
+1. 阶段 5 验收完成：真实成功、人工拒绝、预算耗尽和工具失败均已有记录；
+2. 修复失败与模型格式错误由确定性测试覆盖，真实模型重跑可按需补充；
+3. 根据真实轨迹调整系统提示、工具描述和上下文裁剪；
+4. 进入阶段 6，加入持久化、LangGraph interrupt 恢复和后台调度。
