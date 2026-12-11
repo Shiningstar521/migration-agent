@@ -121,7 +121,13 @@ uv run --locked python scripts/run_agent_replay.py
 - `missing_path` 视为正常探测，不计入失败；
 - 补丁格式错误、未知工具、无效参数和策略拒绝仍然计数。
 
-新增了“缺失文件探测不消耗失败预算”和“成功工具调用重置连续失败”两个测试。当前需要用修复后的代码再次运行真实样例，确认最终成功。
+新增了“缺失文件探测不消耗失败预算”和“成功工具调用重置连续失败”两个测试。修复后重跑成功（任务 `0d554ba1…`）：
+
+- `status=success`、`stop_reason=validation_passed`；
+- 独立契约 `10 passed`，检查点 `d3f79fc2…`，`source_unchanged=true`；
+- 11 次模型调用、18 次工具调用、98,753 tokens、44 秒；
+- 模型在第 10 个执行轮返回无工具调用后自然停止，没有因轮数上限被截断；模型调用为 11/12，余量较小；
+- 补丁使用 `Annotated[str, AfterValidator(...)]` 保持 per-item 标签规范化语义，并通过全部验收。
 
 ### 重新运行
 
@@ -179,7 +185,7 @@ uv run --locked python scripts/run_agent_sample.py --yes
 
 - 人工确认目前是 CLI `input()`，不是 LangGraph interrupt；图状态也还未持久化，这两项属于阶段 6。
 - `deepseek-flash` 的真实工具调用和样例迁移已验证；计划质量目前只在一个固定样例上评估，失败与人工接管场景待补。
-- 加固前的真实运行使用 60,000 token / 8 轮默认值；当前默认已提高到 200,000 token / 10 轮，四个执行限制均可配置。加固后的第一次真实重跑暴露并修复了工具失败计数问题，需要用当前代码再次运行确认。
+- 加固后的真实重跑已成功：11/12 模型调用、10/10 执行轮、98,753 tokens；模型调用上限接近用满，更大任务应显式提高 `--max-model-calls` 或 `--max-execute-turns`。
 - host 验收会输出无害的 `VIRTUAL_ENV` 不匹配警告，因为后端虚拟环境处于激活状态，而 `uv run --project` 使用 target 环境。
 - Docker 模式已接入 `run_acceptance`，但本步的确定性回放和真实运行只跑了 host 模式。
 - 上下文裁剪只替换旧工具结果，没有模型摘要；无法降到上限时会以 `context_limit` 停止。

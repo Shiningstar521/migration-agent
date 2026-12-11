@@ -170,7 +170,7 @@
       "finished_at": "2026-12-11T12:00:58.643097+00:00",
       "note": "This real-model run predates acceptance isolation hardening. The hardened deterministic replay passed; a real-model rerun under the hardened acceptance path is recommended for the final stage-5 demo."
     },
-    "real_run_after_hardening": {
+    "real_run_after_hardening_failure": {
       "status": "tool_failure",
       "stop_reason": "tool_failure_limit",
       "task_directory": "backend/work/agent-tasks/3c30b814f307456f844c04f0b35afcb4",
@@ -195,7 +195,46 @@
         "missing_path probes do not consume the failure budget",
         "a successful tool call resets consecutive failures"
       ],
-      "rerun_pending": true
+      "rerun_pending": false
+    },
+    "real_run_after_hardening_success": {
+      "status": "success",
+      "stop_reason": "validation_passed",
+      "task_directory": "backend/work/agent-tasks/0d554ba142264906b817fb3b24b393dc",
+      "validation": {
+        "passed": true,
+        "returncode": 0,
+        "stdout": "10 passed in 0.12s"
+      },
+      "checkpoint": "d3f79fc24d85b4dd12c18e42fdbfc199adb3608d",
+      "changed_files": [
+        "sample_app/models.py",
+        "sample_app/service.py"
+      ],
+      "usage": {
+        "model_calls": 11,
+        "tool_calls": 18,
+        "prompt_tokens": 88947,
+        "completion_tokens": 9806,
+        "total_tokens": 98753,
+        "elapsed_seconds": 44.125,
+        "limits": {
+          "max_model_calls": 12,
+          "max_tool_calls": 30,
+          "max_repair_rounds": 2,
+          "max_tokens": 200000,
+          "max_seconds": 600.0,
+          "max_execute_turns": 10,
+          "max_plan_attempts": 2,
+          "max_tool_failures": 4,
+          "max_context_chars": 120000
+        }
+      },
+      "execute_turns_used": 10,
+      "stripped_infrastructure": [],
+      "source_unchanged": true,
+      "finished_at": "2026-12-11T12:31:24.320182+00:00",
+      "note": "The model stopped naturally on execute turn 10 after returning no tool calls, so it was not truncated by the turn limit. It used 11 of 12 model calls and the Annotated/AfterValidator approach for per-item tag normalization."
     }
   },
   "notes": [
@@ -203,6 +242,8 @@
     "The real run reached the previous 8-turn execute limit after generate_diff; the current default is 10 and all four execution limits are configurable.",
     "The first apply_patch attempt was rejected with an invalid hunk count; the model corrected it on the next turn, demonstrating tool-error feedback.",
     "Acceptance isolation was hardened after the real run: repository conftest/pytest configuration is stripped, pytest runs with an isolated config and confcutdir, and a startup wrapper imports pytest before exposing repository modules.",
+    "The first hardened rerun hit the tool-failure limit because missing_path probes were counted cumulatively; the policy now counts consecutive non-probe failures and resets on success.",
+    "The rerun after that fix succeeded with 11 model calls, 18 tool calls, 98,753 tokens and 10 passed, using all 10 execute turns but stopping naturally.",
     "The host-mode validation emitted a harmless VIRTUAL_ENV mismatch warning because the backend venv is active while uv runs the target project."
   ],
   "next": [
