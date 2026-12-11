@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import tarfile
+import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 from tarfile import TarInfo
@@ -16,6 +17,7 @@ DEFAULT_OUTPUT = BACKEND / "work" / "vm-deployment" / "migration-agent-backend.t
 
 INCLUDED_FILES = (
     Path(".dockerignore"),
+    Path("README.md"),
     Path("pyproject.toml"),
     Path("uv.lock"),
     Path("docker/migration-runner.Dockerfile"),
@@ -38,6 +40,24 @@ INCLUDED_FILES = (
 )
 
 
+def _check_declared_readme(payloads: dict[str, bytes]) -> None:
+    """Fail at packaging time if pyproject declares a readme the bundle omits.
+
+    Hatchling validates ``project.readme`` while building metadata, so a missing
+    README only surfaces when ``uv sync`` runs on the target host. Catching it
+    here turns a remote build failure into a local packaging error.
+    """
+    declared = tomllib.loads(payloads["pyproject.toml"].decode("utf-8"))["project"].get("readme")
+    if declared is None:
+        return
+    relative = declared["file"] if isinstance(declared, dict) else declared
+    if relative not in payloads:
+        raise RuntimeError(
+            f"pyproject declares readme = {relative!r} but the bundle omits it; "
+            "add it to INCLUDED_FILES"
+        )
+
+
 def create_bundle(output: Path) -> dict[str, object]:
     output = output.expanduser().resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -47,6 +67,8 @@ def create_bundle(output: Path) -> dict[str, object]:
         if not source.is_file():
             raise FileNotFoundError(f"Required deployment file is missing: {source}")
         payloads[relative.as_posix()] = source.read_bytes()
+
+    _check_declared_readme(payloads)
 
     checksums = "".join(
         f"{hashlib.sha256(content).hexdigest()}  {name}\n"
