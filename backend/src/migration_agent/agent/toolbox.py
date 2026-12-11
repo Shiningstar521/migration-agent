@@ -19,6 +19,7 @@ from migration_agent.tools import (
     generate_diff,
     list_files,
     read_file,
+    replace_text,
     search_text,
 )
 
@@ -107,11 +108,33 @@ SEARCH_SCHEMA = _function(
 )
 
 
+REPLACE_TEXT_SCHEMA = _function(
+    "replace_text",
+    (
+        "Replace exact text in one scoped file. Prefer this for small edits: copy old "
+        "exactly from read_file/context. old must occur exactly once unless replace_all "
+        "is true. The write is atomic and preserves file mode."
+    ),
+    {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "old": {"type": "string"},
+            "new": {"type": "string"},
+            "replace_all": {"type": "boolean"},
+        },
+        "required": ["path", "old", "new"],
+        "additionalProperties": False,
+    },
+)
+
+
 APPLY_PATCH_SCHEMA = _function(
     "apply_patch",
     (
-        "Apply one unified diff to the task repository. Use a/ and b/ prefixes and exact "
-        "context lines. All files must match or the patch is rejected atomically."
+        "Apply one unified diff to the task repository. Use '--- a/path', '+++ b/path' "
+        "and '@@ -start,count +start,count @@' headers with exact context lines. All files "
+        "must match or the patch is rejected atomically. Prefer replace_text for small edits."
     ),
     {
         "type": "object",
@@ -154,6 +177,7 @@ EDIT_TOOL_SCHEMAS = (
     LIST_FILES_SCHEMA,
     READ_FILE_SCHEMA,
     SEARCH_SCHEMA,
+    REPLACE_TEXT_SCHEMA,
     APPLY_PATCH_SCHEMA,
     RUN_TESTS_SCHEMA,
     GENERATE_DIFF_SCHEMA,
@@ -217,6 +241,7 @@ class Toolbox:
             "list_files": self._list_files,
             "read_file": self._read_file,
             "search_text": self._search_text,
+            "replace_text": self._replace_text,
             "apply_patch": self._apply_patch,
             "run_tests": self._run_tests,
             "generate_diff": self._generate_diff,
@@ -247,6 +272,16 @@ class Toolbox:
             glob=str(arguments.get("glob", "**/*.py")),
             regex=bool(arguments.get("regex", False)),
             max_matches=int(arguments.get("max_matches", 200)),
+        )
+
+    def _replace_text(self, arguments: dict[str, Any]) -> ToolResult:
+        self._expect(arguments, {"path", "old", "new", "replace_all"}, {"path", "old", "new"})
+        return replace_text(
+            self.repository,
+            str(arguments["path"]),
+            str(arguments["old"]),
+            str(arguments["new"]),
+            replace_all=bool(arguments.get("replace_all", False)),
         )
 
     def _apply_patch(self, arguments: dict[str, Any]) -> ToolResult:

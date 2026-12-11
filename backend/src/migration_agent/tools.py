@@ -400,7 +400,12 @@ def _parse_patch(patch: str) -> tuple[_PatchFile, ...]:
                     index += 1
                     continue
                 if not hunk_line or hunk_line[0] not in " +-":
-                    raise ToolError("invalid_patch", "Hunk lines must begin with space, +, or -.")
+                    raise ToolError(
+                        "invalid_patch",
+                        "Hunk lines must begin with space, +, or -; "
+                        f"offending line: {hunk_line.rstrip()!r}. "
+                        "For small exact edits prefer replace_text.",
+                    )
                 hunk_lines.append(hunk_line)
                 if hunk_line[0] in " -":
                     old_seen += 1
@@ -411,7 +416,8 @@ def _parse_patch(patch: str) -> tuple[_PatchFile, ...]:
                 suggested_header = f"@@ -{old_start},{old_seen} +{new_start},{new_seen} @@"
                 raise ToolError(
                     "invalid_patch",
-                    f"Hunk line counts do not match the hunk header. Use: {suggested_header}",
+                    "Hunk line counts do not match the hunk header. "
+                    f"Use: {suggested_header}; for small exact edits prefer replace_text.",
                     details={
                         "old_expected": old_count,
                         "old_seen": old_seen,
@@ -431,7 +437,11 @@ def _parse_patch(patch: str) -> tuple[_PatchFile, ...]:
             assert old_path is not None
         files.append(_PatchFile(old_path, new_path, tuple(hunks)))
     if not files:
-        raise ToolError("invalid_patch", "No unified-diff file headers were found.")
+        raise ToolError(
+            "invalid_patch",
+            "No unified-diff file headers were found. Use '--- a/path', '+++ b/path', "
+            "then '@@ -start,count +start,count @@'; for small exact edits prefer replace_text.",
+        )
     return tuple(files)
 
 
@@ -559,6 +569,88 @@ def apply_patch(root: Path, patch: str) -> ToolResult:
         return _success("apply_patch", changed_files=[relative for _, _, relative in changes])
     except ToolError as error:
         return _failure("apply_patch", error)
+
+
+def replace_text(
+    root: Path,
+    relative: str,
+    old: str,
+    new: str,
+    *,
+    replace_all: bool = False,
+    allow_outside_scope: bool = False,
+) -> ToolResult:
+    """Replace exact text in a scoped task file atomically."""
+
+    try:
+        resolved_root = _root(root)
+        if not _is_task_repository(resolved_root):
+            raise ToolError(
+                "not_task_repository",
+                "Text replacements can only run in a managed task copy.",
+            )
+        normalized = relative.replace("\\", "/")
+        target = _safe_path(resolved_root, normalized)
+        scope = load_task_scope(resolved_root)
+        if scope is not None and not allow_outside_scope and not scope.allows(normalized):
+            raise ToolError(
+                "path_out_of_scope",
+                f"Path is outside the registered task scope: {normalized}",
+                details={"path": normalized, "scope": scope.to_dict()},
+            )
+        if PurePosixPath(normalized).name in PROTECTED_TEST_INFRASTRUCTURE:
+            raise ToolError(
+                "test_infrastructure_change",
+                f"Replacements may not modify test infrastructure: {normalized}",
+            )
+        if not isinstance(old, str) or not old:
+            raise ToolError("invalid_replacement", "old must be a non-empty string.")
+        if not isinstance(new, str):
+            raise ToolError("invalid_replacement", "new must be a string.")
+        if old == new:
+            raise ToolError("invalid_replacement", "old and new are identical.")
+        if not target.is_file():
+            raise ToolError("not_file", f"Path is not a regular file: {normalized}")
+        payload = _read_bytes(target, MAX_READ_BYTES)
+        text, encoding = _decode(payload)
+        occurrences = text.count(old)
+        if occurrences == 0:
+            raise ToolError("text_not_found", f"Exact text was not found in {normalized}.")
+        if occurrences > 1 and not replace_all:
+            raise ToolError(
+                "ambiguous_match",
+                f"Exact text occurs {occurrences} times in {normalized}; "
+                "include more context or set replace_all.",
+                details={"occurrences": occurrences},
+            )
+        updated = text.replace(old, new, -1 if replace_all else 1)
+        mode = stat.S_IMODE(target.stat().st_mode)
+        fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(updated.encode(encoding))
+            os.chmod(temporary, mode)
+            os.replace(temporary, target)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        patch = "".join(
+            difflib.unified_diff(
+                text.splitlines(keepends=True),
+                updated.splitlines(keepends=True),
+                fromfile=f"a/{normalized}",
+                tofile=f"b/{normalized}",
+            )
+        )
+        return _success(
+            "replace_text",
+            path=normalized,
+            replacements=occurrences if replace_all else 1,
+            changed_files=[normalized],
+            patch=patch,
+        )
+    except ToolError as error:
+        return _failure("replace_text", error)
 
 
 def _truncate(data: bytes, max_bytes: int) -> tuple[str, bool]:

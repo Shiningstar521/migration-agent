@@ -71,6 +71,20 @@ def _patch_reply(patch, call_id="patch-1"):
     )
 
 
+def _replace_reply(path: str, old: str, new: str):
+    return ModelReply(
+        content=None,
+        tool_calls=(
+            ToolCall(
+                "replace-1",
+                "replace_text",
+                json.dumps({"path": path, "old": old, "new": new}),
+            ),
+        ),
+        usage=TokenUsage(10, 5, 15),
+    )
+
+
 def _done_reply():
     return ModelReply(content="Migration complete.", usage=TokenUsage(5, 1, 6))
 
@@ -78,7 +92,7 @@ def _done_reply():
 def _setup(tmp_path: Path):
     source = tmp_path / "source"
     source.mkdir()
-    (source / "app.py").write_text("value = 1\n", encoding="utf-8")
+    (source / "app.py").write_bytes(b"value = 1\n")
     contract = tmp_path / "test_contract.py"
     contract.write_text(
         "def test_value():\n    assert True\n",
@@ -185,6 +199,31 @@ def test_agent_prompt_records_scope_core_files_and_provided_context(tmp_path: Pa
     assert metadata["core_files"] == ["fastapi_pagination/api.py"]
     assert metadata["source_commit"] == "9c47b84"
     assert metadata["copy_mode"] == "full"
+
+
+def test_agent_uses_replace_text_for_small_edits(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    validation = ScriptedValidation([ValidationOutcome(True, 0, False, "passed", "", mode="host")])
+    model = ScriptedModel(
+        [
+            _plan_reply(),
+            _replace_reply("app.py", "value = 1\n", "value = 2\n"),
+            _done_reply(),
+        ]
+    )
+
+    result = run_agent(
+        _config(tmp_path, source, contract),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=validation,
+    )
+
+    assert result["status"] == "success"
+    assert result["changed_files"] == ["app.py"]
+    repository = Path(result["repository"])
+    assert (repository / "app.py").read_text(encoding="utf-8") == "value = 2\n"
+    assert (source / "app.py").read_text(encoding="utf-8") == "value = 1\n"
 
 
 def test_agent_stops_when_plan_is_rejected(tmp_path: Path):

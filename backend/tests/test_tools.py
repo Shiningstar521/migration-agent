@@ -21,6 +21,7 @@ from migration_agent.tools import (
     create_task_workspace,
     generate_diff,
     read_file,
+    replace_text,
     restore_checkpoint,
     run_docker_validation,
     run_validation,
@@ -152,6 +153,40 @@ def test_patch_error_suggests_correct_hunk_header(tmp_path: Path):
     assert result.error.details["suggested_header"] == "@@ -1,1 +1,1 @@"
     assert "@@ -1,1 +1,1 @@" in result.error.message
     assert (tmp_path / "app.py").read_bytes() == b"value = 1\n"
+
+
+def test_replace_text_is_exact_ambiguous_and_protected(tmp_path: Path):
+    _mark_managed_task(tmp_path)
+    target = tmp_path / "app.py"
+    target.write_bytes(b"value = 1\nvalue = 1\n")
+
+    ambiguous = replace_text(tmp_path, "app.py", "value = 1\n", "value = 2\n")
+    assert not ambiguous.ok
+    assert ambiguous.error.code == "ambiguous_match"
+    assert target.read_bytes() == b"value = 1\nvalue = 1\n"
+
+    replaced = _data(
+        replace_text(
+            tmp_path,
+            "app.py",
+            "value = 1\n",
+            "value = 2\n",
+            replace_all=True,
+        )
+    )
+    assert replaced["replacements"] == 2
+    assert target.read_bytes() == b"value = 2\nvalue = 2\n"
+
+    missing = replace_text(tmp_path, "app.py", "not present", "x")
+    assert not missing.ok
+    assert missing.error.code == "text_not_found"
+
+    conftest = tmp_path / "conftest.py"
+    conftest.write_bytes(b"value = 1\n")
+    protected = replace_text(tmp_path, "conftest.py", "value = 1\n", "value = 2\n")
+    assert not protected.ok
+    assert protected.error.code == "test_infrastructure_change"
+    assert conftest.read_bytes() == b"value = 1\n"
 
 
 def test_patch_rejects_parent_traversal(tmp_path: Path):

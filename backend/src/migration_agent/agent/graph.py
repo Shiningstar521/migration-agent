@@ -35,8 +35,9 @@ Rules:
   a provided file unless a patch failed or you need lines that were not shown. Never use
   search_text with a single "." as a directory listing.
 - Only modify files inside the registered task scope. Out-of-scope patches are rejected.
-- Make minimal changes with apply_patch. The patch must be a unified diff with a/ and b/
-  prefixes and exact context lines.
+- Prefer replace_text for small exact edits: copy old exactly from the provided context
+  or read_file. Use apply_patch only for multi-hunk changes; it must use --- a/ and +++ b/
+  headers, @@ -start,count +start,count @@, and exact context lines.
 - Do not modify acceptance tests or unrelated files.
 - Use run_tests to check the registered external acceptance command.
 - If a tool returns an error, adapt your approach instead of repeating the same call.

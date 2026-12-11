@@ -11,6 +11,7 @@ from migration_agent.tools import (
     create_task_workspace,
     list_files,
     read_file,
+    replace_text,
     search_text,
 )
 
@@ -127,6 +128,16 @@ def test_tools_enforce_scope(tmp_path: Path):
     )
     _data(apply_patch(repository, allowed_patch))
     assert read_file(repository, "fastapi_pagination/api.py").data["content"] == "value = 2\n"
+
+    out_of_scope_replace = replace_text(
+        repository, "examples/demo.py", "secret = 'example'", "secret = 'changed'"
+    )
+    assert out_of_scope_replace.error.code == "path_out_of_scope"
+    in_scope_replace = _data(
+        replace_text(repository, "fastapi_pagination/api.py", "value = 2\n", "value = 3\n")
+    )
+    assert in_scope_replace["changed_files"] == ["fastapi_pagination/api.py"]
+    assert read_file(repository, "fastapi_pagination/api.py").data["content"] == "value = 3\n"
 
 
 def test_core_files_must_exist_and_be_in_scope(tmp_path: Path):
