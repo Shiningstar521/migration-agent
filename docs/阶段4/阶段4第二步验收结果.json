@@ -47,7 +47,7 @@
         "test_import_failure_is_a_collection_error_not_a_failed_business_test"
       ]
     },
-    "docker_tests": "command contract and artifact output use a mocked Docker subprocess; no real container was launched",
+    "docker_tests": "Unit tests mock the Docker subprocess for command and artifact-failure paths; real container execution is recorded under docker_sample_workflow.",
     "sample_workflow": {
       "status": "passed",
       "mode": "host",
@@ -73,11 +73,59 @@
         "host-validation/stderr.log",
         "workflow.json"
       ]
+    },
+    "docker_sample_workflow": {
+      "status": "passed",
+      "mode": "docker",
+      "task_directory": "/home/<USER>/migration-agent-tasks/8ce267cd2ec84a7db89d68b1d2d74947",
+      "analysis_findings": 7,
+      "selected_context_files": 2,
+      "search_matches": 2,
+      "changed_files": ["sample_app/models.py", "sample_app/service.py"],
+      "validation_passed": true,
+      "validation_returncode": 0,
+      "timed_out": false,
+      "initial_checkpoint": "e2f374494e497cde88376abf5e24ff132c50ba0",
+      "verified_checkpoint": "40e4b10a036aa495c4c922b964d1db36fe2c1962",
+      "source_unchanged": true,
+      "finished_at": "2026-12-11T11:24:41.179872+00:00",
+      "container": {
+        "image": "migration-agent-runner:py312",
+        "duration_seconds": 1.378,
+        "returncode": 0,
+        "timed_out": false,
+        "passed": true,
+        "limits": {
+          "network": "none",
+          "memory": "1g",
+          "cpus": 1,
+          "pids": 128,
+          "read_only_root_and_source": true
+        },
+        "stdout": "10 passed in 0.15s",
+        "stderr": ""
+      },
+      "patched_file_modes": {
+        "sample_app/models.py": "0644",
+        "sample_app/service.py": "0644"
+      },
+      "artifact_directory": "artifacts/migration-agent-*/",
+      "artifacts": [
+        "analysis.json",
+        "context.json",
+        "migration.patch",
+        "migration.diff",
+        "workflow.json",
+        "migration-agent-*/result.json",
+        "migration-agent-*/stdout.log",
+        "migration-agent-*/stderr.log"
+      ],
+      "container_cleanup_verified": true
     }
   },
   "environment": {
     "windows_docker_cli": "unavailable on PATH",
-    "ubuntu_docker_engine": "Docker Engine previously confirmed on the Ubuntu VM; the project bundle has not yet been uploaded or the runner image built there",
+    "ubuntu_docker_engine": "Verified on 2026-12-11: the bundle extracted with matching SHA256SUMS, migration-agent-runner:py312 built in 9.2s, and the Docker-mode workflow passed under UID 65534 with no network.",
     "deployment_bundle": {
       "path": "backend/work/vm-deployment/migration-agent-backend.tar.gz",
       "transfer_sha256": "be2a0be12511c3a4f460e90ef9ee8a9efb668b4754b1c7f3098d552747fb5ada",
@@ -89,12 +137,11 @@
       "payload_files": 20,
       "contents_match_working_tree": true
     },
-    "python_3_12_full_suite": "61 passed in 5.18s under the locked uv environment",
-    "workflow_execution": "Host mode completed successfully; the task copy was modified and its acceptance tests passed, and the source sample remained unchanged."
+    "python_3_12_full_suite": "61 passed and 1 skipped in 4.47s under the locked uv environment (the POSIX-only permission test is skipped on Windows).",
+    "workflow_execution": "Host mode and Docker mode both completed successfully; the task copies were modified and their acceptance tests passed, and the source sample remained unchanged."
   },
   "next": [
-    "Upload the deployment bundle to the Ubuntu worker, verify SHA-256SUMS, and build migration-agent-runner:py312.",
-    "Run scripts/run_sample_workflow.py --mode docker on the worker and verify real mount permissions, resource limits, timeout cleanup, and artifact persistence.",
-    "Complete stage-4 acceptance after real Docker evidence is recorded, then enter stage 5 (DeepSeek and LangGraph)."
+    "Stage 4 is complete: real Docker execution passed and the acceptance evidence is recorded.",
+    "Enter stage 5: configure DeepSeek, verify tool calling, and build the LangGraph migration workflow."
   ]
 }

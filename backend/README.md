@@ -38,7 +38,7 @@ uv run --locked python scripts/run_sample_workflow.py
 - [分析模块](src/migration_agent/analysis.py)提取静态候选、位置、依据与诊断。
 - [阶段 3 说明](../docs/阶段3/只读影响分析与学习检查.md)提供分析范围与命令用法。
 - [阶段 4 工具接口与任务隔离](../docs/阶段4/工具接口与任务隔离.md)提供工具命令、任务副本和检查点说明，并记录尚未实现的操作系统沙箱边界。
-- [阶段 4 第二步容器执行与样例流程](../docs/阶段4/阶段4第二步执行与验收.md)说明 Docker worker 准备、容器限制、完整迁移流程和真实容器验收边界。
+- [阶段 4 第二步容器执行与样例流程](../docs/阶段4/阶段4第二步执行与验收.md)说明 Docker worker 准备、容器限制、完整迁移流程和真实容器验收结果。
 - [基线实验](../docs/阶段2/迁移基线实验报告.md)提供双任务复现与实际结果。
 - `src/migration_agent/cli.py` 处理命令行参数和输出。
 - `src/migration_agent/repository.py` 读取仓库根目录、提交和修改状态。
