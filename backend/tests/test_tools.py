@@ -4,9 +4,12 @@ import hashlib
 import io
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from migration_agent.cli import main
 from migration_agent.tools import (
@@ -95,6 +98,21 @@ def test_patch_modifies_adds_deletes_and_rejects_mismatch_atomically(tmp_path: P
     assert not failed.ok
     assert failed.error.code == "patch_mismatch"
     assert (tmp_path / "app.py").read_bytes() == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits are not portable to Windows")
+def test_patch_preserves_existing_file_mode(tmp_path: Path):
+    _mark_managed_task(tmp_path)
+    target = tmp_path / "app.py"
+    target.write_bytes(b"old = 1\n")
+    os.chmod(target, 0o640)
+    patch = "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old = 1\n+new = 2\n"
+    _data(apply_patch(tmp_path, patch))
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+
+    added_patch = "--- /dev/null\n+++ b/added.py\n@@ -0,0 +1 @@\n+created\n"
+    _data(apply_patch(tmp_path, added_patch))
+    assert stat.S_IMODE((tmp_path / "added.py").stat().st_mode) == 0o644
 
 
 def test_patch_rejects_parent_traversal(tmp_path: Path):

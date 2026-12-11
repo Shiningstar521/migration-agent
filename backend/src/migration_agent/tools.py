@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -453,10 +454,12 @@ def apply_patch(root: Path, patch: str) -> ToolResult:
                     target.unlink()
             else:
                 target.parent.mkdir(parents=False, exist_ok=True)
+                mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
                 fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
                 try:
                     with os.fdopen(fd, "wb") as stream:
                         stream.write(payload)
+                    os.chmod(temporary, mode)
                     os.replace(temporary, target)
                 finally:
                     if os.path.exists(temporary):
