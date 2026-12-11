@@ -73,7 +73,7 @@ verify    系统复制外部验收契约，独立执行；成功后创建检查�
 
 测试使用脚本化模型注入 `run_agent`，不访问网络：
 
-- 全量测试 90 项：89 项通过、1 项跳过（POSIX 权限测试在 Windows 跳过），其中 20 项为本步新增的 Agent 与验收隔离测试。
+- 全量测试 91 项：90 项通过、1 项跳过（POSIX 权限测试在 Windows 跳过），其中 21 项为本步新增的 Agent 与验收隔离测试。
 - 覆盖：计划 → 补丁 → 独立验收成功、计划拒绝、模型调用预算耗尽、验收失败后修复成功、工具连续失败终止、模型不调用工具时的格式错误、上下文无法裁剪时停止、内部错误分类、非 Python 源文件哈希、仓库 `conftest.py` 和 `pytest.py` 劫持拦截、`missing_path` 探测不消耗失败预算、成功工具调用重置连续失败、范围过滤与核心文件、`list_files`、hunk 正确 header、输出截断逐 call 回错误、`replace_text` 精确替换和歧义/越界拒绝。
 - `uv run --locked ruff check src tests scripts` 与格式检查通过。
 
@@ -234,12 +234,32 @@ uv run --locked python scripts/run_agent_sample.py --yes
 
 并依赖 `replace_text` 做逐文件小改动。
 
+### 第二次真实运行：核心补丁正确，调试代码与 token 上限导致失败
+
+加入 `replace_text` 后再次运行（任务 `d824e866…`）：
+
+- 模型改用 `replace_text` 完成了 9 个文件的修改，`max_tool_failures=8` 没有被触发；
+- 29 次模型调用、49 次工具调用、811,385 tokens，超过 800,000 的 token 上限；
+- 模型在修复轮里把一段调试自检写进 `fastapi_pagination/__init__.py`，导入 `fastapi.testclient` 时因 target 环境缺少 `httpx` 失败；token 上限在它删除调试代码之前触发；
+- 最终 `status=budget_exhausted`、`stop_reason=token_limit`，独立验收失败。
+
+诊断时仅移除 `__init__.py` 的调试自检，保留模型另外 8 个文件的迁移改动，独立契约 **8 项全部通过**。这说明核心迁移补丁是正确的，失败来自调试脚手架和实验预算，而不是迁移逻辑。
+
+已加入系统提示：不得向仓库添加调试代码、打印语句、自检或临时测试脚手架；验收契约即完成标准，不要添加额外的自检或可选测试客户端。下一次运行建议：
+
+```text
+max_model_calls 40
+max_execute_turns 25
+max_tokens 1,200,000
+max_tool_failures 8
+```
+
 ## 当前局限
 
 - 人工确认目前是 CLI `input()`，不是 LangGraph interrupt；图状态也还未持久化，这两项属于阶段 6。
 - `deepseek-flash` 的真实工具调用和样例迁移已验证；计划质量目前只在一个固定样例上评估，失败与人工接管场景待补。
 - 加固后的真实重跑已成功：11/12 模型调用、10/10 执行轮、98,753 tokens；模型调用上限接近用满，更大任务应显式提高 `--max-model-calls` 或 `--max-execute-turns`。
-- fastapi-pagination 首次真实运行在统一 diff 格式错误处停止，未产生补丁；`replace_text` 已加入，需要用 `--max-tool-failures 8` 重跑。真实仓库的 8 项契约仍是下一项验收。
+- fastapi-pagination 第二次真实运行产生的核心补丁，在仅移除 `__init__.py` 调试自检后 8/8 通过；但 Agent 自己未完成清理，且 800k token 上限在修复轮触发。需要用“禁止调试脚手架”的提示和 1.2M / 40 次模型调用 / 25 轮预算重跑，取得无需人工清理的端到端成功。
 - host 验收会输出无害的 `VIRTUAL_ENV` 不匹配警告，因为后端虚拟环境处于激活状态，而 `uv run --project` 使用 target 环境。
 - Docker 模式已接入 `run_acceptance`，但本步的确定性回放和真实运行只跑了 host 模式。
 - 上下文裁剪只替换旧工具结果，没有模型摘要；无法降到上限时会以 `context_limit` 停止。
@@ -269,7 +289,7 @@ uv run --locked pytest
 
 ## 下一步
 
-1. 在 fastapi-pagination 完整副本 + `fastapi_pagination/**` scope 上运行 8 项契约，使用显式实验预算并记录补丁重试比与 prompt 斜率；
+1. 用禁止调试脚手架的系统提示和 1.2M / 40 calls / 25 turns 预算重跑 fastapi-pagination，取得 Agent 自身完成的 8 项契约通过；
 2. 在 Ubuntu worker 上运行 `run_agent_replay.py --mode docker`，验证新的容器验收路径；
-3. 根据真实 trace 决定 `replace_text`、分批执行和默认预算；
+3. 根据真实 trace 决定分批执行和默认预算；
 4. 之后进入阶段 6，加入持久化、LangGraph interrupt 恢复和后台调度。

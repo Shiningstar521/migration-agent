@@ -111,12 +111,12 @@
     "ruff_check": "passed",
     "ruff_format_check": "passed",
     "test_suite": {
-      "collected": 90,
-      "passed": 89,
+      "collected": 91,
+      "passed": 90,
       "skipped": 1,
       "failed": 0,
       "skip_reason": "The POSIX permission-preservation test is skipped on Windows.",
-      "new_agent_tests": 20
+      "new_agent_tests": 21
     },
     "deterministic_replay": {
       "status": "success",
@@ -316,6 +316,45 @@
       "source_unchanged": true,
       "finished_at": "2026-12-11T13:42:01.440571+00:00"
     },
+    "real_repo_run_token_limit": {
+      "status": "budget_exhausted",
+      "stop_reason": "token_limit",
+      "task_directory": "backend/work/agent-tasks/d824e8665aaf4084b2839ec5631178b6",
+      "source": "backend/work/pagination-source",
+      "changed_files": [
+        "fastapi_pagination/__init__.py",
+        "fastapi_pagination/bases.py",
+        "fastapi_pagination/cursor.py",
+        "fastapi_pagination/default.py",
+        "fastapi_pagination/iterables.py",
+        "fastapi_pagination/limit_offset.py",
+        "fastapi_pagination/links/bases.py",
+        "fastapi_pagination/links/default.py",
+        "fastapi_pagination/links/limmit_offset.py"
+      ],
+      "validation": {
+        "passed": false,
+        "returncode": 2,
+        "summary": "ModuleNotFoundError: httpx, caused by a debug self-check added to fastapi_pagination/__init__.py"
+      },
+      "usage": {
+        "model_calls": 29,
+        "tool_calls": 49,
+        "prompt_tokens": 780985,
+        "completion_tokens": 30400,
+        "total_tokens": 811385,
+        "elapsed_seconds": 151.172
+      },
+      "debug_leftover": "fastapi_pagination/__init__.py::_debug_self_check imports fastapi.testclient and is called at import time.",
+      "diagnostic": {
+        "action": "Restored only the original __init__.py (removing the debug self-check), keeping the other 8 changed files.",
+        "result": "8 passed in 0.42s",
+        "conclusion": "The core migration patch is correct; the failure was debug scaffolding plus the token budget."
+      },
+      "fix": "Add a no-debug-scaffolding rule to the system prompt and rerun with 1.2M tokens, 40 model calls and 25 execute turns.",
+      "source_unchanged": true,
+      "finished_at": "2026-12-11T16:06:05.114913+00:00"
+    },
     "human_handoff_demo": {
       "status": "plan_rejected",
       "stop_reason": "plan_rejected",
@@ -359,10 +398,12 @@
     "The first hardened rerun hit the tool-failure limit because missing_path probes were counted cumulatively; the policy now counts consecutive non-probe failures and resets on success.",
     "The rerun after that fix succeeded with 11 model calls, 18 tool calls, 98,753 tokens and 10 passed, using all 10 execute turns but stopping naturally.",
     "The first fastapi-pagination run stopped at four consecutive apply_patch format failures with no code changes; replace_text and patch format hints were added, and the next run should use max_tool_failures=8.",
+    "The second fastapi-pagination run produced a correct core patch (8/8 after removing only the debug self-check) but left debug code and hit the 800k token limit during repair.",
+    "The system prompt now forbids debug code, self-checks and temporary test scaffolding; the recommended rerun uses 1.2M tokens, 40 model calls and 25 execute turns.",
     "The host-mode validation emitted a harmless VIRTUAL_ENV mismatch warning because the backend venv is active while uv runs the target project."
   ],
   "next": [
-    "Rerun the full-copy, scoped fastapi-pagination task with replace_text and max_tool_failures=8 against the 8-test contract.",
+    "Rerun fastapi-pagination with the no-debug prompt and 1.2M tokens, 40 model calls and 25 execute turns.",
     "Run the Docker-mode replay of the hardened acceptance on the Ubuntu worker.",
     "Then decide batching and default budgets from the real trace, and enter stage 6."
   ]
