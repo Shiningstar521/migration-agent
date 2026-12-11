@@ -4,7 +4,11 @@ import json
 from pathlib import Path
 
 from migration_agent.agent.budget import AgentBudget
-from migration_agent.agent.graph import OMITTED_TOOL_RESULT, _shrink_messages
+from migration_agent.agent.graph import (
+    OMITTED_TOOL_RESULT,
+    SYSTEM_PROMPT,
+    _shrink_messages,
+)
 from migration_agent.agent.model import ModelReply, TokenUsage, ToolCall
 from migration_agent.agent.runner import AgentRunConfig, _source_hashes, run_agent
 from migration_agent.agent.validation import ValidationOutcome
@@ -112,6 +116,11 @@ def _config(tmp_path: Path, source: Path, contract: Path, **kwargs) -> AgentRunC
         auto_confirm=False,
         **kwargs,
     )
+
+
+def test_system_prompt_forbids_debug_scaffolding():
+    assert "Do not add debug code" in SYSTEM_PROMPT
+    assert "acceptance contract is the definition of done" in SYSTEM_PROMPT
 
 
 def test_agent_plans_patches_and_verifies(tmp_path: Path):

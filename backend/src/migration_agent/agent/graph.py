@@ -40,6 +40,10 @@ Rules:
   headers, @@ -start,count +start,count @@, and exact context lines.
 - Do not modify acceptance tests or unrelated files.
 - Use run_tests to check the registered external acceptance command.
+- Do not add debug code, print statements, self-checks, or temporary test scaffolding to
+  the repository. Remove temporary instrumentation before stopping. The registered
+  acceptance contract is the definition of done; do not add extra self-checks or optional
+  test clients.
 - If a tool returns an error, adapt your approach instead of repeating the same call.
 - When you believe the migration is complete, stop calling tools. The system will run
   the independent acceptance command with a fresh copy of the contract.
