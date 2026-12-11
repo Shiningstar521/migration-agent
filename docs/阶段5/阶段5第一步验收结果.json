@@ -78,18 +78,44 @@
         "missing_path probes do not consume the failure budget",
         "a successful tool call resets consecutive failures"
       ]
+    },
+    "scope_and_tools": {
+      "copy_mode": "full",
+      "task_json_fields": ["copy_mode", "source_commit", "scope", "core_files"],
+      "enforcement": [
+        "select_context filters candidates before priority sorting",
+        "list_files returns only scoped paths",
+        "read_file and search_text default to scoped paths",
+        "apply_patch rejects out-of-scope paths with path_out_of_scope"
+      ],
+      "core_files": "CLI parameter; contract-import derivation is a follow-up"
+    },
+    "prompt_context": "The prompt lists provided files, a repository summary and the registered scope; it tells the model to use list_files and not re-read provided files.",
+    "hunk_diagnostics": "A hunk count mismatch returns suggested_header in the error details and message.",
+    "truncation_handling": "finish_reason=length appends output_truncated tool messages for every tool_call_id and does not execute the calls.",
+    "scoped_context_validation": {
+      "repository": "fastapi-pagination 9c47b84 original",
+      "scope": ["fastapi_pagination/**"],
+      "max_files": 20,
+      "max_bytes": 80000,
+      "selected_files": 20,
+      "selected_bytes": 38881,
+      "package_files": 20,
+      "examples_files": 0,
+      "api_included": true,
+      "note": "Without scope, 11 examples occupied 51% of the 20-file context."
     }
   },
   "validation": {
     "ruff_check": "passed",
     "ruff_format_check": "passed",
     "test_suite": {
-      "collected": 79,
-      "passed": 78,
+      "collected": 88,
+      "passed": 87,
       "skipped": 1,
       "failed": 0,
       "skip_reason": "The POSIX permission-preservation test is skipped on Windows.",
-      "new_agent_tests": 16
+      "new_agent_tests": 19
     },
     "deterministic_replay": {
       "status": "success",
@@ -281,7 +307,8 @@
     "The host-mode validation emitted a harmless VIRTUAL_ENV mismatch warning because the backend venv is active while uv runs the target project."
   ],
   "next": [
-    "Stage 5 acceptance is complete: real success, plan rejection, budget exhaustion and tool failure are recorded.",
-    "Enter stage 6: task persistence, LangGraph interrupt/resume and background scheduling."
+    "Run the full-copy, scoped fastapi-pagination task against the 8-test contract with an explicit experiment budget.",
+    "Run the Docker-mode replay of the hardened acceptance on the Ubuntu worker.",
+    "Then decide replace_text, batching and default budgets from the real trace, and enter stage 6."
   ]
 }

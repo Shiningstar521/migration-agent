@@ -20,6 +20,7 @@ uv run --locked migration-agent select-context benchmarks/pydantic-v2/source --m
 uv run --locked migration-agent tool --help
 uv run --locked migration-agent task --help
 uv run --locked migration-agent tool validate-docker --help
+uv run --locked migration-agent tool list --help
 uv run --locked python scripts/run_sample_workflow.py
 uv run --locked pytest tests/test_agent.py
 uv run --locked migration-agent agent run --help
@@ -29,6 +30,8 @@ uv run --locked python scripts/run_agent_sample.py --yes
 ```
 
 `smoke_deepseek.py` 和 `run_agent_sample.py` 需要环境变量 `DEEPSEEK_API_KEY`，不把密钥写入仓库。
+
+真实仓库任务可以用 `--scope-include`、`--scope-exclude`、`--core-file` 和 `--source-commit` 限定范围；范围会写入 `task.json`，并由 `list_files`、`read_file`、`search_text` 和 `apply_patch` 执行。
 
 编辑器解释器选择本目录的 `.venv/Scripts/python.exe`。
 

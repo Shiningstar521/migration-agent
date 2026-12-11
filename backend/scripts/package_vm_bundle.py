@@ -41,6 +41,7 @@ INCLUDED_FILES = (
     Path("src/migration_agent/context.py"),
     Path("src/migration_agent/reference_index.py"),
     Path("src/migration_agent/repository.py"),
+    Path("src/migration_agent/scope.py"),
     Path("src/migration_agent/source_index.py"),
     Path("src/migration_agent/tools.py"),
     Path("benchmarks/pydantic-v2/acceptance/test_sample_contract.py"),

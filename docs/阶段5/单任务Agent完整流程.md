@@ -73,8 +73,8 @@ verify    系统复制外部验收契约，独立执行；成功后创建检查�
 
 测试使用脚本化模型注入 `run_agent`，不访问网络：
 
-- 全量测试 79 项：78 项通过、1 项跳过（POSIX 权限测试在 Windows 跳过），其中 16 项为本步新增的 Agent 与验收隔离测试。
-- 覆盖：计划 → 补丁 → 独立验收成功、计划拒绝、模型调用预算耗尽、验收失败后修复成功、工具连续失败终止、模型不调用工具时的格式错误、上下文无法裁剪时停止、内部错误分类、非 Python 源文件哈希、仓库 `conftest.py` 和 `pytest.py` 劫持拦截、`missing_path` 探测不消耗失败预算、成功工具调用重置连续失败。
+- 全量测试 88 项：87 项通过、1 项跳过（POSIX 权限测试在 Windows 跳过），其中 19 项为本步新增的 Agent 与验收隔离测试。
+- 覆盖：计划 → 补丁 → 独立验收成功、计划拒绝、模型调用预算耗尽、验收失败后修复成功、工具连续失败终止、模型不调用工具时的格式错误、上下文无法裁剪时停止、内部错误分类、非 Python 源文件哈希、仓库 `conftest.py` 和 `pytest.py` 劫持拦截、`missing_path` 探测不消耗失败预算、成功工具调用重置连续失败、范围过滤与核心文件、`list_files`、hunk 正确 header、输出截断逐 call 回错误。
 - `uv run --locked ruff check src tests scripts` 与格式检查通过。
 
 真实目标环境的确定性回放：
@@ -205,11 +205,21 @@ uv run --locked python scripts/run_agent_sample.py --yes
 - `source_unchanged` 现在哈希源目录下所有常规文件，排除 `.git`、`.venv`、缓存、`work` 等生成目录。
 - 计划确认界面标注 `plan.validation` 仅供参考，并显示实际验收配置；结果 JSON 带 `acceptance` 字段。
 
+### 范围、提示与补丁诊断
+
+- 任务副本仍复制完整仓库，`task.json` 记录 `copy_mode: "full"`、`source_commit`、`scope` 和 `core_files`；审计时可以还原任务范围。
+- `select_context` 先按 scope 过滤，再按优先级排序；`list_files`、`read_file`、`search_text` 和 `apply_patch` 都读取 task.json 的 scope。读取/search 默认只访问 scope 内文件，补丁越界返回 `path_out_of_scope`。
+- `--core-file` 保证契约入口文件进入上下文；当前先用 CLI 参数，后续可以从契约 import 反推。
+- 在 fastapi-pagination 的 `original` 上执行 scoped select-context：20 个文件、38,881 字节、0 个 examples、`api.py` 已进入；未加 scope 时 examples 占 11 个名额。
+- prompt 现在列出已提供完整内容的文件，要求不要重复读取，并明确用 `list_files` 而不是 `search_text('.')` 枚举文件。
+- hunk 计数错误会返回正确的 `suggested_header`；`finish_reason=length` 时不执行工具调用，但为每个 `tool_call_id` 返回 `output_truncated` 的工具消息，避免协议损坏。
+
 ## 当前局限
 
 - 人工确认目前是 CLI `input()`，不是 LangGraph interrupt；图状态也还未持久化，这两项属于阶段 6。
 - `deepseek-flash` 的真实工具调用和样例迁移已验证；计划质量目前只在一个固定样例上评估，失败与人工接管场景待补。
 - 加固后的真实重跑已成功：11/12 模型调用、10/10 执行轮、98,753 tokens；模型调用上限接近用满，更大任务应显式提高 `--max-model-calls` 或 `--max-execute-turns`。
+- fastapi-pagination 尚未用 Agent 真实运行；目前只验证了 scoped 上下文选择（20 个包内文件、0 个 examples、`api.py` 入选）。真实仓库的 8 项契约仍是下一项验收。
 - host 验收会输出无害的 `VIRTUAL_ENV` 不匹配警告，因为后端虚拟环境处于激活状态，而 `uv run --project` 使用 target 环境。
 - Docker 模式已接入 `run_acceptance`，但本步的确定性回放和真实运行只跑了 host 模式。
 - 上下文裁剪只替换旧工具结果，没有模型摘要；无法降到上限时会以 `context_limit` 停止。
@@ -239,7 +249,7 @@ uv run --locked pytest
 
 ## 下一步
 
-1. 阶段 5 验收完成：真实成功、人工拒绝、预算耗尽和工具失败均已有记录；
-2. 修复失败与模型格式错误由确定性测试覆盖，真实模型重跑可按需补充；
-3. 根据真实轨迹调整系统提示、工具描述和上下文裁剪；
-4. 进入阶段 6，加入持久化、LangGraph interrupt 恢复和后台调度。
+1. 在 fastapi-pagination 完整副本 + `fastapi_pagination/**` scope 上运行 8 项契约，使用显式实验预算并记录补丁重试比与 prompt 斜率；
+2. 在 Ubuntu worker 上运行 `run_agent_replay.py --mode docker`，验证新的容器验收路径；
+3. 根据真实 trace 决定 `replace_text`、分批执行和默认预算；
+4. 之后进入阶段 6，加入持久化、LangGraph interrupt 恢复和后台调度。
