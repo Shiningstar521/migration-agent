@@ -34,7 +34,13 @@ from migration_agent.agent.validation import (
 )
 from migration_agent.analysis import AnalysisError, AnalysisReport, analyze_directory
 from migration_agent.context import ContextBundle, ContextError, select_context
-from migration_agent.tools import capture_snapshot, create_task_workspace, generate_diff
+from migration_agent.scope import ScopeError, TaskScope
+from migration_agent.tools import (
+    TASK_EXCLUDES,
+    capture_snapshot,
+    create_task_workspace,
+    generate_diff,
+)
 
 
 @dataclass(frozen=True)
@@ -52,6 +58,10 @@ class AgentRunConfig:
     auto_confirm: bool = False
     model_name: str | None = None
     base_url: str | None = None
+    scope_include: tuple[str, ...] = ()
+    scope_exclude: tuple[str, ...] = ()
+    core_files: tuple[str, ...] = ()
+    source_commit: str | None = None
 
     def __post_init__(self) -> None:
         if self.validation_mode not in {"host", "docker"}:
@@ -62,6 +72,10 @@ class AgentRunConfig:
             raise ValueError(f"acceptance contract does not exist: {self.acceptance}")
         if not self.source.is_dir():
             raise ValueError(f"source directory does not exist: {self.source}")
+        try:
+            TaskScope(self.scope_include, self.scope_exclude)
+        except ScopeError as error:
+            raise ValueError(str(error)) from error
 
 
 ConfirmPlan = Callable[[dict[str, Any]], bool]
@@ -97,16 +111,62 @@ def _source_hashes(root: Path) -> dict[str, str]:
     return hashes
 
 
-def _context_prompt(report: AnalysisReport, bundle: ContextBundle) -> str:
+def _repository_summary(root: Path, scope: TaskScope | None) -> str:
+    counts: dict[str, int] = {}
+    in_scope: dict[str, int] = {}
+    top_files = 0
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        relative = path.relative_to(root)
+        if any(part in TASK_EXCLUDES for part in relative.parts):
+            continue
+        allowed = scope is None or scope.allows(relative.as_posix())
+        if len(relative.parts) == 1:
+            top_files += 1
+            continue
+        name = relative.parts[0]
+        counts[name] = counts.get(name, 0) + 1
+        if allowed:
+            in_scope[name] = in_scope.get(name, 0) + 1
+    lines = ["Repository summary (full copy):"]
+    for name in sorted(counts, key=lambda item: (-counts[item], item))[:10]:
+        lines.append(f"- {name}/: {counts[name]} files ({in_scope.get(name, 0)} in scope)")
+    if top_files:
+        lines.append(f"- top-level files: {top_files}")
+    if scope is not None:
+        lines.append(f"Registered scope: {json.dumps(scope.to_dict(), ensure_ascii=False)}")
+    else:
+        lines.append("Registered scope: none (all paths allowed)")
+    return "\n".join(lines)
+
+
+def _context_prompt(
+    report: AnalysisReport,
+    bundle: ContextBundle,
+    repository: Path,
+    scope: TaskScope | None,
+) -> str:
     findings = report.findings[:80]
+    provided = [source.path for source in bundle.sources]
     lines = [
         f"Migration task: {report.migration} while preserving behavior.",
         f"Source directory: {report.root}",
         f"Analysis complete: {report.complete}",
         f"Scanned files: {report.scanned_files}; findings: {len(report.findings)}",
         "",
-        "Static candidate findings (may include false positives):",
+        _repository_summary(repository, scope),
+        "",
+        f"Files already provided in full: {', '.join(provided) if provided else 'none'}",
+        "Use list_files for the detailed file list. Do not re-read a provided file unless a "
+        "patch failed or you need lines that were not shown.",
     ]
+    if scope is not None:
+        lines.append(
+            "Only paths in the registered scope may be modified; out-of-scope patches and "
+            "reads are rejected."
+        )
+    lines.extend(["", "Static candidate findings (may include false positives):"])
     if findings:
         for finding in findings:
             lines.append(
@@ -126,19 +186,25 @@ def _context_prompt(report: AnalysisReport, bundle: ContextBundle) -> str:
             )
     else:
         lines.append(
-            "No files were selected. Use read_file and search_text to inspect the task copy."
+            "No files were selected. Use list_files and read_file to inspect the task copy."
         )
     lines.append("")
     lines.append(
-        "Inspect the task copy, then submit a plan with submit_plan. Do not edit files yet."
+        "Submit a plan with submit_plan. The selected files are already in context; "
+        "inspect only files that are missing. Do not edit files yet."
     )
     return "\n".join(lines)
 
 
-def _initial_messages(report: AnalysisReport, bundle: ContextBundle) -> list[dict[str, Any]]:
+def _initial_messages(
+    report: AnalysisReport,
+    bundle: ContextBundle,
+    repository: Path,
+    scope: TaskScope | None,
+) -> list[dict[str, Any]]:
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": _context_prompt(report, bundle)},
+        {"role": "user", "content": _context_prompt(report, bundle, repository, scope)},
     ]
 
 
@@ -193,7 +259,18 @@ def run_agent(
 
     source = config.source.expanduser().resolve()
     original_hashes = _source_hashes(source)
-    created = create_task_workspace(source, config.workspace_root)
+    scope = (
+        TaskScope(config.scope_include, config.scope_exclude)
+        if config.scope_include or config.scope_exclude
+        else None
+    )
+    created = create_task_workspace(
+        source,
+        config.workspace_root,
+        scope=scope,
+        source_commit=config.source_commit,
+        core_files=config.core_files,
+    )
     if not created.ok or created.data is None:
         return {
             "schema_version": 1,
@@ -216,6 +293,8 @@ def run_agent(
             report,
             max_files=config.max_context_files,
             max_bytes=config.max_context_bytes,
+            scope=scope,
+            core_files=config.core_files,
         )
         (artifacts_dir / "analysis.json").write_text(
             json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n",
@@ -272,6 +351,8 @@ def run_agent(
             task_directory=str(task_directory),
             validation_mode=config.validation_mode,
             budget=dataclasses.asdict(config.budget),
+            scope=scope.to_dict() if scope is not None else None,
+            core_files=list(config.core_files),
         )
         trace.record(
             "analysis",
@@ -298,7 +379,7 @@ def run_agent(
             artifacts_dir=artifacts_dir,
         )
         graph = build_graph(deps)
-        final = graph.invoke(initial_state(_initial_messages(report, bundle)))
+        final = graph.invoke(initial_state(_initial_messages(report, bundle, repository, scope)))
         diff_result = generate_diff(repository, snapshot)
         changed_files: list[str] = []
         if diff_result.ok and diff_result.data is not None:
@@ -323,6 +404,8 @@ def run_agent(
             "source": str(source),
             "validation_mode": config.validation_mode,
             "acceptance": acceptance_display,
+            "scope": scope.to_dict() if scope is not None else None,
+            "core_files": list(config.core_files),
             "plan": final.get("plan"),
             "confirmed": bool(final.get("confirmed", False)),
             "repair_round": int(final.get("repair_round", 0)),

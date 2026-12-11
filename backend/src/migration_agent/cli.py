@@ -12,6 +12,7 @@ from migration_agent.analysis import AnalysisError, analyze_directory
 from migration_agent.context import ContextError, select_context
 from migration_agent.reference_index import documentation_index
 from migration_agent.repository import RepositoryError, inspect_repository
+from migration_agent.scope import ScopeError, TaskScope
 from migration_agent.tools import (
     ToolError,
     ToolErrorInfo,
@@ -19,6 +20,7 @@ from migration_agent.tools import (
     apply_patch,
     create_checkpoint,
     create_task_workspace,
+    list_files,
     read_file,
     restore_checkpoint,
     run_docker_validation,
@@ -51,6 +53,9 @@ def main(argv: list[str] | None = None) -> int:
     read_context.add_argument("path", type=Path, help="Source directory previously analyzed.")
     read_context.add_argument("--max-files", type=int, default=12)
     read_context.add_argument("--max-bytes", type=int, default=40_000)
+    read_context.add_argument("--scope", action="append", default=[])
+    read_context.add_argument("--scope-exclude", action="append", default=[])
+    read_context.add_argument("--core-file", action="append", default=[])
     tool_parser = commands.add_parser("tool", help="Run one bounded migration task tool.")
     tool_commands = tool_parser.add_subparsers(dest="tool_name", required=True)
     tool_read = tool_commands.add_parser("read", help="Read one file within a task root.")
@@ -63,6 +68,10 @@ def main(argv: list[str] | None = None) -> int:
     tool_search.add_argument("--glob", default="**/*.py")
     tool_search.add_argument("--regex", action="store_true")
     tool_search.add_argument("--max-matches", type=int, default=200)
+    tool_list = tool_commands.add_parser("list", help="List scoped files within a task root.")
+    tool_list.add_argument("root", type=Path)
+    tool_list.add_argument("--glob", default="**/*")
+    tool_list.add_argument("--max-files", type=int, default=500)
     tool_patch = tool_commands.add_parser("patch", help="Apply a unified diff to a task root.")
     tool_patch.add_argument("root", type=Path)
     tool_patch.add_argument("patch_file", type=Path)
@@ -85,6 +94,10 @@ def main(argv: list[str] | None = None) -> int:
     task_create = task_commands.add_parser("create", help="Copy a source tree to a task workspace.")
     task_create.add_argument("source", type=Path)
     task_create.add_argument("workspace_root", type=Path)
+    task_create.add_argument("--scope-include", action="append", default=[])
+    task_create.add_argument("--scope-exclude", action="append", default=[])
+    task_create.add_argument("--core-file", action="append", default=[])
+    task_create.add_argument("--source-commit", default=None)
     task_checkpoint = task_commands.add_parser(
         "checkpoint", help="Save a task repository checkpoint."
     )
@@ -117,6 +130,10 @@ def main(argv: list[str] | None = None) -> int:
     agent_run.add_argument("--max-context-chars", type=int, default=120_000)
     agent_run.add_argument("--max-context-files", type=int, default=12)
     agent_run.add_argument("--max-context-bytes", type=int, default=40_000)
+    agent_run.add_argument("--scope-include", action="append", default=[])
+    agent_run.add_argument("--scope-exclude", action="append", default=[])
+    agent_run.add_argument("--core-file", action="append", default=[])
+    agent_run.add_argument("--source-commit", default=None)
     args = parser.parse_args(argv)
 
     try:
@@ -155,6 +172,10 @@ def main(argv: list[str] | None = None) -> int:
                     auto_confirm=args.yes,
                     model_name=args.model,
                     base_url=args.base_url,
+                    scope_include=tuple(args.scope_include),
+                    scope_exclude=tuple(args.scope_exclude),
+                    core_files=tuple(args.core_file),
+                    source_commit=args.source_commit,
                 )
             except ValueError as error:
                 print(f"error: {error}", file=sys.stderr)
@@ -171,8 +192,18 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "select-context":
             report = analyze_directory(args.path)
+            context_scope = (
+                TaskScope(tuple(args.scope), tuple(args.scope_exclude))
+                if args.scope or args.scope_exclude
+                else None
+            )
             bundle = select_context(
-                args.path, report, max_files=args.max_files, max_bytes=args.max_bytes
+                args.path,
+                report,
+                max_files=args.max_files,
+                max_bytes=args.max_bytes,
+                scope=context_scope,
+                core_files=args.core_file,
             )
             print(json.dumps(bundle.to_dict(), ensure_ascii=False, indent=2))
             return 0 if bundle.complete else 2
@@ -187,6 +218,8 @@ def main(argv: list[str] | None = None) -> int:
                     regex=args.regex,
                     max_matches=args.max_matches,
                 )
+            elif args.tool_name == "list":
+                result = list_files(args.root, glob=args.glob, max_files=args.max_files)
             elif args.tool_name == "patch":
                 try:
                     patch = args.patch_file.read_text(encoding="utf-8")
@@ -215,7 +248,18 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if result.ok else 1
         if args.command == "task":
             if args.task_command == "create":
-                result = create_task_workspace(args.source, args.workspace_root)
+                task_scope = (
+                    TaskScope(tuple(args.scope_include), tuple(args.scope_exclude))
+                    if args.scope_include or args.scope_exclude
+                    else None
+                )
+                result = create_task_workspace(
+                    args.source,
+                    args.workspace_root,
+                    scope=task_scope,
+                    source_commit=args.source_commit,
+                    core_files=args.core_file,
+                )
             elif args.task_command == "checkpoint":
                 result = create_checkpoint(args.repository, message=args.message)
             else:
@@ -223,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
             print(result.to_json())
             return 0 if result.ok else 1
         snapshot = inspect_repository(args.path)
-    except (RepositoryError, AnalysisError, ContextError, ToolError) as error:
+    except (RepositoryError, AnalysisError, ContextError, ScopeError, ToolError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
 

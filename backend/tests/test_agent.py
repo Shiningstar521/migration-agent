@@ -135,6 +135,58 @@ def test_agent_plans_patches_and_verifies(tmp_path: Path):
     assert "run_end" in events
 
 
+def test_agent_prompt_records_scope_core_files_and_provided_context(tmp_path: Path):
+    source = tmp_path / "source"
+    (source / "fastapi_pagination").mkdir(parents=True)
+    (source / "fastapi_pagination" / "api.py").write_text("value = 1\n", encoding="utf-8")
+    (source / "examples").mkdir()
+    (source / "examples" / "demo.py").write_text("value = 9\n", encoding="utf-8")
+    contract = tmp_path / "test_contract.py"
+    contract.write_text("def test_value():\n    assert True\n", encoding="utf-8")
+    validation = ScriptedValidation([ValidationOutcome(True, 0, False, "passed", "", mode="host")])
+    patch = (
+        "--- a/fastapi_pagination/api.py\n"
+        "+++ b/fastapi_pagination/api.py\n"
+        "@@ -1 +1 @@\n"
+        "-value = 1\n"
+        "+value = 2\n"
+    )
+    model = ScriptedModel([_plan_reply(), _patch_reply(patch), _done_reply()])
+
+    result = run_agent(
+        _config(
+            tmp_path,
+            source,
+            contract,
+            scope_include=("fastapi_pagination/**",),
+            scope_exclude=("examples/**",),
+            core_files=("fastapi_pagination/api.py",),
+            source_commit="9c47b84",
+        ),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=validation,
+    )
+
+    assert result["status"] == "success"
+    assert result["scope"] == {
+        "include": ["fastapi_pagination/**"],
+        "exclude": ["examples/**"],
+    }
+    assert result["core_files"] == ["fastapi_pagination/api.py"]
+    assert result["changed_files"] == ["fastapi_pagination/api.py"]
+    prompt = model.requests[0]["messages"][1]["content"]
+    assert "Files already provided in full: fastapi_pagination/api.py" in prompt
+    assert "Registered scope" in prompt
+    metadata = json.loads(
+        (Path(result["task_directory"]) / "task.json").read_text(encoding="utf-8")
+    )
+    assert metadata["scope"]["include"] == ["fastapi_pagination/**"]
+    assert metadata["core_files"] == ["fastapi_pagination/api.py"]
+    assert metadata["source_commit"] == "9c47b84"
+    assert metadata["copy_mode"] == "full"
+
+
 def test_agent_stops_when_plan_is_rejected(tmp_path: Path):
     source, contract = _setup(tmp_path)
     validation = ScriptedValidation([])
@@ -303,6 +355,68 @@ def test_successful_tool_call_resets_consecutive_failures(tmp_path: Path):
 
     assert result["status"] == "success"
     assert result["usage"]["tool_calls"] == 5
+
+
+def test_truncated_plan_replies_with_tool_error_and_retries(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    validation = ScriptedValidation([ValidationOutcome(True, 0, False, "passed", "", mode="host")])
+    truncated = ModelReply(
+        content=None,
+        tool_calls=(ToolCall("truncated-plan", "submit_plan", "{}"),),
+        usage=TokenUsage(10, 5, 15),
+        finish_reason="length",
+    )
+    model = ScriptedModel([truncated, _plan_reply(), _patch_reply(PATCH), _done_reply()])
+
+    result = run_agent(
+        _config(tmp_path, source, contract),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=validation,
+    )
+
+    assert result["status"] == "success"
+    assert any(
+        message.get("role") == "tool" and "output_truncated" in str(message.get("content"))
+        for message in model.requests[1]["messages"]
+    )
+    trace = json.loads(Path(result["trace"]).read_text(encoding="utf-8"))
+    assert any(event["event"] == "model_truncated" for event in trace["events"])
+
+
+def test_truncated_execute_reply_does_not_run_tool_calls(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    validation = ScriptedValidation([ValidationOutcome(True, 0, False, "passed", "", mode="host")])
+    truncated = ModelReply(
+        content=None,
+        tool_calls=(ToolCall("truncated-patch", "apply_patch", "{}"),),
+        usage=TokenUsage(10, 5, 15),
+        finish_reason="length",
+    )
+    model = ScriptedModel(
+        [
+            _plan_reply(),
+            truncated,
+            _patch_reply(PATCH),
+            _done_reply(),
+        ]
+    )
+
+    result = run_agent(
+        _config(tmp_path, source, contract),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=validation,
+    )
+
+    assert result["status"] == "success"
+    assert any(
+        message.get("role") == "tool" and "output_truncated" in str(message.get("content"))
+        for message in model.requests[2]["messages"]
+    )
+    trace = json.loads(Path(result["trace"]).read_text(encoding="utf-8"))
+    assert any(event["event"] == "model_truncated" for event in trace["events"])
+    assert result["usage"]["tool_calls"] == 1
 
 
 def test_shrink_messages_never_grows_short_tool_results():

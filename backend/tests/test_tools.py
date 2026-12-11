@@ -140,6 +140,20 @@ def test_patch_rejects_test_infrastructure_changes(tmp_path: Path):
     assert existing.read_bytes() == b"original\n"
 
 
+def test_patch_error_suggests_correct_hunk_header(tmp_path: Path):
+    _mark_managed_task(tmp_path)
+    (tmp_path / "app.py").write_bytes(b"value = 1\n")
+    patch = "--- a/app.py\n+++ b/app.py\n@@ -1,2 +1,2 @@\n-value = 1\n+value = 2\n"
+
+    result = apply_patch(tmp_path, patch)
+
+    assert not result.ok
+    assert result.error.code == "invalid_patch"
+    assert result.error.details["suggested_header"] == "@@ -1,1 +1,1 @@"
+    assert "@@ -1,1 +1,1 @@" in result.error.message
+    assert (tmp_path / "app.py").read_bytes() == b"value = 1\n"
+
+
 def test_patch_rejects_parent_traversal(tmp_path: Path):
     assert apply_patch(tmp_path, "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-x\n+y\n").error.code == (
         "not_task_repository"

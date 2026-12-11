@@ -30,7 +30,11 @@ V1 to V2, but the general rules apply to other dependency upgrades.
 Rules:
 - Work only inside the task repository. Never modify files outside it.
 - First call submit_plan. Do not edit files before the plan is approved.
-- After approval, inspect code with read_file and search_text before editing.
+- The selected source files are already included in the context. Use them first; call
+  list_files/read_file/search_text only when the context is insufficient. Do not re-read
+  a provided file unless a patch failed or you need lines that were not shown. Never use
+  search_text with a single "." as a directory listing.
+- Only modify files inside the registered task scope. Out-of-scope patches are rejected.
 - Make minimal changes with apply_patch. The patch must be a unified diff with a/ and b/
   prefixes and exact context lines.
 - Do not modify acceptance tests or unrelated files.
@@ -43,7 +47,8 @@ Rules:
 
 PLAN_INSTRUCTION = """Submit your migration plan now using the submit_plan tool.
 Describe the files you will change, the concrete migration steps, the validation command,
-and the main risks. Do not edit any file yet."""
+and the main risks. The selected files are already in context; inspect only missing files.
+Do not edit any file yet."""
 
 
 @dataclass
@@ -265,6 +270,29 @@ def build_graph(deps: AgentDependencies):
                 attempt=attempt,
                 **_model_trace(reply),
             )
+            if reply.finish_reason == "length":
+                messages.append(_assistant_message(reply))
+                for call in reply.tool_calls:
+                    messages.append(
+                        _tool_error(
+                            call.id,
+                            "output_truncated",
+                            "Output hit the token limit; submit a smaller plan.",
+                        )
+                    )
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "Your response was truncated. Submit a smaller plan.",
+                    }
+                )
+                deps.trace.record(
+                    "model_truncated",
+                    node="plan",
+                    attempt=attempt,
+                    tool_calls=len(reply.tool_calls),
+                )
+                continue
             if not reply.tool_calls:
                 messages.append(_assistant_message(reply))
                 messages.append(
@@ -414,6 +442,32 @@ def build_graph(deps: AgentDependencies):
                 turn=turn,
                 **_model_trace(reply),
             )
+            if reply.finish_reason == "length":
+                messages.append(_assistant_message(reply))
+                for call in reply.tool_calls:
+                    messages.append(
+                        _tool_error(
+                            call.id,
+                            "output_truncated",
+                            "Output hit the token limit; split the patch into smaller hunks.",
+                        )
+                    )
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "Your response was truncated. Split the next edit into smaller "
+                            "hunks and use a complete unified diff."
+                        ),
+                    }
+                )
+                deps.trace.record(
+                    "model_truncated",
+                    node="execute",
+                    turn=turn,
+                    tool_calls=len(reply.tool_calls),
+                )
+                continue
             messages.append(_assistant_message(reply))
             if not reply.tool_calls:
                 return {

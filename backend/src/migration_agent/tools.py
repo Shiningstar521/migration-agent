@@ -26,6 +26,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+from migration_agent.scope import TaskScope, load_task_scope
+
 
 class ToolError(Exception):
     """An invalid tool request or a safely contained execution failure."""
@@ -149,14 +151,28 @@ def _decode(payload: bytes) -> tuple[str, str]:
         raise ToolError("decode_error", f"Could not decode source bytes: {error}") from error
 
 
-def read_file(root: Path, relative: str, *, max_bytes: int = 200_000) -> ToolResult:
-    """Read one file without following links or crossing the root."""
+def read_file(
+    root: Path,
+    relative: str,
+    *,
+    max_bytes: int = 200_000,
+    allow_outside_scope: bool = False,
+) -> ToolResult:
+    """Read one file without following links or crossing the root or task scope."""
 
     try:
         resolved_root = _root(root)
         if not 1 <= max_bytes <= MAX_READ_BYTES:
             raise ToolError("invalid_limit", f"max_bytes must be between 1 and {MAX_READ_BYTES}.")
         target = _safe_path(resolved_root, relative)
+        scope = load_task_scope(resolved_root)
+        normalized = relative.replace("\\", "/")
+        if scope is not None and not allow_outside_scope and not scope.allows(normalized):
+            raise ToolError(
+                "path_out_of_scope",
+                f"Path is outside the registered task scope: {normalized}",
+                details={"path": normalized, "scope": scope.to_dict()},
+            )
         if not target.is_file():
             raise ToolError("not_file", f"Path is not a regular file: {relative}")
         payload = _read_bytes(target, max_bytes)
@@ -216,6 +232,7 @@ def search_text(
     regex: bool = False,
     max_matches: int = 200,
     max_file_bytes: int = 500_000,
+    allow_outside_scope: bool = False,
 ) -> ToolResult:
     """Search source text and return bounded line/column/snippet matches."""
 
@@ -228,10 +245,15 @@ def search_text(
                 "invalid_limit", f"max_matches must be between 1 and {MAX_SEARCH_MATCHES}."
             )
         pattern = re.compile(query) if regex else None
+        scope = load_task_scope(resolved_root)
         matches: list[dict[str, object]] = []
         skipped: list[dict[str, object]] = []
+        scope_excluded = 0
         for path in _iter_files(resolved_root, glob):
             relative = path.relative_to(resolved_root).as_posix()
+            if scope is not None and not allow_outside_scope and not scope.allows(relative):
+                scope_excluded += 1
+                continue
             try:
                 payload = _read_bytes(path, max_file_bytes)
                 text, _ = _decode(payload)
@@ -254,6 +276,7 @@ def search_text(
                         truncated=True,
                         matches=matches,
                         skipped=skipped,
+                        scope_excluded=scope_excluded,
                     )
         return _success(
             "search_text",
@@ -262,11 +285,49 @@ def search_text(
             truncated=False,
             matches=matches,
             skipped=skipped,
+            scope_excluded=scope_excluded,
         )
     except (ToolError, re.error) as error:
         if isinstance(error, re.error):
             error = ToolError("invalid_regex", str(error))
         return _failure("search_text", error)
+
+
+def list_files(
+    root: Path,
+    *,
+    glob: str = "**/*",
+    max_files: int = 500,
+) -> ToolResult:
+    """List scoped repository files without reading their contents."""
+
+    try:
+        resolved_root = _root(root)
+        if not isinstance(glob, str) or not glob.strip():
+            raise ToolError("invalid_glob", "glob must be a non-empty string.")
+        if not 1 <= max_files <= 2_000:
+            raise ToolError("invalid_limit", "max_files must be between 1 and 2000.")
+        scope = load_task_scope(resolved_root)
+        files: list[str] = []
+        total = 0
+        for path in _iter_files(resolved_root, glob):
+            relative = path.relative_to(resolved_root).as_posix()
+            if scope is not None and not scope.allows(relative):
+                continue
+            total += 1
+            if len(files) < max_files:
+                files.append(relative)
+        return _success(
+            "list_files",
+            glob=glob,
+            files=sorted(files),
+            count=len(files),
+            total_scoped=total,
+            truncated=total > len(files),
+            scope=scope.to_dict() if scope is not None else None,
+        )
+    except ToolError as error:
+        return _failure("list_files", error)
 
 
 @dataclass(frozen=True)
@@ -347,14 +408,16 @@ def _parse_patch(patch: str) -> tuple[_PatchFile, ...]:
                     new_seen += 1
                 index += 1
             if old_seen != old_count or new_seen != new_count:
+                suggested_header = f"@@ -{old_start},{old_seen} +{new_start},{new_seen} @@"
                 raise ToolError(
                     "invalid_patch",
-                    "Hunk line counts do not match the hunk header.",
+                    f"Hunk line counts do not match the hunk header. Use: {suggested_header}",
                     details={
                         "old_expected": old_count,
                         "old_seen": old_seen,
                         "new_expected": new_count,
                         "new_seen": new_seen,
+                        "suggested_header": suggested_header,
                     },
                 )
             hunks.append(
@@ -372,12 +435,25 @@ def _parse_patch(patch: str) -> tuple[_PatchFile, ...]:
     return tuple(files)
 
 
-def _apply_file_patch(root: Path, patch_file: _PatchFile) -> tuple[str, bytes | None]:
+def _apply_file_patch(
+    root: Path,
+    patch_file: _PatchFile,
+    *,
+    scope: TaskScope | None = None,
+) -> tuple[str, bytes | None]:
     for candidate in (patch_file.old_path, patch_file.new_path):
-        if candidate is not None and PurePosixPath(candidate).name in PROTECTED_TEST_INFRASTRUCTURE:
+        if candidate is None:
+            continue
+        if PurePosixPath(candidate).name in PROTECTED_TEST_INFRASTRUCTURE:
             raise ToolError(
                 "test_infrastructure_change",
                 f"Patches may not modify test infrastructure: {candidate}",
+            )
+        if scope is not None and not scope.allows(candidate):
+            raise ToolError(
+                "path_out_of_scope",
+                f"Patch path is outside the registered task scope: {candidate}",
+                details={"path": candidate, "scope": scope.to_dict()},
             )
     old_target = _safe_path(root, patch_file.old_path) if patch_file.old_path else None
     new_target = (
@@ -444,10 +520,11 @@ def apply_patch(root: Path, patch: str) -> ToolResult:
                 "not_task_repository", "Patches can only be applied to a managed task copy."
             )
         patch_files = _parse_patch(patch)
+        scope = load_task_scope(resolved_root)
         changes: list[tuple[Path, bytes | None, str]] = []
         seen: set[str] = set()
         for patch_file in patch_files:
-            relative, payload = _apply_file_patch(resolved_root, patch_file)
+            relative, payload = _apply_file_patch(resolved_root, patch_file, scope=scope)
             if relative in seen:
                 raise ToolError(
                     "duplicate_path", f"Patch contains the file more than once: {relative}"
@@ -948,12 +1025,45 @@ def _is_task_repository(root: Path) -> bool:
     return (root / ".git").exists() and (root.parent / "task.json").is_file()
 
 
-def create_task_workspace(source: Path, workspace_root: Path) -> ToolResult:
+def _normalize_core_files(
+    source_root: Path,
+    core_files: Sequence[str] | None,
+    scope: TaskScope | None,
+) -> tuple[str, ...]:
+    normalized: list[str] = []
+    for value in core_files or ():
+        candidate = PurePosixPath(str(value).replace("\\", "/"))
+        text = candidate.as_posix()
+        if candidate.is_absolute() or ".." in candidate.parts or ":" in text or not text:
+            raise ToolError("invalid_core_file", f"Invalid core file path: {value}")
+        if scope is not None and not scope.allows(text):
+            raise ToolError(
+                "core_file_out_of_scope",
+                f"Core file is outside the registered task scope: {text}",
+                details={"path": text, "scope": scope.to_dict()},
+            )
+        source_file = source_root / Path(*candidate.parts)
+        if not source_file.is_file() or _is_link(source_file):
+            raise ToolError("missing_core_file", f"Core file does not exist: {text}")
+        if text not in normalized:
+            normalized.append(text)
+    return tuple(normalized)
+
+
+def create_task_workspace(
+    source: Path,
+    workspace_root: Path,
+    *,
+    scope: TaskScope | None = None,
+    source_commit: str | None = None,
+    core_files: Sequence[str] | None = None,
+) -> ToolResult:
     """Copy a repository into a managed task directory and create its baseline commit."""
 
     task_dir: Path | None = None
     try:
         source_root = _root(source)
+        selected_core_files = _normalize_core_files(source_root, core_files, scope)
         tasks_root = workspace_root.expanduser().resolve()
         if tasks_root == source_root or tasks_root.is_relative_to(source_root):
             raise ToolError(
@@ -990,7 +1100,15 @@ def create_task_workspace(source: Path, workspace_root: Path) -> ToolResult:
                         "byte_limit", "Source repository exceeds 1,000,000,000 copied bytes."
                     )
                 shutil.copyfile(source_file, destination_dir / name)
-        metadata = {"task_id": task_id, "source": str(source_root), "repository": "repo"}
+        metadata = {
+            "task_id": task_id,
+            "source": str(source_root),
+            "source_commit": source_commit,
+            "repository": "repo",
+            "copy_mode": "full",
+            "scope": scope.to_dict() if scope is not None else None,
+            "core_files": list(selected_core_files),
+        }
         (task_dir / "task.json").write_text(
             json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )

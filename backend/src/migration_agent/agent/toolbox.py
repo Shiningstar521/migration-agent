@@ -17,6 +17,7 @@ from migration_agent.tools import (
     apply_patch,
     create_checkpoint,
     generate_diff,
+    list_files,
     read_file,
     search_text,
 )
@@ -68,9 +69,30 @@ READ_FILE_SCHEMA = _function(
 )
 
 
+LIST_FILES_SCHEMA = _function(
+    "list_files",
+    (
+        "List scoped repository files without contents. Use this to understand the "
+        "repository or find packaging/config files; do not use search_text with a "
+        "single '.' as a directory listing."
+    ),
+    {
+        "type": "object",
+        "properties": {
+            "glob": {"type": "string", "description": "Default: **/*"},
+            "max_files": {"type": "integer", "minimum": 1, "maximum": 2000},
+        },
+        "additionalProperties": False,
+    },
+)
+
+
 SEARCH_SCHEMA = _function(
     "search_text",
-    "Search text in repository files. Use it to find symbols or call sites.",
+    (
+        "Search text in scoped repository files. Use it to find symbols or call sites; "
+        "use list_files to enumerate files."
+    ),
     {
         "type": "object",
         "properties": {
@@ -129,6 +151,7 @@ CHECKPOINT_SCHEMA = _function(
 
 
 EDIT_TOOL_SCHEMAS = (
+    LIST_FILES_SCHEMA,
     READ_FILE_SCHEMA,
     SEARCH_SCHEMA,
     APPLY_PATCH_SCHEMA,
@@ -191,6 +214,7 @@ class Toolbox:
 
     def _handlers(self) -> dict[str, Callable[[dict[str, Any]], ToolResult]]:
         return {
+            "list_files": self._list_files,
             "read_file": self._read_file,
             "search_text": self._search_text,
             "apply_patch": self._apply_patch,
@@ -198,6 +222,14 @@ class Toolbox:
             "generate_diff": self._generate_diff,
             "create_checkpoint": self._create_checkpoint,
         }
+
+    def _list_files(self, arguments: dict[str, Any]) -> ToolResult:
+        self._expect(arguments, {"glob", "max_files"}, set())
+        return list_files(
+            self.repository,
+            glob=str(arguments.get("glob", "**/*")),
+            max_files=int(arguments.get("max_files", 500)),
+        )
 
     def _read_file(self, arguments: dict[str, Any]) -> ToolResult:
         self._expect(arguments, {"path", "max_bytes"}, {"path"})

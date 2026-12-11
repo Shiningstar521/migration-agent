@@ -2,10 +2,13 @@
 
 import json
 
+import pytest
+
 from migration_agent.analysis import analyze_directory
 from migration_agent.cli import main
 from migration_agent.context import ContextError, select_context
 from migration_agent.reference_index import VERSION, documentation_index
+from migration_agent.scope import TaskScope
 from migration_agent.source_index import ContextFile
 
 
@@ -73,6 +76,62 @@ def test_context_prioritizes_candidate_then_model_then_tests_and_honors_budgets(
     assert all(item.byte_count <= 60 for item in one_file.sources)
     assert one_file.used_bytes <= 60
     assert {item["reason"] for item in one_file.omitted} == {"byte_limit"}
+
+
+def test_context_scope_and_core_files_take_priority(tmp_path):
+    (tmp_path / "fastapi_pagination").mkdir()
+    (tmp_path / "examples").mkdir()
+    (tmp_path / "fastapi_pagination" / "api.py").write_text("value = 1\n", encoding="utf-8")
+    (tmp_path / "fastapi_pagination" / "bases.py").write_text("value = 2\n", encoding="utf-8")
+    (tmp_path / "examples" / "demo.py").write_text("value = 3\n", encoding="utf-8")
+    report = analyze_directory(tmp_path)
+    report.context_files = [
+        ContextFile("examples/demo.py", "source", ("migration_candidate",), ()),
+        ContextFile("fastapi_pagination/bases.py", "source", ("model_definition",), ()),
+    ]
+
+    bundle = select_context(
+        tmp_path,
+        report,
+        max_files=2,
+        max_bytes=1000,
+        scope=TaskScope(include=("fastapi_pagination/**",)),
+        core_files=("fastapi_pagination/api.py",),
+    )
+
+    assert [item.path for item in bundle.sources] == [
+        "fastapi_pagination/api.py",
+        "fastapi_pagination/bases.py",
+    ]
+    assert bundle.omitted == []
+    assert all("examples/" not in item.path for item in bundle.sources)
+
+    limited = select_context(
+        tmp_path,
+        report,
+        max_files=1,
+        max_bytes=1000,
+        scope=TaskScope(include=("fastapi_pagination/**",)),
+        core_files=("fastapi_pagination/api.py",),
+    )
+    assert [item.path for item in limited.sources] == ["fastapi_pagination/api.py"]
+    assert limited.omitted == [{"path": "fastapi_pagination/bases.py", "reason": "file_limit"}]
+    assert limited.complete is False
+
+    with pytest.raises(ContextError):
+        select_context(
+            tmp_path,
+            report,
+            scope=TaskScope(include=("fastapi_pagination/**",)),
+            core_files=("examples/demo.py",),
+        )
+    with pytest.raises(ContextError):
+        select_context(
+            tmp_path,
+            report,
+            scope=TaskScope(include=("fastapi_pagination/**",)),
+            core_files=("fastapi_pagination/missing.py",),
+        )
 
 
 def test_context_empty_report_uses_candidate_paths_and_exposes_doc_index(tmp_path):
