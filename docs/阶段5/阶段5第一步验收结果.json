@@ -93,6 +93,7 @@
     "prompt_context": "The prompt lists provided files, a repository summary and the registered scope; it tells the model to use list_files and not re-read provided files.",
     "hunk_diagnostics": "A hunk count mismatch returns suggested_header in the error details and message.",
     "truncation_handling": "finish_reason=length appends output_truncated tool messages for every tool_call_id and does not execute the calls.",
+    "replace_text": "Exact-match text replacement with unique-match default, scope/protected-path checks, atomic write and mode preservation; preferred for small edits.",
     "scoped_context_validation": {
       "repository": "fastapi-pagination 9c47b84 original",
       "scope": ["fastapi_pagination/**"],
@@ -110,12 +111,12 @@
     "ruff_check": "passed",
     "ruff_format_check": "passed",
     "test_suite": {
-      "collected": 88,
-      "passed": 87,
+      "collected": 90,
+      "passed": 89,
       "skipped": 1,
       "failed": 0,
       "skip_reason": "The POSIX permission-preservation test is skipped on Windows.",
-      "new_agent_tests": 19
+      "new_agent_tests": 20
     },
     "deterministic_replay": {
       "status": "success",
@@ -262,6 +263,59 @@
       "finished_at": "2026-12-11T12:31:24.320182+00:00",
       "note": "The model stopped naturally on execute turn 10 after returning no tool calls, so it was not truncated by the turn limit. It used 11 of 12 model calls and the Annotated/AfterValidator approach for per-item tag normalization."
     },
+    "real_repo_run_failure": {
+      "status": "tool_failure",
+      "stop_reason": "tool_failure_limit",
+      "task_directory": "backend/work/agent-tasks/5d98d4291f544c9692b9c725adc9126e",
+      "source": "backend/artifacts/baselines/20261209T135032Z-753a405a/pagination/original",
+      "scope": {"include": ["fastapi_pagination/**"], "exclude": ["fastapi_pagination/ext/**"]},
+      "plan_files": [
+        "fastapi_pagination/bases.py",
+        "fastapi_pagination/default.py",
+        "fastapi_pagination/iterables.py",
+        "fastapi_pagination/limit_offset.py",
+        "fastapi_pagination/links/default.py",
+        "fastapi_pagination/links/limmit_offset.py",
+        "fastapi_pagination/links/bases.py",
+        "fastapi_pagination/types.py"
+      ],
+      "validation": {
+        "passed": false,
+        "returncode": 2,
+        "summary": "TypeError: All parameters must be present on typing.Generic, from the unmodified GenericModel crash"
+      },
+      "changed_files": [],
+      "checkpoint": null,
+      "usage": {
+        "model_calls": 10,
+        "tool_calls": 10,
+        "prompt_tokens": 157107,
+        "completion_tokens": 20969,
+        "total_tokens": 178076,
+        "elapsed_seconds": 90.296,
+        "limits": {
+          "max_model_calls": 30,
+          "max_tool_calls": 80,
+          "max_repair_rounds": 2,
+          "max_tokens": 800000,
+          "max_seconds": 600.0,
+          "max_execute_turns": 20,
+          "max_plan_attempts": 2,
+          "max_tool_failures": 4,
+          "max_context_chars": 120000
+        }
+      },
+      "extraction": [
+        "read_file(types.py), list_files, list_files, list_files, search_text",
+        "1 invalid search_text argument, reset by the next successful search",
+        "4 consecutive apply_patch failures: no unified-diff headers; hunk line prefixes; hunk counts; hunk line prefixes"
+      ],
+      "stripped_infrastructure": ["tests/conftest.py", "tests/ext/conftest.py", "pytest.ini"],
+      "root_cause": "The unified-diff format is the model's weak point; the tool-failure limit stopped the run before a fifth correction. Model-call and token budgets were not the constraint.",
+      "fix": "Add replace_text for exact small edits, add patch format hints, and rerun with max_tool_failures=8.",
+      "source_unchanged": true,
+      "finished_at": "2026-12-11T13:42:01.440571+00:00"
+    },
     "human_handoff_demo": {
       "status": "plan_rejected",
       "stop_reason": "plan_rejected",
@@ -304,11 +358,12 @@
     "Acceptance isolation was hardened after the real run: repository conftest/pytest configuration is stripped, pytest runs with an isolated config and confcutdir, and a startup wrapper imports pytest before exposing repository modules.",
     "The first hardened rerun hit the tool-failure limit because missing_path probes were counted cumulatively; the policy now counts consecutive non-probe failures and resets on success.",
     "The rerun after that fix succeeded with 11 model calls, 18 tool calls, 98,753 tokens and 10 passed, using all 10 execute turns but stopping naturally.",
+    "The first fastapi-pagination run stopped at four consecutive apply_patch format failures with no code changes; replace_text and patch format hints were added, and the next run should use max_tool_failures=8.",
     "The host-mode validation emitted a harmless VIRTUAL_ENV mismatch warning because the backend venv is active while uv runs the target project."
   ],
   "next": [
-    "Run the full-copy, scoped fastapi-pagination task against the 8-test contract with an explicit experiment budget.",
+    "Rerun the full-copy, scoped fastapi-pagination task with replace_text and max_tool_failures=8 against the 8-test contract.",
     "Run the Docker-mode replay of the hardened acceptance on the Ubuntu worker.",
-    "Then decide replace_text, batching and default budgets from the real trace, and enter stage 6."
+    "Then decide batching and default budgets from the real trace, and enter stage 6."
   ]
 }

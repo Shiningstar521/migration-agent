@@ -73,8 +73,8 @@ verify    系统复制外部验收契约，独立执行；成功后创建检查�
 
 测试使用脚本化模型注入 `run_agent`，不访问网络：
 
-- 全量测试 88 项：87 项通过、1 项跳过（POSIX 权限测试在 Windows 跳过），其中 19 项为本步新增的 Agent 与验收隔离测试。
-- 覆盖：计划 → 补丁 → 独立验收成功、计划拒绝、模型调用预算耗尽、验收失败后修复成功、工具连续失败终止、模型不调用工具时的格式错误、上下文无法裁剪时停止、内部错误分类、非 Python 源文件哈希、仓库 `conftest.py` 和 `pytest.py` 劫持拦截、`missing_path` 探测不消耗失败预算、成功工具调用重置连续失败、范围过滤与核心文件、`list_files`、hunk 正确 header、输出截断逐 call 回错误。
+- 全量测试 90 项：89 项通过、1 项跳过（POSIX 权限测试在 Windows 跳过），其中 20 项为本步新增的 Agent 与验收隔离测试。
+- 覆盖：计划 → 补丁 → 独立验收成功、计划拒绝、模型调用预算耗尽、验收失败后修复成功、工具连续失败终止、模型不调用工具时的格式错误、上下文无法裁剪时停止、内部错误分类、非 Python 源文件哈希、仓库 `conftest.py` 和 `pytest.py` 劫持拦截、`missing_path` 探测不消耗失败预算、成功工具调用重置连续失败、范围过滤与核心文件、`list_files`、hunk 正确 header、输出截断逐 call 回错误、`replace_text` 精确替换和歧义/越界拒绝。
 - `uv run --locked ruff check src tests scripts` 与格式检查通过。
 
 真实目标环境的确定性回放：
@@ -213,13 +213,33 @@ uv run --locked python scripts/run_agent_sample.py --yes
 - 在 fastapi-pagination 的 `original` 上执行 scoped select-context：20 个文件、38,881 字节、0 个 examples、`api.py` 已进入；未加 scope 时 examples 占 11 个名额。
 - prompt 现在列出已提供完整内容的文件，要求不要重复读取，并明确用 `list_files` 而不是 `search_text('.')` 枚举文件。
 - hunk 计数错误会返回正确的 `suggested_header`；`finish_reason=length` 时不执行工具调用，但为每个 `tool_call_id` 返回 `output_truncated` 的工具消息，避免协议损坏。
+- 新增 `replace_text(path, old, new, replace_all)`：精确文本替换，默认要求唯一匹配，越界和测试基础设施路径硬拒绝，写入原子并保留文件模式。系统提示要求小改动优先使用它，`apply_patch` 错误也提示这一选项。
+
+### fastapi-pagination 首次真实运行
+
+2026-12-11 在 `pagination/original` 上执行了完整副本 + scope 的首次真实运行（任务 `5d98d429…`）：
+
+- 计划覆盖 `GenericModel`、`root_validator(pre=True)`、`Config`、`__fields__`、`Field(example=...)` 等问题，范围正确；
+- 模型调用 10 次、工具调用 10 次、178,076 tokens、90 秒；
+- 前 6 轮完成了读文件、`list_files`、搜索，没有越界读取；
+- 之后连续 4 次 `apply_patch` 格式失败：没有统一 diff 头、hunk 行缺少空格/`+`/`-` 前缀、hunk 计数错误、再次缺少前缀；
+- 4 次连续失败触发 `tool_failure_limit`，模型没有得到第 5 次修正机会；
+- 仓库未产生补丁，独立验收报的是未修改代码的 V2 `GenericModel` 崩溃。
+
+这不是 token 或模型调用预算问题（10/30、178k/800k），而是 unified diff 格式能力不足。`replace_text` 因此从后备工具变为必需工具。下一次真实运行应显式使用：
+
+```powershell
+--max-tool-failures 8
+```
+
+并依赖 `replace_text` 做逐文件小改动。
 
 ## 当前局限
 
 - 人工确认目前是 CLI `input()`，不是 LangGraph interrupt；图状态也还未持久化，这两项属于阶段 6。
 - `deepseek-flash` 的真实工具调用和样例迁移已验证；计划质量目前只在一个固定样例上评估，失败与人工接管场景待补。
 - 加固后的真实重跑已成功：11/12 模型调用、10/10 执行轮、98,753 tokens；模型调用上限接近用满，更大任务应显式提高 `--max-model-calls` 或 `--max-execute-turns`。
-- fastapi-pagination 尚未用 Agent 真实运行；目前只验证了 scoped 上下文选择（20 个包内文件、0 个 examples、`api.py` 入选）。真实仓库的 8 项契约仍是下一项验收。
+- fastapi-pagination 首次真实运行在统一 diff 格式错误处停止，未产生补丁；`replace_text` 已加入，需要用 `--max-tool-failures 8` 重跑。真实仓库的 8 项契约仍是下一项验收。
 - host 验收会输出无害的 `VIRTUAL_ENV` 不匹配警告，因为后端虚拟环境处于激活状态，而 `uv run --project` 使用 target 环境。
 - Docker 模式已接入 `run_acceptance`，但本步的确定性回放和真实运行只跑了 host 模式。
 - 上下文裁剪只替换旧工具结果，没有模型摘要；无法降到上限时会以 `context_limit` 停止。
