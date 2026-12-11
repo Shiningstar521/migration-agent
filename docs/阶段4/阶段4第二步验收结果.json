@@ -7,8 +7,8 @@
     "image": "backend/docker/migration-runner.Dockerfile",
     "workflow": "backend/scripts/run_sample_workflow.py",
     "deployment_packager": "backend/scripts/package_vm_bundle.py",
-    "new_tool_tests": 4,
-    "tool_tests_total": 13,
+    "new_tool_tests": 5,
+    "tool_tests_total": 14,
     "container_controls": [
       "network none",
       "read-only source bind mount and read-only container root",
@@ -29,10 +29,12 @@
     "formatted_python_files": 18,
     "python_3_12_locked_suite": {
       "python": "3.12.15",
-      "collected": 61,
+      "collected": 62,
       "passed": 61,
+      "skipped": 1,
       "failed": 0,
-      "duration_seconds": 5.18,
+      "skip_reason": "The POSIX permission-preservation test is skipped on Windows.",
+      "duration_seconds": 4.47,
       "run_at": "2026-12-11"
     },
     "superseded_python_3_14_fallback": {
@@ -78,7 +80,9 @@
     "ubuntu_docker_engine": "Docker Engine previously confirmed on the Ubuntu VM; the project bundle has not yet been uploaded or the runner image built there",
     "deployment_bundle": {
       "path": "backend/work/vm-deployment/migration-agent-backend.tar.gz",
-      "transfer_sha256": "90b8b1d91011b1e7a5a292f9f8693b6b5b97c44741befe39b3d5007c9dc674c9",
+      "transfer_sha256": "be2a0be12511c3a4f460e90ef9ee8a9efb668b4754b1c7f3098d552747fb5ada",
+      "created_at": "2026-12-11T10:21:32.398260+00:00",
+      "regenerated_for": "apply_patch file-mode preservation fix (d2c4dea)",
       "archive_hash_reproducible": false,
       "archive_hash_note": "BUNDLE-MANIFEST.json contains created_at and the gzip header carries a timestamp, so rebuilding produces a different archive hash. The hash only verifies transfer integrity.",
       "content_identity": "SHA256SUMS, which lists the SHA-256 of all 20 payload files and is byte-identical across rebuilds with the same inputs",
