@@ -241,6 +241,70 @@ def test_agent_stops_after_repeated_tool_failures(tmp_path: Path):
     assert validation.calls == 1
 
 
+def test_missing_path_probes_do_not_consume_tool_failure_budget(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    validation = ScriptedValidation([ValidationOutcome(True, 0, False, "passed", "", mode="host")])
+    missing_reads = [
+        ToolCall(
+            f"missing-{index}",
+            "read_file",
+            json.dumps({"path": f"missing-{index}.txt"}),
+        )
+        for index in range(4)
+    ]
+    model = ScriptedModel(
+        [
+            _plan_reply(),
+            ModelReply(
+                content=None,
+                tool_calls=tuple(missing_reads),
+                usage=TokenUsage(10, 5, 15),
+            ),
+            _done_reply(),
+        ]
+    )
+
+    result = run_agent(
+        _config(tmp_path, source, contract),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=validation,
+    )
+
+    assert result["status"] == "success"
+    assert result["usage"]["tool_calls"] == 4
+
+
+def test_successful_tool_call_resets_consecutive_failures(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    validation = ScriptedValidation([ValidationOutcome(True, 0, False, "passed", "", mode="host")])
+    model = ScriptedModel(
+        [
+            _plan_reply(),
+            _patch_reply("not a unified diff", "bad-1"),
+            ModelReply(
+                content=None,
+                tool_calls=(ToolCall("read-1", "read_file", json.dumps({"path": "app.py"})),),
+                usage=TokenUsage(10, 5, 15),
+            ),
+            _patch_reply("not a unified diff", "bad-2"),
+            _patch_reply("not a unified diff", "bad-3"),
+            _patch_reply("not a unified diff", "bad-4"),
+            _done_reply(),
+        ]
+    )
+
+    result = run_agent(
+        _config(tmp_path, source, contract),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=validation,
+    )
+
+    assert result["status"] == "success"
+    assert result["usage"]["tool_calls"] == 5
+
+
 def test_shrink_messages_never_grows_short_tool_results():
     messages = [
         {"role": "system", "content": "x" * 10},

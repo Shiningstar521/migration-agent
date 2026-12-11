@@ -367,6 +367,7 @@ def build_graph(deps: AgentDependencies):
 
     def execute_node(state: AgentState) -> AgentState:
         messages = list(state.get("messages", []))
+        # Consecutive non-probe failures; a successful tool call resets the count.
         tool_failures = int(state.get("tool_failures", 0))
         for turn in range(1, deps.budget.budget.max_execute_turns + 1):
             stop = deps.budget.check_model_call()
@@ -445,8 +446,14 @@ def build_graph(deps: AgentDependencies):
                     parsed = json.loads(content)
                 except json.JSONDecodeError:
                     parsed = {"ok": False}
-                if not isinstance(parsed, dict) or not parsed.get("ok", False):
-                    tool_failures += 1
+                parsed_ok = isinstance(parsed, dict) and bool(parsed.get("ok", False))
+                if parsed_ok:
+                    tool_failures = 0
+                else:
+                    error = parsed.get("error") if isinstance(parsed, dict) else None
+                    code = error.get("code") if isinstance(error, dict) else None
+                    if code != "missing_path":
+                        tool_failures += 1
                 if tool_failures >= deps.budget.budget.max_tool_failures:
                     for remaining in reply.tool_calls[index + 1 :]:
                         messages.append(

@@ -62,18 +62,34 @@
     "context_shrink": "Never grows a short tool result; reports over_limit and stops with context_limit.",
     "internal_error": "Unhandled defects are reported as internal_error with a traceback in the trace, not as workflow_error.",
     "source_hash_scope": "All regular source files except .git, .venv, caches, build outputs, work and artifacts.",
-    "plan_validation_note": "The confirmation UI marks plan.validation as informational and shows the configured acceptance; the result JSON includes acceptance."
+    "plan_validation_note": "The confirmation UI marks plan.validation as informational and shows the configured acceptance; the result JSON includes acceptance.",
+    "tool_failure_policy": {
+      "consecutive_only": true,
+      "reset_on_success": true,
+      "soft_error_codes": ["missing_path"],
+      "counted_error_examples": [
+        "invalid_patch",
+        "patch_mismatch",
+        "unknown_tool",
+        "invalid_arguments",
+        "test_infrastructure_change"
+      ],
+      "regression_tests": [
+        "missing_path probes do not consume the failure budget",
+        "a successful tool call resets consecutive failures"
+      ]
+    }
   },
   "validation": {
     "ruff_check": "passed",
     "ruff_format_check": "passed",
     "test_suite": {
-      "collected": 77,
-      "passed": 76,
+      "collected": 79,
+      "passed": 78,
       "skipped": 1,
       "failed": 0,
       "skip_reason": "The POSIX permission-preservation test is skipped on Windows.",
-      "new_agent_tests": 14
+      "new_agent_tests": 16
     },
     "deterministic_replay": {
       "status": "success",
@@ -153,6 +169,33 @@
       "source_unchanged": true,
       "finished_at": "2026-12-11T12:00:58.643097+00:00",
       "note": "This real-model run predates acceptance isolation hardening. The hardened deterministic replay passed; a real-model rerun under the hardened acceptance path is recommended for the final stage-5 demo."
+    },
+    "real_run_after_hardening": {
+      "status": "tool_failure",
+      "stop_reason": "tool_failure_limit",
+      "task_directory": "backend/work/agent-tasks/3c30b814f307456f844c04f0b35afcb4",
+      "validation": {
+        "passed": false,
+        "returncode": 1,
+        "stdout": "2 failed, 8 passed"
+      },
+      "changed_files": [],
+      "checkpoint": null,
+      "usage": {
+        "model_calls": 5,
+        "tool_calls": 10,
+        "prompt_tokens": 20187,
+        "completion_tokens": 4370,
+        "total_tokens": 24557,
+        "elapsed_seconds": 20.766
+      },
+      "root_cause": "Three missing_path probes plus one invalid patch were counted cumulatively as four tool failures before the model could correct the patch.",
+      "fix": "Count only consecutive non-probe failures; reset on any successful tool call; treat missing_path as a soft probe.",
+      "regression_tests": [
+        "missing_path probes do not consume the failure budget",
+        "a successful tool call resets consecutive failures"
+      ],
+      "rerun_pending": true
     }
   },
   "notes": [
