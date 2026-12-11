@@ -1,0 +1,96 @@
+{
+  "date": "2026-12-11",
+  "step": "阶段4第2步：Docker 执行器与样例迁移编排",
+  "implementation": {
+    "docker_runner": "backend/src/migration_agent/tools.py::run_docker_validation",
+    "cli": "backend/src/migration_agent/cli.py::tool validate-docker",
+    "image": "backend/docker/migration-runner.Dockerfile",
+    "workflow": "backend/scripts/run_sample_workflow.py",
+    "deployment_packager": "backend/scripts/package_vm_bundle.py",
+    "new_tool_tests": 4,
+    "tool_tests_total": 13,
+    "container_controls": [
+      "network none",
+      "read-only source bind mount and read-only container root",
+      "memory 1g",
+      "CPU 1",
+      "pids limit 128",
+      "drop all Linux capabilities",
+      "no-new-privileges",
+      "non-root UID 65534",
+      "bounded noexec tmpfs",
+      "container removal after timeout"
+    ],
+    "artifacts": ["result.json", "stdout.log", "stderr.log"]
+  },
+  "validation": {
+    "ruff_check": "passed",
+    "ruff_format_check": "passed",
+    "formatted_python_files": 18,
+    "python_3_12_locked_suite": {
+      "python": "3.12.15",
+      "collected": 61,
+      "passed": 61,
+      "failed": 0,
+      "duration_seconds": 5.18,
+      "run_at": "2026-12-11"
+    },
+    "superseded_python_3_14_fallback": {
+      "note": "Earlier fallback run is kept for history only and is superseded by the locked 3.12.15 pass above.",
+      "collected": 61,
+      "passed": 59,
+      "failed": 2,
+      "failed_tests": [
+        "test_contract_configuration_exists_and_runtime_errors_are_classified",
+        "test_import_failure_is_a_collection_error_not_a_failed_business_test"
+      ]
+    },
+    "docker_tests": "command contract and artifact output use a mocked Docker subprocess; no real container was launched",
+    "sample_workflow": {
+      "status": "passed",
+      "mode": "host",
+      "task_directory": "backend/work/tasks/395e3bb6fcf94d32acf4e54ead08f22b",
+      "analysis_findings": 7,
+      "selected_context_files": 2,
+      "search_matches": 2,
+      "changed_files": ["sample_app/models.py", "sample_app/service.py"],
+      "validation_passed": true,
+      "validation_returncode": 0,
+      "timed_out": false,
+      "initial_checkpoint": "6546e27af214f2acfa1850684155ddbb4bab367e",
+      "verified_checkpoint": "59a157314eb6f0ae405be4a78aba988ee76eafd3",
+      "source_unchanged": true,
+      "finished_at": "2026-12-11T05:37:28.281492+00:00",
+      "artifacts": [
+        "analysis.json",
+        "context.json",
+        "migration.patch",
+        "migration.diff",
+        "host-validation/result.json",
+        "host-validation/stdout.log",
+        "host-validation/stderr.log",
+        "workflow.json"
+      ]
+    }
+  },
+  "environment": {
+    "windows_docker_cli": "unavailable on PATH",
+    "ubuntu_docker_engine": "Docker Engine previously confirmed on the Ubuntu VM; the project bundle has not yet been uploaded or the runner image built there",
+    "deployment_bundle": {
+      "path": "backend/work/vm-deployment/migration-agent-backend.tar.gz",
+      "transfer_sha256": "90b8b1d91011b1e7a5a292f9f8693b6b5b97c44741befe39b3d5007c9dc674c9",
+      "archive_hash_reproducible": false,
+      "archive_hash_note": "BUNDLE-MANIFEST.json contains created_at and the gzip header carries a timestamp, so rebuilding produces a different archive hash. The hash only verifies transfer integrity.",
+      "content_identity": "SHA256SUMS, which lists the SHA-256 of all 20 payload files and is byte-identical across rebuilds with the same inputs",
+      "payload_files": 20,
+      "contents_match_working_tree": true
+    },
+    "python_3_12_full_suite": "61 passed in 5.18s under the locked uv environment",
+    "workflow_execution": "Host mode completed successfully; the task copy was modified and its acceptance tests passed, and the source sample remained unchanged."
+  },
+  "next": [
+    "Upload the deployment bundle to the Ubuntu worker, verify SHA-256SUMS, and build migration-agent-runner:py312.",
+    "Run scripts/run_sample_workflow.py --mode docker on the worker and verify real mount permissions, resource limits, timeout cleanup, and artifact persistence.",
+    "Complete stage-4 acceptance after real Docker evidence is recorded, then enter stage 5 (DeepSeek and LangGraph)."
+  ]
+}
