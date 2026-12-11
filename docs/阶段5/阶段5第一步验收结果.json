@@ -1,0 +1,171 @@
+{
+  "date": "2026-12-11",
+  "step": "阶段5第1步：模型接入与LangGraph骨架",
+  "implementation": {
+    "model_client": "backend/src/migration_agent/agent/model.py",
+    "graph": "backend/src/migration_agent/agent/graph.py",
+    "toolbox": "backend/src/migration_agent/agent/toolbox.py",
+    "validation": "backend/src/migration_agent/agent/validation.py",
+    "runner": "backend/src/migration_agent/agent/runner.py",
+    "cli": "backend/src/migration_agent/cli.py::agent run",
+    "scripts": [
+      "backend/scripts/run_agent_replay.py",
+      "backend/scripts/smoke_deepseek.py",
+      "backend/scripts/run_agent_sample.py"
+    ],
+    "default_model": "deepseek-flash",
+    "dependencies": {
+      "openai": "3.66.0",
+      "langgraph": "1.3.2"
+    }
+  },
+  "hardening": {
+    "acceptance_isolation": {
+      "protected_patch_files": [
+        "conftest.py",
+        "pytest.ini",
+        "pytest.py",
+        "tox.ini",
+        "setup.cfg",
+        "sitecustomize.py",
+        "usercustomize.py"
+      ],
+      "isolated_acceptance_directory": "Random .agent_acceptance_* subdirectory with an empty pytest.ini",
+      "pytest_options": ["-c <acceptance>/pytest.ini", "--confcutdir <acceptance>"],
+      "stripped_and_restored": [
+        "conftest.py (any depth)",
+        "pytest.ini",
+        "tox.ini",
+        "setup.cfg",
+        "sitecustomize.py",
+        "usercustomize.py"
+      ],
+      "startup_wrapper": "Imports pytest before adding the task repository to sys.path, preventing pytest/pluggy module shadowing.",
+      "regression_tests": [
+        "repository conftest.py cannot turn a failure into a pass",
+        "repository pytest.py cannot shadow the installed pytest",
+        "run_acceptance strips and restores test infrastructure",
+        "apply_patch rejects test infrastructure paths"
+      ]
+    },
+    "budget_defaults": {
+      "max_tokens": 200000,
+      "max_seconds": 600.0,
+      "max_model_calls": 12,
+      "max_tool_calls": 30,
+      "max_repair_rounds": 2,
+      "max_execute_turns": 10,
+      "max_plan_attempts": 2,
+      "max_tool_failures": 4,
+      "max_context_chars": 120000
+    },
+    "context_shrink": "Never grows a short tool result; reports over_limit and stops with context_limit.",
+    "internal_error": "Unhandled defects are reported as internal_error with a traceback in the trace, not as workflow_error.",
+    "source_hash_scope": "All regular source files except .git, .venv, caches, build outputs, work and artifacts.",
+    "plan_validation_note": "The confirmation UI marks plan.validation as informational and shows the configured acceptance; the result JSON includes acceptance."
+  },
+  "validation": {
+    "ruff_check": "passed",
+    "ruff_format_check": "passed",
+    "test_suite": {
+      "collected": 77,
+      "passed": 76,
+      "skipped": 1,
+      "failed": 0,
+      "skip_reason": "The POSIX permission-preservation test is skipped on Windows.",
+      "new_agent_tests": 14
+    },
+    "deterministic_replay": {
+      "status": "success",
+      "task_directory": "backend/work/agent-tasks/302e39e8df1e4ac5b9be5bcb48cdab69",
+      "validation": "10 passed",
+      "model_calls": 3,
+      "tool_calls": 1,
+      "total_tokens": 315,
+      "checkpoint": "21bd7a4fc716851be02b7fd32c4c036c5f39fbe7",
+      "source_unchanged": true,
+      "note": "Uses a scripted model and the real target environment; rerun after acceptance isolation hardening."
+    },
+    "deepseek_smoke": {
+      "model": "deepseek-flash",
+      "base_url": "https://api.deepseek.com",
+      "finish_reason": "tool_calls",
+      "tool": "echo",
+      "arguments": "{\"text\": \"deepseek tool call works\"}",
+      "usage": {
+        "prompt_tokens": 313,
+        "completion_tokens": 41,
+        "total_tokens": 354
+      },
+      "passed": true
+    },
+    "deepseek_sample": {
+      "status": "success",
+      "stop_reason": "validation_passed",
+      "model": "deepseek-flash",
+      "validation_mode": "host",
+      "task_directory": "backend/work/agent-tasks/a17b69f8fe7b4cf199a73850206dcef8",
+      "plan_summary": "Migrate sample_app from Pydantic 1.10.21 to 2.10.6 while preserving alias validation/serialization, optional nickname, per-item tag normalization, mutable defaults and positive-price validation.",
+      "plan_files": ["sample_app/models.py", "sample_app/service.py"],
+      "changed_files": ["sample_app/models.py", "sample_app/service.py"],
+      "validation": {
+        "passed": true,
+        "returncode": 0,
+        "timed_out": false,
+        "stdout": "10 passed in 0.13s"
+      },
+      "checkpoint": "41af335097a0b7052c07c78a1090eca0381d5f26",
+      "usage": {
+        "model_calls": 9,
+        "tool_calls": 10,
+        "prompt_tokens": 50238,
+        "completion_tokens": 5282,
+        "total_tokens": 55520,
+        "elapsed_seconds": 155.985,
+        "limits": {
+          "max_model_calls": 12,
+          "max_tool_calls": 30,
+          "max_repair_rounds": 2,
+          "max_tokens": 60000,
+          "max_seconds": 600.0
+        },
+        "token_headroom": 4480
+      },
+      "tool_path": [
+        "read_file(models.py, service.py)",
+        "search_text(pydantic)",
+        "search_text(Customer|Purchase|... regex)",
+        "apply_patch(rejected: invalid hunk counts)",
+        "apply_patch(corrected)",
+        "read_file(models.py, service.py)",
+        "run_tests(10 passed)",
+        "generate_diff"
+      ],
+      "recovered_tool_error": {
+        "code": "invalid_patch",
+        "message": "Hunk line counts do not match the hunk header.",
+        "details": {"old_expected": 25, "old_seen": 32, "new_expected": 31, "new_seen": 38}
+      },
+      "execute_turn_limit_reached": true,
+      "execute_turn_limit": 8,
+      "current_default_execute_turns": 10,
+      "current_default_max_tokens": 200000,
+      "source_unchanged": true,
+      "finished_at": "2026-12-11T12:00:58.643097+00:00",
+      "note": "This real-model run predates acceptance isolation hardening. The hardened deterministic replay passed; a real-model rerun under the hardened acceptance path is recommended for the final stage-5 demo."
+    }
+  },
+  "notes": [
+    "The real run used 55,520 of the previous 60,000 token budget; the current default is 200,000.",
+    "The real run reached the previous 8-turn execute limit after generate_diff; the current default is 10 and all four execution limits are configurable.",
+    "The first apply_patch attempt was rejected with an invalid hunk count; the model corrected it on the next turn, demonstrating tool-error feedback.",
+    "Acceptance isolation was hardened after the real run: repository conftest/pytest configuration is stripped, pytest runs with an isolated config and confcutdir, and a startup wrapper imports pytest before exposing repository modules.",
+    "The host-mode validation emitted a harmless VIRTUAL_ENV mismatch warning because the backend venv is active while uv runs the target project."
+  ],
+  "next": [
+    "Add a plan-rejection demonstration and record the human handoff result.",
+    "Add explicit budget-exhaustion and repeated-tool-failure demonstrations.",
+    "Tune prompts and context trimming based on the real trace.",
+    "Then enter stage 6 for persistence, interrupts and task scheduling."
+  ]
+}

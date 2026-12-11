@@ -2,7 +2,7 @@
 
 Python 后端、Agent 核心与相关工具放在 `src/migration_agent/`，自动化测试放在 `tests/`。
 
-当前实现了仓库检查、迁移基线驱动器、只读 Pydantic 影响分析，以及阶段 4 的文件工具、补丁、验证和任务副本检查点。项目使用 Python 3.12.15，通过 uv 管理依赖与虚拟环境。
+当前实现了仓库检查、迁移基线驱动器、只读 Pydantic 影响分析、阶段 4 的文件工具与隔离验证，以及阶段 5 的 DeepSeek 客户端、工具协议和 LangGraph 单任务流程；`deepseek-flash` 固定样例已通过真实运行。项目使用 Python 3.12.15，通过 uv 管理依赖与虚拟环境。
 
 ## 安装和检查
 
@@ -21,7 +21,14 @@ uv run --locked migration-agent tool --help
 uv run --locked migration-agent task --help
 uv run --locked migration-agent tool validate-docker --help
 uv run --locked python scripts/run_sample_workflow.py
+uv run --locked pytest tests/test_agent.py
+uv run --locked migration-agent agent run --help
+uv run --locked python scripts/run_agent_replay.py
+uv run --locked python scripts/smoke_deepseek.py
+uv run --locked python scripts/run_agent_sample.py --yes
 ```
+
+`smoke_deepseek.py` 和 `run_agent_sample.py` 需要环境变量 `DEEPSEEK_API_KEY`，不把密钥写入仓库。
 
 编辑器解释器选择本目录的 `.venv/Scripts/python.exe`。
 
@@ -39,6 +46,8 @@ uv run --locked python scripts/run_sample_workflow.py
 - [阶段 3 说明](../docs/阶段3/只读影响分析与学习检查.md)提供分析范围与命令用法。
 - [阶段 4 工具接口与任务隔离](../docs/阶段4/工具接口与任务隔离.md)提供工具命令、任务副本和检查点说明，并记录尚未实现的操作系统沙箱边界。
 - [阶段 4 第二步容器执行与样例流程](../docs/阶段4/阶段4第二步执行与验收.md)说明 Docker worker 准备、容器限制、完整迁移流程和真实容器验收结果。
+- [阶段 5 单任务 Agent](../docs/阶段5/单任务Agent完整流程.md)说明模型客户端、工具协议、LangGraph 图、预算、轨迹和确定性回放。
+- `src/migration_agent/agent/` 包含模型、工具分派、图、预算、验收和任务编排模块。
 - [基线实验](../docs/阶段2/迁移基线实验报告.md)提供双任务复现与实际结果。
 - `src/migration_agent/cli.py` 处理命令行参数和输出。
 - `src/migration_agent/repository.py` 读取仓库根目录、提交和修改状态。

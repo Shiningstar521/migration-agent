@@ -1,0 +1,206 @@
+# 阶段 5 第 1 步 模型接入与 LangGraph 骨架
+
+更新日期为 2026-12-11。阶段 5 的目标是完成一个命令行可运行的单任务迁移 Agent：模型读取结构化工具结果，提出计划，等待人工确认，执行修改，依据独立验收结果修复或结束，并记录调用预算与完整轨迹。
+
+本步已完成模型客户端、工具协议、LangGraph 图和本地确定性回放，并使用 `deepseek-flash` 完成真实鉴权、工具调用和固定样例迁移。下一步补充计划拒绝、预算耗尽和修复失败演示。
+
+## 已实现内容
+
+实现位于 `backend/src/migration_agent/agent/`：
+
+| 文件 | 职责 |
+| --- | --- |
+| `model.py` | DeepSeek OpenAI 兼容客户端、消息与工具调用类型、token 用量 |
+| `budget.py` | 模型调用、工具调用、修复轮数、token 与时间预算，返回稳定停止原因 |
+| `trace.py` | 事件轨迹与 JSON 导出 |
+| `state.py` | LangGraph 状态结构 |
+| `toolbox.py` | 工具 JSON Schema、参数校验、有界结果和工具分派 |
+| `validation.py` | host / Docker 两种独立验收执行方式 |
+| `graph.py` | `plan → confirm → execute → verify → finalize` 图与条件边 |
+| `runner.py` | 任务副本、分析上下文、模型/确认/验收注入、产物持久化 |
+
+命令行入口为 `migration-agent agent run`，固定样例脚本为 `scripts/run_agent_sample.py`，无需模型的确定性回放为 `scripts/run_agent_replay.py`。
+
+## 图结构
+
+```text
+START
+  │
+  ▼
+plan       模型只能调用 submit_plan，提交迁移计划
+  │
+  ├─ 无效/预算耗尽 ──────────────────────────────► finalize
+  ▼
+confirm    CLI 展示计划，用户确认或拒绝
+  │
+  ├─ 拒绝 ─────────────────────────────────────► finalize
+  ▼
+execute   模型可 read_file/search_text/apply_patch/run_tests/
+  │       generate_diff/create_checkpoint，多轮工具调用
+  ▼
+verify    系统复制外部验收契约，独立执行；成功后创建检查点
+  │
+  ├─ 失败且未超过修复轮数 ──► execute（把失败输出反馈给模型）
+  └─ 成功/达到上限 ────────► finalize
+```
+
+关键边界：
+
+- 计划阶段不提供编辑工具，模型无法在确认前修改代码。
+- 验收契约在 `verify` 时才临时复制进任务副本，执行后立即删除；模型不能修改契约。
+- `run_tests` 调用同一契约供模型自查，但最终 `verify` 会重新执行一次。
+- 工具结果单条最多 20,000 字符；消息总长超过 120,000 字符时，旧的工具结果会被替换为占位文本，保留最近结果。
+- 预算耗尽、计划拒绝、模型格式错误、工具连续失败、修复轮数用尽都有独立状态和停止原因。
+
+## 工具协议
+
+计划阶段：`submit_plan`。
+
+执行阶段：
+
+| 工具 | 约束 |
+| --- | --- |
+| `read_file` | 任务根目录内相对路径，默认 20 KB，最大 200 KB |
+| `search_text` | 默认 `**/*.py`，最多 200 条 |
+| `apply_patch` | 统一 diff，所有文件匹配后原子写入，保留原文件权限 |
+| `run_tests` | 运行注册的外部验收命令，不执行模型提供的任意命令 |
+| `generate_diff` | 相对初始快照生成业务 diff |
+| `create_checkpoint` | 在任务副本中创建本地 Git 检查点 |
+
+所有工具仍复用阶段 4 的 `ToolResult` 错误结构和路径/补丁安全限制。
+
+## 本步验证
+
+测试使用脚本化模型注入 `run_agent`，不访问网络：
+
+- 全量测试 77 项：76 项通过、1 项跳过（POSIX 权限测试在 Windows 跳过），其中 14 项为本步新增的 Agent 与验收隔离测试。
+- 覆盖：计划 → 补丁 → 独立验收成功、计划拒绝、模型调用预算耗尽、验收失败后修复成功、工具连续失败终止、模型不调用工具时的格式错误、上下文无法裁剪时停止、内部错误分类、非 Python 源文件哈希、仓库 `conftest.py` 和 `pytest.py` 劫持拦截。
+- `uv run --locked ruff check src tests scripts` 与格式检查通过。
+
+真实目标环境的确定性回放：
+
+```powershell
+uv run --locked python scripts/run_agent_replay.py
+```
+
+本轮结果：
+
+- `status=success`，`stop_reason=validation_passed`；
+- 独立契约 `10 passed`，退出码 0；
+- 变更 `sample_app/models.py`、`sample_app/service.py`；
+- 创建检查点 `21bd7a4f…`（任务目录 `backend/work/agent-tasks/302e39e8…`）；
+- `source_unchanged=true`；
+- 3 次模型调用、1 次工具调用、315 tokens。
+
+该回放不调用 DeepSeek，只用脚本化模型验证图、工具、任务副本、真实 target 环境和独立契约能够串通；它已在验收隔离加固后重新运行通过。
+
+## 真实 DeepSeek 验证
+
+### 已运行结果
+
+2026-12-11 使用 `deepseek-flash` 完成真实运行：
+
+- smoke：`finish_reason=tool_calls`，调用 `echo`，354 tokens；
+- 固定样例：`status=success`、`stop_reason=validation_passed`；
+- 独立契约 `10 passed`，退出码 0；
+- 变更 `sample_app/models.py`、`sample_app/service.py`，检查点 `41af3350…`；
+- `source_unchanged=true`；
+- 9 次模型调用、10 次工具调用、55,520 tokens（50,238 prompt + 5,282 completion），耗时 156 秒。
+
+轨迹展示了完整的工具反馈循环：先读取两个源文件，两次搜索，第一次 `apply_patch` 因 hunk 行数不匹配被拒绝，模型在下一轮修正后应用成功；随后重新读取文件、运行 `run_tests`（10 passed）、生成 diff。`execute` 节点达到 8 轮上限后进入独立验收，验收通过。预算剩余 4,480 tokens，余量很小。
+
+模型提交的计划覆盖了 `Optional` 默认值、可变默认值、alias 配置、`each_item` 验证器语义和错误类型差异；补丁通过独立契约。结构化记录见[阶段 5 第一步验收结果](阶段5第一步验收结果.json)，轨迹位于任务目录 `backend/work/agent-tasks/a17b69f8fe7b4cf199a73850206dcef8/artifacts/agent-trace.json`。
+
+该真实运行发生在验收隔离加固前，并使用旧的 60,000 token / 8 轮执行默认值。加固后的确定性回放已通过，但建议用当前代码重跑一次真实样例，作为阶段 5 的最终成功演示。
+
+### 重新运行
+
+密钥只通过环境变量配置，不写入仓库或文档。Windows PowerShell 中执行：
+
+```powershell
+$env:DEEPSEEK_API_KEY = "<你的密钥>"
+uv run --locked python scripts/smoke_deepseek.py
+```
+
+`smoke_deepseek.py` 只验证鉴权、模型访问和一次工具调用，不修改任务目录。通过后再运行固定样例：
+
+```powershell
+uv run --locked python scripts/run_agent_sample.py --yes
+```
+
+默认使用 `deepseek-flash`。可用 `DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL`、`DEEPSEEK_TIMEOUT` 覆盖。先用 `smoke_deepseek.py` 确认该型号支持工具调用；如果返回格式或工具调用不符合预期，记录实际行为后再决定是否回退到 `deepseek-chat`。
+
+## 产物与失败处理
+
+每个任务目录下的 `artifacts/` 包含：
+
+- `analysis.json`、`context.json`：初始分析与上下文；
+- `agent-trace.json`：计划、模型响应、工具调用、确认、验收、修复与预算事件；
+- `agent-result.json`：最终状态、计划、验收结果、diff、用量与停止原因；
+- `agent.diff`：业务差异；
+- `agent-validation-host/` 或 `migration-agent-*/`：验收日志与容器记录。
+
+失败时保留完整任务副本、轨迹和未提交改动，便于人工接管。
+
+## 验收与运行加固
+
+针对真实运行后的审查，补了以下边界：
+
+### 验收独立性
+
+- 补丁层拒绝修改 `conftest.py`、`pytest.ini`、`pytest.py`、`tox.ini`、`setup.cfg`、`sitecustomize.py`、`usercustomize.py`，按文件名匹配任意层级。
+- 契约、空 `pytest.ini` 和启动包装器放在任务副本的随机 `.agent_acceptance_*` 子目录；pytest 使用 `-c` 和 `--confcutdir`，不会加载仓库根 conftest 或配置。
+- 运行前把仓库中的 `conftest.py`、`pytest.ini`、`tox.ini`、`setup.cfg`、`sitecustomize.py`、`usercustomize.py` 移到任务外备份目录，运行后恢复；被移动的路径记录在 `validation.stripped_infrastructure`。
+- 启动包装器先导入 pytest，再把仓库加入 `sys.path`，防止仓库用 `pytest.py`、`pluggy.py` 等模块劫持测试框架。
+- 测试直接复现了 `conftest.py` 和 `pytest.py` 劫持：旧方式通过，隔离方式失败。
+
+### 预算与上下文
+
+- `max_tokens` 默认 200,000；`max_execute_turns`、`max_plan_attempts`、`max_tool_failures`、`max_context_chars` 全部进入 `AgentBudget` 和 CLI/样例脚本。
+- `_shrink_messages` 不再用更长的占位符替换短结果；无法降到上限时返回 `over_limit`，图以 `context_limit` 停止，不发送超限请求。
+
+### 错误分类与完整性
+
+- 输入/环境错误仍是 `workflow_error`；模型错误是 `model_error`；未预期异常是 `internal_error`，traceback 写入 `agent-trace.json`。
+- `source_unchanged` 现在哈希源目录下所有常规文件，排除 `.git`、`.venv`、缓存、`work` 等生成目录。
+- 计划确认界面标注 `plan.validation` 仅供参考，并显示实际验收配置；结果 JSON 带 `acceptance` 字段。
+
+## 当前局限
+
+- 人工确认目前是 CLI `input()`，不是 LangGraph interrupt；图状态也还未持久化，这两项属于阶段 6。
+- `deepseek-flash` 的真实工具调用和样例迁移已验证；计划质量目前只在一个固定样例上评估，失败与人工接管场景待补。
+- 加固前的真实运行使用 60,000 token / 8 轮默认值；当前默认已提高到 200,000 token / 10 轮，四个执行限制均可配置。加固后的真实模型运行尚未重跑。
+- host 验收会输出无害的 `VIRTUAL_ENV` 不匹配警告，因为后端虚拟环境处于激活状态，而 `uv run --project` 使用 target 环境。
+- Docker 模式已接入 `run_acceptance`，但本步的确定性回放和真实运行只跑了 host 模式。
+- 上下文裁剪只替换旧工具结果，没有模型摘要；无法降到上限时会以 `context_limit` 停止。
+- 单个任务只登记一个验收契约，尚未支持多命令验收和环境安装步骤。
+
+## 公开仓库前
+
+当前 `uv.lock` 为便于本机安装使用清华镜像。公开 GitHub 前执行：
+
+```powershell
+cd backend
+$env:UV_DEFAULT_INDEX = "https://pypi.org/simple"
+uv lock
+uv sync --locked
+uv run --locked pytest
+```
+
+确认 `uv.lock` 中不再包含 `tsinghua`，并检查 `.env`、密钥、`work/` 产物和文档中的本机绝对路径没有进入版本库。
+
+## 学习检查
+
+1. 为什么计划阶段只给模型 `submit_plan`，而不是同时给编辑工具？
+2. `run_tests` 和 `verify` 都执行验收契约，为什么要保留两次？
+3. 预算耗尽时图为什么仍可能进入 `verify` 并返回成功？
+4. 工具结果超过上限时，当前裁剪策略保留了哪些信息、丢失了哪些信息？
+5. 如果模型连续返回无效工具参数，图会在什么时候停止，记录了什么状态？
+
+## 下一步
+
+1. 补充人工拒绝计划的演示，记录 `plan_rejected` 和人工接管结果；
+2. 补充预算耗尽演示，例如 `--max-model-calls 0` 或较小的 `--max-tokens`；
+3. 补充修复失败和工具连续失败的演示，记录最终状态与保留产物；
+4. 根据真实轨迹调整系统提示、工具描述和上下文裁剪；
+5. 完成阶段 5 验收后进入阶段 6，加入持久化、interrupt 恢复和后台调度。

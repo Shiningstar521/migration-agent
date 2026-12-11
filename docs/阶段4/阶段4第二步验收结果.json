@@ -137,7 +137,9 @@
       "archive_hash_note": "BUNDLE-MANIFEST.json contains created_at and the gzip header carries a timestamp, so rebuilding produces a different archive hash. The hash only verifies transfer integrity.",
       "content_identity": "SHA256SUMS, which lists the SHA-256 of all 21 payload files and is byte-identical across rebuilds with the same inputs",
       "payload_files": 21,
-      "contents_match_working_tree": true
+      "contents_matched_working_tree_at_generation": true,
+      "stage4_snapshot": true,
+      "stage5_note": "Stage-5 agent modules and the openai/langgraph dependencies are not part of this stage-4 snapshot; generate a new bundle for stage-5 deployment."
     },
     "python_3_12_full_suite": "61 passed and 1 skipped in 4.47s under the locked uv environment (the POSIX-only permission test is skipped on Windows).",
     "workflow_execution": "Host mode and Docker mode both completed successfully; the task copies were modified and their acceptance tests passed, and the source sample remained unchanged."
