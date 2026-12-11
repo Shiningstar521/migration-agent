@@ -67,6 +67,15 @@ MAX_SEARCH_FILES = 10_000
 MAX_SEARCH_MATCHES = 2_000
 MAX_COMMAND_ARGS = 128
 MAX_COMMAND_OUTPUT_BYTES = 2_000_000
+PROTECTED_TEST_INFRASTRUCTURE = {
+    "conftest.py",
+    "pytest.ini",
+    "pytest.py",
+    "tox.ini",
+    "setup.cfg",
+    "sitecustomize.py",
+    "usercustomize.py",
+}
 
 
 def _failure(tool: str, error: ToolError) -> ToolResult:
@@ -364,6 +373,12 @@ def _parse_patch(patch: str) -> tuple[_PatchFile, ...]:
 
 
 def _apply_file_patch(root: Path, patch_file: _PatchFile) -> tuple[str, bytes | None]:
+    for candidate in (patch_file.old_path, patch_file.new_path):
+        if candidate is not None and PurePosixPath(candidate).name in PROTECTED_TEST_INFRASTRUCTURE:
+            raise ToolError(
+                "test_infrastructure_change",
+                f"Patches may not modify test infrastructure: {candidate}",
+            )
     old_target = _safe_path(root, patch_file.old_path) if patch_file.old_path else None
     new_target = (
         _safe_path(root, patch_file.new_path, allow_missing=True) if patch_file.new_path else None
@@ -554,7 +569,7 @@ def run_validation(
     *,
     timeout_seconds: float = 120,
     max_output_bytes: int = 200_000,
-    env: Mapping[str, str] | None = None,
+    env: Mapping[str, str | None] | None = None,
 ) -> ToolResult:
     """Run one non-shell validation command inside the task root."""
 
@@ -581,7 +596,11 @@ def run_validation(
             )
         process_env = os.environ.copy()
         if env:
-            process_env.update({str(key): str(value) for key, value in env.items()})
+            for key, value in env.items():
+                if value is None:
+                    process_env.pop(str(key), None)
+                else:
+                    process_env[str(key)] = str(value)
         creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         process = subprocess.Popen(
             list(command),

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sys
 from dataclasses import asdict
 from importlib.metadata import version
@@ -92,9 +93,75 @@ def main(argv: list[str] | None = None) -> int:
     task_restore = task_commands.add_parser("restore", help="Restore a task checkpoint.")
     task_restore.add_argument("repository", type=Path)
     task_restore.add_argument("checkpoint")
+    agent_parser = commands.add_parser("agent", help="Run the single-task migration agent.")
+    agent_commands = agent_parser.add_subparsers(dest="agent_command", required=True)
+    agent_run = agent_commands.add_parser("run", help="Plan, edit and verify one migration task.")
+    agent_run.add_argument("source", type=Path)
+    agent_run.add_argument("--workspace", type=Path, default=Path("work/agent-tasks"))
+    agent_run.add_argument("--acceptance", type=Path, required=True)
+    agent_run.add_argument("--validation-mode", choices=["host", "docker"], default="host")
+    agent_run.add_argument("--target-project", type=Path)
+    agent_run.add_argument("--image", default="migration-agent-runner:py312")
+    agent_run.add_argument("--timeout", type=float, default=300.0)
+    agent_run.add_argument("--yes", action="store_true")
+    agent_run.add_argument("--model", default=None)
+    agent_run.add_argument("--base-url", default=None)
+    agent_run.add_argument("--max-model-calls", type=int, default=12)
+    agent_run.add_argument("--max-tool-calls", type=int, default=30)
+    agent_run.add_argument("--max-repair-rounds", type=int, default=2)
+    agent_run.add_argument("--max-tokens", type=int, default=200_000)
+    agent_run.add_argument("--max-seconds", type=float, default=600.0)
+    agent_run.add_argument("--max-execute-turns", type=int, default=10)
+    agent_run.add_argument("--max-plan-attempts", type=int, default=2)
+    agent_run.add_argument("--max-tool-failures", type=int, default=4)
+    agent_run.add_argument("--max-context-chars", type=int, default=120_000)
+    agent_run.add_argument("--max-context-files", type=int, default=12)
+    agent_run.add_argument("--max-context-bytes", type=int, default=40_000)
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "agent":
+            if not os.environ.get("DEEPSEEK_API_KEY", "").strip():
+                print(
+                    "error: DEEPSEEK_API_KEY is not set; configure it in the environment.",
+                    file=sys.stderr,
+                )
+                return 2
+            from migration_agent.agent.budget import AgentBudget
+            from migration_agent.agent.runner import AgentRunConfig, run_agent
+
+            try:
+                config = AgentRunConfig(
+                    source=args.source,
+                    workspace_root=args.workspace,
+                    acceptance=args.acceptance,
+                    validation_mode=args.validation_mode,
+                    target_project=args.target_project,
+                    image=args.image,
+                    timeout_seconds=args.timeout,
+                    budget=AgentBudget(
+                        max_model_calls=args.max_model_calls,
+                        max_tool_calls=args.max_tool_calls,
+                        max_repair_rounds=args.max_repair_rounds,
+                        max_tokens=args.max_tokens,
+                        max_seconds=args.max_seconds,
+                        max_execute_turns=args.max_execute_turns,
+                        max_plan_attempts=args.max_plan_attempts,
+                        max_tool_failures=args.max_tool_failures,
+                        max_context_chars=args.max_context_chars,
+                    ),
+                    max_context_files=args.max_context_files,
+                    max_context_bytes=args.max_context_bytes,
+                    auto_confirm=args.yes,
+                    model_name=args.model,
+                    base_url=args.base_url,
+                )
+            except ValueError as error:
+                print(f"error: {error}", file=sys.stderr)
+                return 2
+            result = run_agent(config)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0 if result["status"] == "success" and result["source_unchanged"] else 1
         if args.command == "analyze-pydantic":
             report = analyze_directory(args.path)
             print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))

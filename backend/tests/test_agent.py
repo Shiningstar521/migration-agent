@@ -1,0 +1,344 @@
+"""Graph and runner tests using a scripted model and validation runner."""
+
+import json
+from pathlib import Path
+
+from migration_agent.agent.budget import AgentBudget
+from migration_agent.agent.graph import OMITTED_TOOL_RESULT, _shrink_messages
+from migration_agent.agent.model import ModelReply, TokenUsage, ToolCall
+from migration_agent.agent.runner import AgentRunConfig, _source_hashes, run_agent
+from migration_agent.agent.validation import ValidationOutcome
+
+PATCH = """--- a/app.py
++++ b/app.py
+@@ -1 +1 @@
+-value = 1
++value = 2
+"""
+
+REPAIR_PATCH = """--- a/app.py
++++ b/app.py
+@@ -1 +1 @@
+-value = 2
++value = 3
+"""
+
+
+class ScriptedModel:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.requests = []
+
+    def complete(self, messages, tools=None):
+        self.requests.append({"messages": list(messages), "tools": tools})
+        if not self.replies:
+            raise AssertionError("The scripted model has no reply left.")
+        return self.replies.pop(0)
+
+
+class ScriptedValidation:
+    def __init__(self, outcomes):
+        self.outcomes = list(outcomes)
+        self.calls = 0
+
+    def __call__(self, repository, artifacts_dir):
+        self.calls += 1
+        if not self.outcomes:
+            return ValidationOutcome(True, 0, False, "passed", "", mode="host")
+        return self.outcomes.pop(0)
+
+
+def _plan_reply():
+    plan = {
+        "summary": "Change the value assignment.",
+        "files": ["app.py"],
+        "steps": ["Replace the value."],
+        "validation": "Run the registered acceptance command.",
+        "risks": [],
+    }
+    return ModelReply(
+        content=None,
+        tool_calls=(ToolCall("plan-1", "submit_plan", json.dumps(plan)),),
+        usage=TokenUsage(10, 5, 15),
+    )
+
+
+def _patch_reply(patch, call_id="patch-1"):
+    return ModelReply(
+        content=None,
+        tool_calls=(ToolCall(call_id, "apply_patch", json.dumps({"patch": patch})),),
+        usage=TokenUsage(10, 5, 15),
+    )
+
+
+def _done_reply():
+    return ModelReply(content="Migration complete.", usage=TokenUsage(5, 1, 6))
+
+
+def _setup(tmp_path: Path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "app.py").write_text("value = 1\n", encoding="utf-8")
+    contract = tmp_path / "test_contract.py"
+    contract.write_text(
+        "def test_value():\n    assert True\n",
+        encoding="utf-8",
+    )
+    return source, contract
+
+
+def _config(tmp_path: Path, source: Path, contract: Path, **kwargs) -> AgentRunConfig:
+    return AgentRunConfig(
+        source=source,
+        workspace_root=tmp_path / "tasks",
+        acceptance=contract,
+        validation_mode="host",
+        target_project=tmp_path / "target",
+        budget=kwargs.pop("budget", AgentBudget()),
+        auto_confirm=False,
+        **kwargs,
+    )
+
+
+def test_agent_plans_patches_and_verifies(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    validation = ScriptedValidation(
+        [ValidationOutcome(True, 0, False, "1 passed", "", mode="host")]
+    )
+    model = ScriptedModel([_plan_reply(), _patch_reply(PATCH), _done_reply()])
+
+    result = run_agent(
+        _config(tmp_path, source, contract),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=validation,
+    )
+
+    assert result["status"] == "success"
+    assert result["stop_reason"] == "validation_passed"
+    assert result["source_unchanged"] is True
+    assert result["changed_files"] == ["app.py"]
+    assert result["plan"]["summary"] == "Change the value assignment."
+    assert result["acceptance"].startswith("host target")
+    assert result["checkpoint"]
+    repository = Path(result["repository"])
+    assert (repository / "app.py").read_text(encoding="utf-8") == "value = 2\n"
+    assert (source / "app.py").read_text(encoding="utf-8") == "value = 1\n"
+    assert validation.calls == 1
+    assert Path(result["trace"]).is_file()
+    assert Path(result["result"]).is_file()
+    trace = json.loads(Path(result["trace"]).read_text(encoding="utf-8"))
+    events = [event["event"] for event in trace["events"]]
+    assert "plan" in events
+    assert "confirmation" in events
+    assert "validation" in events
+    assert "run_end" in events
+
+
+def test_agent_stops_when_plan_is_rejected(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    validation = ScriptedValidation([])
+    model = ScriptedModel([_plan_reply()])
+
+    result = run_agent(
+        _config(tmp_path, source, contract),
+        model=model,
+        confirm=lambda plan: False,
+        validation_runner=validation,
+    )
+
+    assert result["status"] == "plan_rejected"
+    assert result["confirmed"] is False
+    assert validation.calls == 0
+    repository = Path(result["repository"])
+    assert (repository / "app.py").read_text(encoding="utf-8") == "value = 1\n"
+
+
+def test_agent_stops_before_model_call_when_budget_is_exhausted(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    model = ScriptedModel([])
+
+    result = run_agent(
+        _config(
+            tmp_path,
+            source,
+            contract,
+            budget=AgentBudget(max_model_calls=0),
+        ),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=ScriptedValidation([]),
+    )
+
+    assert result["status"] == "budget_exhausted"
+    assert result["stop_reason"] == "model_call_limit"
+    assert model.requests == []
+
+
+def test_agent_repairs_after_failed_validation(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    validation = ScriptedValidation(
+        [
+            ValidationOutcome(False, 1, False, "failed", "assertion", mode="host"),
+            ValidationOutcome(True, 0, False, "passed", "", mode="host"),
+        ]
+    )
+    model = ScriptedModel(
+        [
+            _plan_reply(),
+            _patch_reply(PATCH, "patch-1"),
+            _done_reply(),
+            _patch_reply(REPAIR_PATCH, "patch-2"),
+            _done_reply(),
+        ]
+    )
+
+    result = run_agent(
+        _config(
+            tmp_path,
+            source,
+            contract,
+            budget=AgentBudget(max_repair_rounds=1),
+        ),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=validation,
+    )
+
+    assert result["status"] == "success"
+    assert result["repair_round"] == 1
+    assert validation.calls == 2
+    repository = Path(result["repository"])
+    assert (repository / "app.py").read_text(encoding="utf-8") == "value = 3\n"
+
+
+def test_agent_stops_after_repeated_tool_failures(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    validation = ScriptedValidation(
+        [ValidationOutcome(False, 1, False, "failed", "still broken", mode="host")]
+    )
+    model = ScriptedModel(
+        [
+            _plan_reply(),
+            _patch_reply("not a unified diff", "bad-1"),
+            _patch_reply("not a unified diff", "bad-2"),
+            _patch_reply("not a unified diff", "bad-3"),
+            _patch_reply("not a unified diff", "bad-4"),
+        ]
+    )
+
+    result = run_agent(
+        _config(tmp_path, source, contract),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=validation,
+    )
+
+    assert result["status"] == "tool_failure"
+    assert result["stop_reason"] == "tool_failure_limit"
+    assert result["usage"]["model_calls"] == 5
+    assert result["usage"]["tool_calls"] == 4
+    assert validation.calls == 1
+
+
+def test_shrink_messages_never_grows_short_tool_results():
+    messages = [
+        {"role": "system", "content": "x" * 10},
+        {"role": "tool", "tool_call_id": "1", "content": '{"ok": true}'},
+    ]
+
+    shrunk, omitted, over_limit = _shrink_messages(messages, 20)
+
+    assert shrunk[1]["content"] == '{"ok": true}'
+    assert omitted == 0
+    assert over_limit is True
+
+
+def test_shrink_messages_replaces_long_tool_results():
+    messages = [{"role": "tool", "tool_call_id": "1", "content": "x" * 100}]
+
+    shrunk, omitted, over_limit = _shrink_messages(messages, 60)
+
+    assert shrunk[0]["content"] == OMITTED_TOOL_RESULT
+    assert omitted == 1
+    assert over_limit is False
+
+
+def test_agent_stops_before_model_when_context_cannot_fit(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    model = ScriptedModel([])
+
+    result = run_agent(
+        _config(
+            tmp_path,
+            source,
+            contract,
+            budget=AgentBudget(max_context_chars=1_000),
+        ),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=ScriptedValidation([]),
+    )
+
+    assert result["status"] == "context_limit"
+    assert result["stop_reason"] == "context_limit"
+    assert model.requests == []
+
+
+def test_agent_reports_internal_errors_separately(tmp_path: Path, monkeypatch):
+    source, contract = _setup(tmp_path)
+
+    def boom(*args, **kwargs):
+        raise KeyError("boom")
+
+    monkeypatch.setattr("migration_agent.agent.runner.select_context", boom)
+
+    result = run_agent(
+        _config(tmp_path, source, contract),
+        model=ScriptedModel([]),
+        confirm=lambda plan: True,
+        validation_runner=ScriptedValidation([]),
+    )
+
+    assert result["status"] == "internal_error"
+    assert result["stop_reason"] == "internal_error"
+    trace = json.loads(Path(result["trace"]).read_text(encoding="utf-8"))
+    internal = [event for event in trace["events"] if event["event"] == "internal_error"]
+    assert internal
+    assert "KeyError" in internal[0]["message"]
+    assert "traceback" in internal[0]
+
+
+def test_source_hashes_cover_non_python_files(tmp_path: Path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "app.py").write_text("value = 1\n", encoding="utf-8")
+    (source / "notes.txt").write_text("notes\n", encoding="utf-8")
+    (source / ".venv").mkdir()
+    (source / ".venv" / "ignored.txt").write_text("ignored\n", encoding="utf-8")
+
+    hashes = _source_hashes(source)
+
+    assert "app.py" in hashes
+    assert "notes.txt" in hashes
+    assert ".venv/ignored.txt" not in hashes
+
+
+def test_agent_reports_model_format_error(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    model = ScriptedModel(
+        [
+            ModelReply(content="I will not use a tool.", usage=TokenUsage(3, 1, 4)),
+            ModelReply(content="Still not using a tool.", usage=TokenUsage(3, 1, 4)),
+        ]
+    )
+
+    result = run_agent(
+        _config(tmp_path, source, contract),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=ScriptedValidation([]),
+    )
+
+    assert result["status"] == "model_format_error"
+    assert result["stop_reason"] == "plan_format_error"

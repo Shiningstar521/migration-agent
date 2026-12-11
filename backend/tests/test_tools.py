@@ -115,6 +115,31 @@ def test_patch_preserves_existing_file_mode(tmp_path: Path):
     assert stat.S_IMODE((tmp_path / "added.py").stat().st_mode) == 0o644
 
 
+def test_patch_rejects_test_infrastructure_changes(tmp_path: Path):
+    _mark_managed_task(tmp_path)
+    existing = tmp_path / "conftest.py"
+    existing.write_bytes(b"original\n")
+    for name in (
+        "tests/conftest.py",
+        "pytest.ini",
+        "pytest.py",
+        "tox.ini",
+        "setup.cfg",
+        "sitecustomize.py",
+    ):
+        patch = f"--- /dev/null\n+++ b/{name}\n@@ -0,0 +1 @@\n+created\n"
+        result = apply_patch(tmp_path, patch)
+        assert not result.ok
+        assert result.error.code == "test_infrastructure_change"
+        assert not (tmp_path / name).exists()
+
+    modify = "--- a/conftest.py\n+++ b/conftest.py\n@@ -1 +1 @@\n-original\n+changed\n"
+    result = apply_patch(tmp_path, modify)
+    assert not result.ok
+    assert result.error.code == "test_infrastructure_change"
+    assert existing.read_bytes() == b"original\n"
+
+
 def test_patch_rejects_parent_traversal(tmp_path: Path):
     assert apply_patch(tmp_path, "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-x\n+y\n").error.code == (
         "not_task_repository"
