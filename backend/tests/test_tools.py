@@ -1,20 +1,25 @@
 """Safety and behavior tests for the bounded migration tools."""
 
 import hashlib
+import io
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 from migration_agent.cli import main
 from migration_agent.tools import (
+    ToolResult,
     apply_patch,
+    build_docker_validation_command,
     capture_snapshot,
     create_checkpoint,
     create_task_workspace,
     generate_diff,
     read_file,
     restore_checkpoint,
+    run_docker_validation,
     run_validation,
     search_text,
 )
@@ -184,7 +189,7 @@ def test_checkpoint_refuses_non_task_repository(tmp_path: Path):
     assert create_checkpoint(ordinary).error.code == "not_task_repository"
 
 
-def test_cli_exposes_structured_tool_results(tmp_path: Path, capsys):
+def test_cli_exposes_structured_tool_results(tmp_path: Path, capsys, monkeypatch):
     _mark_managed_task(tmp_path)
     (tmp_path / "app.py").write_bytes(b"value = 1\n")
     assert main(["tool", "read", str(tmp_path), "app.py"]) == 0
@@ -210,3 +215,138 @@ def test_cli_exposes_structured_tool_results(tmp_path: Path, capsys):
     )
     validation = json.loads(capsys.readouterr().out)
     assert validation["data"]["passed"] is True
+
+    monkeypatch.setattr(
+        "migration_agent.cli.run_docker_validation",
+        lambda root, command, **kwargs: ToolResult(
+            "run_docker_validation",
+            True,
+            data={"command": list(command), "image": kwargs["image"]},
+        ),
+    )
+    assert (
+        main(
+            [
+                "tool",
+                "validate-docker",
+                "--root",
+                str(tmp_path),
+                "--image",
+                "migration-agent-runner:py312",
+                "--",
+                "python",
+                "-m",
+                "pytest",
+            ]
+        )
+        == 0
+    )
+    docker = json.loads(capsys.readouterr().out)
+    assert docker["data"]["image"] == "migration-agent-runner:py312"
+    assert docker["data"]["command"] == ["python", "-m", "pytest"]
+
+
+def test_docker_command_has_isolation_and_resource_limits(tmp_path: Path):
+    _mark_managed_task(tmp_path)
+    command = build_docker_validation_command(
+        tmp_path,
+        ["python", "-m", "pytest"],
+        image="migration-agent-runner:py312",
+        container_name="migration-agent-test",
+        memory="768m",
+        cpus=1.5,
+        pids_limit=64,
+    )
+    assert command[0:2] == ["docker", "run"]
+    assert "--network" in command and command[command.index("--network") + 1] == "none"
+    assert "--memory" in command and command[command.index("--memory") + 1] == "768m"
+    assert "--cpus" in command and command[command.index("--cpus") + 1] == "1.5"
+    assert "--pids-limit" in command and command[command.index("--pids-limit") + 1] == "64"
+    assert "--read-only" in command
+    assert "--cap-drop=ALL" in command
+    assert "--security-opt=no-new-privileges:true" in command
+    assert any("target=/workspace,readonly" in value for value in command)
+
+
+def test_docker_validation_saves_logs_and_metadata(tmp_path: Path, monkeypatch):
+    _mark_managed_task(tmp_path)
+
+    class FakeProcess:
+        def __init__(self):
+            self.stdout = io.BytesIO(b"2 passed in 0.1s\n")
+            self.stderr = io.BytesIO(b"")
+            self.returncode = 0
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def poll(self):
+            return self.returncode
+
+    captured = {}
+
+    def fake_popen(command, **kwargs):
+        captured["command"] = command
+        return FakeProcess()
+
+    monkeypatch.setattr("migration_agent.tools.subprocess.Popen", fake_popen)
+    result = run_docker_validation(tmp_path, ["python", "-m", "pytest"])
+    data = _data(result)
+    assert data["passed"] is True
+    artifacts = Path(data["artifact_directory"])
+    assert (artifacts / "stdout.log").read_text(encoding="utf-8") == "2 passed in 0.1s\n"
+    record = json.loads((artifacts / "result.json").read_text(encoding="utf-8"))
+    assert record["limits"]["network"] == "none"
+    assert record["limits"]["read_only_root_and_source"] is True
+    assert captured["command"][0:2] == ["docker", "run"]
+    assert data["stdout"].startswith("2 passed")
+
+
+def test_docker_validation_rejects_source_tree_without_writing_artifacts(tmp_path: Path):
+    raw_source = tmp_path / "raw-source"
+    raw_source.mkdir()
+    result = run_docker_validation(raw_source, ["python", "-m", "pytest"])
+    assert not result.ok
+    assert result.error.code == "not_task_repository"
+    assert not (tmp_path / "artifacts").exists()
+
+
+def test_docker_timeout_removes_container_and_records_timeout(tmp_path: Path, monkeypatch):
+    _mark_managed_task(tmp_path)
+
+    class TimeoutProcess:
+        def __init__(self):
+            self.stdout = io.BytesIO(b"starting tests\n")
+            self.stderr = io.BytesIO(b"")
+            self.returncode = None
+            self.wait_calls = 0
+            self.pid = 12345
+
+        def wait(self, timeout=None):
+            self.wait_calls += 1
+            if self.wait_calls == 1:
+                raise subprocess.TimeoutExpired("docker run", timeout)
+            return self.returncode
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    cleanup_calls = []
+    process = TimeoutProcess()
+    monkeypatch.setattr("migration_agent.tools.subprocess.Popen", lambda *a, **k: process)
+    monkeypatch.setattr(
+        "migration_agent.tools.subprocess.run",
+        lambda command, **kwargs: cleanup_calls.append(command),
+    )
+    result = run_docker_validation(tmp_path, ["python", "-m", "pytest"], timeout_seconds=0.1)
+    data = _data(result)
+    assert data["timed_out"] is True
+    assert data["passed"] is False
+    assert cleanup_calls[0][:3] == ["docker", "rm", "--force"]
+    record = json.loads(
+        (Path(data["artifact_directory"]) / "result.json").read_text(encoding="utf-8")
+    )
+    assert record["timed_out"] is True

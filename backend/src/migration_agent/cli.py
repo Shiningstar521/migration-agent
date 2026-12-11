@@ -20,6 +20,7 @@ from migration_agent.tools import (
     create_task_workspace,
     read_file,
     restore_checkpoint,
+    run_docker_validation,
     run_validation,
     search_text,
 )
@@ -68,6 +69,16 @@ def main(argv: list[str] | None = None) -> int:
     tool_validate.add_argument("root", type=Path)
     tool_validate.add_argument("--timeout", type=float, default=120)
     tool_validate.add_argument("argv", nargs=argparse.REMAINDER)
+    tool_docker = tool_commands.add_parser(
+        "validate-docker", help="Run a command in a resource-limited Docker container."
+    )
+    tool_docker.add_argument("--root", type=Path, required=True)
+    tool_docker.add_argument("--timeout", type=float, default=300)
+    tool_docker.add_argument("--image", default="migration-agent-runner:py312")
+    tool_docker.add_argument("--memory", default="1g")
+    tool_docker.add_argument("--cpus", type=float, default=1)
+    tool_docker.add_argument("--pids-limit", type=int, default=128)
+    tool_docker.add_argument("argv", nargs=argparse.REMAINDER)
     task_parser = commands.add_parser("task", help="Create or manage an isolated task workspace.")
     task_commands = task_parser.add_subparsers(dest="task_command", required=True)
     task_create = task_commands.add_parser("create", help="Copy a source tree to a task workspace.")
@@ -119,9 +130,20 @@ def main(argv: list[str] | None = None) -> int:
                         False,
                         error=ToolErrorInfo("patch_read_error", str(error)),
                     )
-            else:
+            elif args.tool_name == "validate":
                 argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
                 result = run_validation(args.root, argv, timeout_seconds=args.timeout)
+            else:
+                argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+                result = run_docker_validation(
+                    args.root,
+                    argv,
+                    timeout_seconds=args.timeout,
+                    image=args.image,
+                    memory=args.memory,
+                    cpus=args.cpus,
+                    pids_limit=args.pids_limit,
+                )
             print(result.to_json())
             return 0 if result.ok else 1
         if args.command == "task":

@@ -17,10 +17,12 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import tokenize
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
 
@@ -477,6 +479,72 @@ def _drain_output(stream, storage: bytearray, limit: int) -> None:
             storage.extend(chunk[:remaining])
 
 
+def build_docker_validation_command(
+    root: Path,
+    command: Sequence[str],
+    *,
+    image: str = "migration-agent-runner:py312",
+    container_name: str | None = None,
+    memory: str = "1g",
+    cpus: float = 1,
+    pids_limit: int = 128,
+    network: str = "none",
+) -> list[str]:
+    """Build the explicit Docker CLI invocation used by isolated validation."""
+
+    resolved_root = _root(root)
+    if not _is_task_repository(resolved_root):
+        raise ToolError("not_task_repository", "Docker validation needs a managed task copy.")
+    if not command or not all(isinstance(item, str) and item for item in command):
+        raise ToolError("invalid_command", "command must contain non-empty arguments.")
+    if len(command) > MAX_COMMAND_ARGS:
+        raise ToolError("argument_limit", f"command cannot exceed {MAX_COMMAND_ARGS} arguments.")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}", image):
+        raise ToolError("invalid_image", "image must be a simple Docker image reference.")
+    if not re.fullmatch(r"[1-9][0-9]*(?:m|g)", memory):
+        raise ToolError("invalid_memory", "memory must be a positive value such as 512m or 1g.")
+    if not 0.1 <= cpus <= 4:
+        raise ToolError("invalid_cpu_limit", "cpus must be between 0.1 and 4.")
+    if not 16 <= pids_limit <= 1_024:
+        raise ToolError("invalid_pids_limit", "pids_limit must be between 16 and 1024.")
+    if network != "none":
+        raise ToolError("invalid_network", "Validation containers must use network=none.")
+    name = container_name or f"migration-agent-{uuid.uuid4().hex[:12]}"
+    return [
+        "docker",
+        "run",
+        "--rm",
+        "--pull=never",
+        "--name",
+        name,
+        "--network",
+        network,
+        "--memory",
+        memory,
+        "--cpus",
+        str(cpus),
+        "--pids-limit",
+        str(pids_limit),
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges:true",
+        "--user",
+        "65534:65534",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,noexec,size=128m",
+        "--mount",
+        f"type=bind,source={resolved_root},target=/workspace,readonly",
+        "--workdir",
+        "/workspace",
+        "--env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "--env",
+        "PIP_NO_INDEX=1",
+        image,
+        *command,
+    ]
+
+
 def run_validation(
     root: Path,
     command: Sequence[str],
@@ -582,6 +650,176 @@ def run_validation(
         if isinstance(error, OSError):
             error = ToolError("spawn_error", str(error), details={"command": list(command)})
         return _failure("run_validation", error)
+
+
+def run_docker_validation(
+    root: Path,
+    command: Sequence[str],
+    *,
+    image: str = "migration-agent-runner:py312",
+    timeout_seconds: float = 300,
+    max_output_bytes: int = 200_000,
+    memory: str = "1g",
+    cpus: float = 1,
+    pids_limit: int = 128,
+    network: str = "none",
+) -> ToolResult:
+    """Run validation in a no-network, read-only Docker container and retain artifacts.
+
+    The task source is mounted read-only. A caller applies its reviewed patch before
+    execution; test processes cannot rewrite that tree or access the host filesystem.
+    """
+
+    container_name = f"migration-agent-{uuid.uuid4().hex[:12]}"
+    started_at = datetime.now(UTC)
+    started = time.monotonic()
+    root_path: Path | None = None
+    managed_root = False
+    artifact_dir: Path | None = None
+    process: subprocess.Popen | None = None
+    readers: list[threading.Thread] = []
+    stdout_buffer = bytearray()
+    stderr_buffer = bytearray()
+    timed_out = False
+    returncode: int | None = None
+    code = "docker_error"
+    message = "Docker execution failed."
+    try:
+        root_path = _root(root)
+        if not _is_task_repository(root_path):
+            raise ToolError(
+                "not_task_repository", "Docker validation can only run in a managed task copy."
+            )
+        managed_root = True
+        if not command or not all(isinstance(item, str) and item for item in command):
+            raise ToolError("invalid_command", "command must contain non-empty arguments.")
+        if not 0.1 <= timeout_seconds <= 3_600:
+            raise ToolError("invalid_timeout", "timeout_seconds must be between 0.1 and 3600.")
+        if not 1 <= max_output_bytes <= MAX_COMMAND_OUTPUT_BYTES:
+            raise ToolError("invalid_limit", "max_output_bytes is outside the allowed range.")
+        docker_command = build_docker_validation_command(
+            root_path,
+            command,
+            image=image,
+            container_name=container_name,
+            memory=memory,
+            cpus=cpus,
+            pids_limit=pids_limit,
+            network=network,
+        )
+        process = subprocess.Popen(
+            docker_command,
+            cwd=root_path,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            shell=False,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            start_new_session=(os.name != "nt"),
+        )
+        readers = [
+            threading.Thread(
+                target=_drain_output,
+                args=(process.stdout, stdout_buffer, max_output_bytes),
+                daemon=True,
+            ),
+            threading.Thread(
+                target=_drain_output,
+                args=(process.stderr, stderr_buffer, max_output_bytes),
+                daemon=True,
+            ),
+        ]
+        for reader in readers:
+            reader.start()
+        try:
+            returncode = process.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            if os.name == "nt":
+                subprocess.run(
+                    ["docker", "rm", "--force", container_name],
+                    capture_output=True,
+                    timeout=15,
+                    check=False,
+                )
+            else:
+                subprocess.run(
+                    ["docker", "rm", "--force", container_name],
+                    capture_output=True,
+                    timeout=15,
+                    check=False,
+                )
+            if process.poll() is None:
+                process.kill()
+            returncode = process.wait()
+        for reader in readers:
+            reader.join(timeout=10)
+        code = "ok"
+        message = "Docker validation finished."
+    except ToolError as error:
+        code = error.code
+        message = error.message
+    except FileNotFoundError:
+        code = "docker_unavailable"
+        message = "Docker CLI is not installed or is not available on PATH."
+    except subprocess.TimeoutExpired:
+        code = "docker_cleanup_timeout"
+        message = "Timed out while asking Docker to stop the validation container."
+    except OSError as error:
+        code = "docker_spawn_error"
+        message = str(error)
+    finally:
+        if root_path is not None and managed_root:
+            artifact_dir = root_path.parent / "artifacts" / container_name
+            try:
+                artifact_dir.mkdir(parents=True, exist_ok=True)
+                stdout_text, stdout_truncated = _truncate(bytes(stdout_buffer), max_output_bytes)
+                stderr_text, stderr_truncated = _truncate(bytes(stderr_buffer), max_output_bytes)
+                duration = round(time.monotonic() - started, 3)
+                passed = code == "ok" and returncode == 0 and not timed_out
+                (artifact_dir / "stdout.log").write_text(stdout_text, encoding="utf-8")
+                (artifact_dir / "stderr.log").write_text(stderr_text, encoding="utf-8")
+                record = {
+                    "schema_version": 1,
+                    "container": container_name,
+                    "image": image,
+                    "command": list(command),
+                    "started_at": started_at.isoformat(),
+                    "duration_seconds": duration,
+                    "returncode": returncode,
+                    "timed_out": timed_out,
+                    "passed": passed,
+                    "error": None if code == "ok" else {"code": code, "message": message},
+                    "limits": {
+                        "network": network,
+                        "memory": memory,
+                        "cpus": cpus,
+                        "pids": pids_limit,
+                        "read_only_root_and_source": True,
+                    },
+                    "stdout_truncated": stdout_truncated,
+                    "stderr_truncated": stderr_truncated,
+                }
+                (artifact_dir / "result.json").write_text(
+                    json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+                )
+            except OSError as error:
+                code = "artifact_write_error"
+                message = f"Could not save Docker validation artifacts: {error}"
+
+    if artifact_dir is None:
+        return _failure("run_docker_validation", ToolError(code, message))
+    result_path = artifact_dir / "result.json"
+    if not result_path.is_file():
+        return _failure("run_docker_validation", ToolError(code, message))
+    result_record = json.loads(result_path.read_text(encoding="utf-8"))
+    result_record["stdout"] = (artifact_dir / "stdout.log").read_text(encoding="utf-8")
+    result_record["stderr"] = (artifact_dir / "stderr.log").read_text(encoding="utf-8")
+    return _success(
+        "run_docker_validation",
+        **result_record,
+        artifact_directory=str(artifact_dir),
+    )
 
 
 @dataclass(frozen=True)
