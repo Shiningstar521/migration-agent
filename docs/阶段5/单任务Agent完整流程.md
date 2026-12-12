@@ -294,6 +294,21 @@ max_tool_failures 8
 
 这是第一个无需人工清理、由 Agent 自己完成的真实仓库端到端成功。轮数上限仍是瓶颈：模型用满 25 轮，靠独立验收收尾；更大仓库应考虑分批执行或提高执行轮数。
 
+### 第四次真实运行：审查修复后复跑
+
+2026-12-12 在 P0/P1/P2 修复后，使用相同源码、scope、core files 和预算复跑（任务 `ecc05c50…`）：
+
+- `status=success`、`stop_reason=validation_passed`；
+- 独立契约 **8 passed**，检查点 `d8abf768…`，`source_unchanged=true`；
+- `model_retries=3` 已记录；
+- 26 次模型调用（计划 1 + 执行 25），51 次工具调用：`replace_text` 36、`run_tests` 10、`list_files` 1、`read_file` 2、`search_text` 1、`apply_patch` 1；
+- 881,371 tokens（prompt 850,484 + completion 30,887），149.5 秒；
+- 1 次 `missing_path`、1 次 `invalid_patch`；没有调试代码；
+- 8 个文件被修改，37 次编辑操作（约 4.6 次/文件）；prompt token 斜率约 1,606/轮；
+- 执行轮数再次达到 25 轮上限，但独立验收通过。
+
+这次复跑证明 P0/P1/P2 修复没有破坏真实迁移：补丁换行、结构化截断、host 环境、文件头判定、文件上限、写入错误和显式重试均在实际运行中生效，且仍无需人工清理。
+
 ## Docker 回放准备（2026-12-12）
 
 已生成包含 P0/P1/P2 修复、scope、`list_files`、`replace_text` 和 Agent 模块的 stage-5 部署包：
@@ -326,7 +341,7 @@ uv run --locked python scripts/run_agent_replay.py --mode docker
 - 人工确认目前是 CLI `input()`，不是 LangGraph interrupt；图状态也还未持久化，这两项属于阶段 6。
 - `deepseek-flash` 的真实工具调用、样例迁移和 fastapi-pagination 真实仓库迁移均已验证；计划质量目前来自一个样例和一个真实仓库。
 - 加固后的样例重跑已成功：11/12 模型调用、10/10 执行轮、98,753 tokens；模型调用上限接近用满，更大任务应显式提高 `--max-model-calls` 或 `--max-execute-turns`。
-- fastapi-pagination 第三次真实运行端到端成功：8/8 契约、无调试代码、无需人工清理；但执行轮数用满 25 轮，模型靠独立验收收尾。真实仓库仍只有一个，跨仓库泛化未验证。
+- fastapi-pagination 第三次真实运行和 P0/P1/P2 后的第四次复跑均端到端成功：8/8 契约、无调试代码、无需人工清理；两次都用满 25 个执行轮，靠独立验收收尾。真实仓库仍只有一个，跨仓库泛化未验证。
 - 真实运行的编辑操作约 4.9 次/文件，prompt token 斜率约 1,526/轮；更大仓库需要评估分批执行、上下文裁剪和预算默认值。
 - host 验收会输出无害的 `VIRTUAL_ENV` 不匹配警告，因为后端虚拟环境处于激活状态，而 `uv run --project` 使用 target 环境。
 - Docker 模式已接入 `run_acceptance`，stage-5 回放包已准备；尚未在 Ubuntu worker 上执行真实容器回放。

@@ -476,6 +476,56 @@
       "note": "First real-repository end-to-end success without manual cleanup. The model used all 25 execute turns and verification passed; larger repositories need batching or higher turn budgets.",
       "finished_at": "2026-12-12T08:39:32.750255+00:00"
     },
+    "real_repo_run_after_fixes": {
+      "status": "success",
+      "stop_reason": "validation_passed",
+      "task_directory": "backend/work/agent-tasks/ecc05c506e5549db95505751fd77d138",
+      "source": "backend/work/pagination-source",
+      "model_retries": 3,
+      "validation": {
+        "passed": true,
+        "returncode": 0,
+        "stdout": "8 passed in 0.41s"
+      },
+      "checkpoint": "d8abf7683a515c3b3f244eae7c3de749b290c579",
+      "changed_files": [
+        "fastapi_pagination/bases.py",
+        "fastapi_pagination/cursor.py",
+        "fastapi_pagination/default.py",
+        "fastapi_pagination/iterables.py",
+        "fastapi_pagination/limit_offset.py",
+        "fastapi_pagination/links/bases.py",
+        "fastapi_pagination/links/default.py",
+        "fastapi_pagination/links/limmit_offset.py"
+      ],
+      "usage": {
+        "model_calls": 26,
+        "tool_calls": 51,
+        "prompt_tokens": 850484,
+        "completion_tokens": 30887,
+        "total_tokens": 881371,
+        "elapsed_seconds": 149.484
+      },
+      "tool_mix": {
+        "replace_text": 36,
+        "run_tests": 10,
+        "list_files": 1,
+        "read_file": 2,
+        "search_text": 1,
+        "apply_patch": 1
+      },
+      "edit_operations": 37,
+      "edit_operations_per_changed_file": 4.625,
+      "apply_patch_failures": 1,
+      "missing_path_probes": 1,
+      "execute_turns_used": 25,
+      "execute_turn_limit_reached": true,
+      "prompt_token_slope": 1606.0,
+      "debug_code_added": false,
+      "source_unchanged": true,
+      "finished_at": "2026-12-12T09:57:28.674465+00:00",
+      "note": "Post-P0/P1/P2 real rerun: 8/8 contract, no debug code, no manual cleanup. The review fixes did not break the real migration."
+    },
     "human_handoff_demo": {
       "status": "plan_rejected",
       "stop_reason": "plan_rejected",
@@ -522,7 +572,8 @@
     "The second fastapi-pagination run produced a correct core patch (8/8 after removing only the debug self-check) but left debug code and hit the 800k token limit during repair.",
     "The system prompt now forbids debug code, self-checks and temporary test scaffolding; the recommended rerun uses 1.2M tokens, 40 model calls and 25 execute turns.",
     "The third fastapi-pagination run succeeded end to end without manual cleanup: 8/8 contract tests, 26 model calls, 57 tool calls, 812,377 tokens, 251.9 seconds.",
-    "The successful run used all 25 execute turns but verification passed. Edit operations were about 4.9 per changed file and the prompt token slope was about 1,526 per call.",
+    "The post-P0/P1/P2 rerun also succeeded: 8/8, 26 model calls, 51 tool calls, 881,371 tokens, 149.5 seconds, model_retries=3 and no debug code.",
+    "The successful runs used all 25 execute turns but verification passed. Edit operations were about 4.6-4.9 per changed file and the prompt token slope was about 1,526-1,606 per call.",
     "The host-mode validation emitted a harmless VIRTUAL_ENV mismatch warning because the backend venv is active while uv runs the target project."
   ],
   "next": [
