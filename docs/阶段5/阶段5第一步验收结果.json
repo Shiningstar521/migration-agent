@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-11",
+  "date": "2026-12-12",
   "step": "阶段5第1步：模型接入与LangGraph骨架",
   "implementation": {
     "model_client": "backend/src/migration_agent/agent/model.py",
@@ -17,6 +17,15 @@
     "dependencies": {
       "openai": "3.66.0",
       "langgraph": "1.3.2"
+    }
+  },
+  "deployment": {
+    "stage5_bundle": {
+      "path": "backend/work/vm-deployment/migration-agent-backend-stage5.tar.gz",
+      "transfer_sha256": "e42eea049a19617b3429a031d7004394199c1603ce5d900a9e83f5962655b460",
+      "payload_files": 34,
+      "contents_match_working_tree": true,
+      "note": "Transfer hash only; verify SHA256SUMS. The Docker replay has not run on the Ubuntu worker yet."
     }
   },
   "hardening": {

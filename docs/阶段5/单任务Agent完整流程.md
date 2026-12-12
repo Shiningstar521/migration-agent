@@ -294,6 +294,33 @@ max_tool_failures 8
 
 这是第一个无需人工清理、由 Agent 自己完成的真实仓库端到端成功。轮数上限仍是瓶颈：模型用满 25 轮，靠独立验收收尾；更大仓库应考虑分批执行或提高执行轮数。
 
+## Docker 回放准备（2026-12-12）
+
+已生成包含 P0/P1/P2 修复、scope、`list_files`、`replace_text` 和 Agent 模块的 stage-5 部署包：
+
+```text
+backend/work/vm-deployment/migration-agent-backend-stage5.tar.gz
+SHA-256: e42eea049a19617b3429a031d7004394199c1603ce5d900a9e83f5962655b460
+payload files: 34
+```
+
+包内 34 个文件与当前工作区逐字节一致，`scope.py` 和 `run_agent_replay.py` 已包含。该归档哈希只用于传输校验；内容一致性以包内 `SHA256SUMS` 为准。
+
+上传到 `~/migration-agent-upload/migration-agent-backend-stage5.tar.gz` 后，在 Ubuntu 执行：
+
+```bash
+cd "$HOME/migration-agent-project/backend"
+sha256sum "$HOME/migration-agent-upload/migration-agent-backend-stage5.tar.gz"
+tar -xzf "$HOME/migration-agent-upload/migration-agent-backend-stage5.tar.gz" -C .
+sha256sum -c SHA256SUMS
+uv sync --locked --python 3.12.3
+uv run --locked python scripts/run_agent_replay.py --mode docker
+```
+
+不需要密钥；runner 镜像不包含 Agent 代码，不需要重建。预期 `status=success`、`validation.mode=docker`、10 项样例契约通过、`source_unchanged=true`。
+
+真实仓库复跑使用稳定源码 `backend/work/pagination-source`，scope 为 `fastapi_pagination/**`，排除 `fastapi_pagination/ext/**`，core files 为 `__init__.py`、`api.py`、`bases.py`、`default.py`；预算为 1.2M tokens、40 次模型调用、25 个执行轮、8 次工具失败。完整命令记录在本次会话和阶段计划中。
+
 ## 当前局限
 
 - 人工确认目前是 CLI `input()`，不是 LangGraph interrupt；图状态也还未持久化，这两项属于阶段 6。
@@ -302,7 +329,7 @@ max_tool_failures 8
 - fastapi-pagination 第三次真实运行端到端成功：8/8 契约、无调试代码、无需人工清理；但执行轮数用满 25 轮，模型靠独立验收收尾。真实仓库仍只有一个，跨仓库泛化未验证。
 - 真实运行的编辑操作约 4.9 次/文件，prompt token 斜率约 1,526/轮；更大仓库需要评估分批执行、上下文裁剪和预算默认值。
 - host 验收会输出无害的 `VIRTUAL_ENV` 不匹配警告，因为后端虚拟环境处于激活状态，而 `uv run --project` 使用 target 环境。
-- Docker 模式已接入 `run_acceptance`，但本步的确定性回放和真实运行只跑了 host 模式。
+- Docker 模式已接入 `run_acceptance`，stage-5 回放包已准备；尚未在 Ubuntu worker 上执行真实容器回放。
 - 上下文裁剪只替换旧工具结果，没有模型摘要；无法降到上限时会以 `context_limit` 停止。
 - 单个任务只登记一个验收契约，尚未支持多命令验收和环境安装步骤。
 
