@@ -309,7 +309,7 @@ max_tool_failures 8
 
 这次复跑证明 P0/P1/P2 修复没有破坏真实迁移：补丁换行、结构化截断、host 环境、文件头判定、文件上限、写入错误和显式重试均在实际运行中生效，且仍无需人工清理。
 
-## Docker 回放准备（2026-12-12）
+## Docker 回放结果（2026-12-12）
 
 已生成包含 P0/P1/P2 修复、scope、`list_files`、`replace_text` 和 Agent 模块的 stage-5 部署包：
 
@@ -332,7 +332,19 @@ uv sync --locked --python 3.12.3
 uv run --locked python scripts/run_agent_replay.py --mode docker
 ```
 
-不需要密钥；runner 镜像不包含 Agent 代码，不需要重建。预期 `status=success`、`validation.mode=docker`、10 项样例契约通过、`source_unchanged=true`。
+不需要密钥；runner 镜像不包含 Agent 代码，不需要重建。2026-12-12 实际执行结果：
+
+- `status=success`、`validation.mode=docker`；
+- 10 项样例契约通过（`10 passed in 0.17s`），`returncode=0`，stderr 为空；
+- `source_unchanged=true`，检查点 `78d04b17…`；
+- 任务目录 `backend/work/agent-tasks/f76146c9…`，容器 `migration-agent-f569e72a21dd`；
+- 容器耗时 1.886 秒；
+- 容器命令使用 `/workspace/.agent_acceptance_624d016e…/acceptance_runner.py`、`-c …/pytest.ini` 和 `--confcutdir …/.agent_acceptance_624d016e…`；
+- 资源限制：`network=none`、`memory=1g`、`cpus=1.0`、`pids=128`、`read_only_root_and_source=true`；
+- `stripped_infrastructure=[]`，因为样例仓库没有 conftest/pytest.ini；剥离逻辑由单元测试覆盖；
+- 产物包含 `result.json`、`stdout.log`、`stderr.log`、`analysis.json`、`context.json`、`agent.diff`、`agent-trace.json`、`agent-result.json`。
+
+该回放使用脚本化模型，验证的是隔离验收路径，不是真实模型行为；真实模型 host 运行已在上一节通过。
 
 真实仓库复跑使用稳定源码 `backend/work/pagination-source`，scope 为 `fastapi_pagination/**`，排除 `fastapi_pagination/ext/**`，core files 为 `__init__.py`、`api.py`、`bases.py`、`default.py`；预算为 1.2M tokens、40 次模型调用、25 个执行轮、8 次工具失败。完整命令记录在本次会话和阶段计划中。
 
@@ -342,9 +354,9 @@ uv run --locked python scripts/run_agent_replay.py --mode docker
 - `deepseek-flash` 的真实工具调用、样例迁移和 fastapi-pagination 真实仓库迁移均已验证；计划质量目前来自一个样例和一个真实仓库。
 - 加固后的样例重跑已成功：11/12 模型调用、10/10 执行轮、98,753 tokens；模型调用上限接近用满，更大任务应显式提高 `--max-model-calls` 或 `--max-execute-turns`。
 - fastapi-pagination 第三次真实运行和 P0/P1/P2 后的第四次复跑均端到端成功：8/8 契约、无调试代码、无需人工清理；两次都用满 25 个执行轮，靠独立验收收尾。真实仓库仍只有一个，跨仓库泛化未验证。
-- 真实运行的编辑操作约 4.9 次/文件，prompt token 斜率约 1,526/轮；更大仓库需要评估分批执行、上下文裁剪和预算默认值。
+- 真实运行的编辑操作约 4.6–4.9 次/文件，prompt token 斜率约 1,526–1,606/轮；更大仓库需要评估分批执行、上下文裁剪和预算默认值。
 - host 验收会输出无害的 `VIRTUAL_ENV` 不匹配警告，因为后端虚拟环境处于激活状态，而 `uv run --project` 使用 target 环境。
-- Docker 模式已接入 `run_acceptance`，stage-5 回放包已准备；尚未在 Ubuntu worker 上执行真实容器回放。
+- Docker 回放已通过：10 项样例契约、只读挂载、非 root、无网络和资源限制均已确认；回放使用脚本化模型，真实模型仍在 host 模式验证。
 - 上下文裁剪只替换旧工具结果，没有模型摘要；无法降到上限时会以 `context_limit` 停止。
 - 单个任务只登记一个验收契约，尚未支持多命令验收和环境安装步骤。
 
@@ -372,6 +384,6 @@ uv run --locked pytest
 
 ## 下一步
 
-1. 在 Ubuntu worker 上运行 `run_agent_replay.py --mode docker`，验证新的容器验收路径；
+1. 阶段 5 验收完成：host 样例、真实 fastapi-pagination 和 Docker 回放均已通过；
 2. 根据真实 trace 评估执行轮数、分批执行、上下文裁剪和默认预算；
-3. 之后进入阶段 6，加入持久化、LangGraph interrupt 恢复和后台调度。
+3. 进入阶段 6，加入持久化、LangGraph interrupt 恢复和后台调度。

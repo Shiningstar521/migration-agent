@@ -25,7 +25,7 @@
       "transfer_sha256": "e42eea049a19617b3429a031d7004394199c1603ce5d900a9e83f5962655b460",
       "payload_files": 34,
       "contents_match_working_tree": true,
-      "note": "Transfer hash only; verify SHA256SUMS. The Docker replay has not run on the Ubuntu worker yet."
+      "note": "Transfer hash only; verify SHA256SUMS. The Docker replay passed on the Ubuntu worker on 2026-12-12."
     }
   },
   "hardening": {
@@ -200,6 +200,53 @@
       "validation": "10 passed",
       "source_unchanged": true,
       "note": "Rerun after the P2 cleanup, retry, mount, fingerprint and validation-injection fixes."
+    },
+    "docker_replay": {
+      "status": "success",
+      "mode": "docker",
+      "task_directory": "backend/work/agent-tasks/f76146c902964f788bfa8fc48ea7c1c8",
+      "validation": {
+        "passed": true,
+        "returncode": 0,
+        "stdout": "10 passed in 0.17s",
+        "stderr": "",
+        "artifact_directory": "backend/work/agent-tasks/f76146c902964f788bfa8fc48ea7c1c8/artifacts/migration-agent-f569e72a21dd"
+      },
+      "checkpoint": "78d04b17fcb87349629786be5c3b1baefb00661a",
+      "changed_files": ["sample_app/models.py", "sample_app/service.py"],
+      "usage": {
+        "model_calls": 3,
+        "tool_calls": 1,
+        "total_tokens": 315,
+        "elapsed_seconds": 1.922
+      },
+      "container": {
+        "duration_seconds": 1.886,
+        "returncode": 0,
+        "timed_out": false,
+        "limits": {
+          "network": "none",
+          "memory": "1g",
+          "cpus": 1.0,
+          "pids": 128,
+          "read_only_root_and_source": true
+        }
+      },
+      "acceptance_command": "acceptance_runner.py /workspace -q -p no:cacheprovider -c .agent_acceptance_*/pytest.ini --confcutdir .agent_acceptance_*",
+      "stripped_infrastructure": [],
+      "artifacts": [
+        "result.json",
+        "stdout.log",
+        "stderr.log",
+        "analysis.json",
+        "context.json",
+        "agent.diff",
+        "agent-trace.json",
+        "agent-result.json"
+      ],
+      "source_unchanged": true,
+      "note": "Scripted-model Docker replay; validates the hardened acceptance wrapper and container limits. Real model behavior is covered by the host runs.",
+      "finished_at": "2026-12-12T10:14:07.813919+00:00"
     },
     "deepseek_smoke": {
       "model": "deepseek-flash",
@@ -574,11 +621,12 @@
     "The third fastapi-pagination run succeeded end to end without manual cleanup: 8/8 contract tests, 26 model calls, 57 tool calls, 812,377 tokens, 251.9 seconds.",
     "The post-P0/P1/P2 rerun also succeeded: 8/8, 26 model calls, 51 tool calls, 881,371 tokens, 149.5 seconds, model_retries=3 and no debug code.",
     "The successful runs used all 25 execute turns but verification passed. Edit operations were about 4.6-4.9 per changed file and the prompt token slope was about 1,526-1,606 per call.",
+    "The Docker replay passed with the scripted model: 10 tests, network none, 1g memory, 1 CPU, 128 pids, read-only root and source, and empty stderr.",
     "The host-mode validation emitted a harmless VIRTUAL_ENV mismatch warning because the backend venv is active while uv runs the target project."
   ],
   "next": [
-    "Run the Docker-mode replay of the hardened acceptance on the Ubuntu worker.",
+    "Stage 5 acceptance is complete: host sample, real fastapi-pagination and Docker replay all passed.",
     "Evaluate batching, execute-turn limits, context trimming and default budgets from the successful real-repository trace.",
-    "Then enter stage 6: persistence, LangGraph interrupt/resume and background scheduling."
+    "Enter stage 6: persistence, LangGraph interrupt/resume and background scheduling."
   ]
 }
