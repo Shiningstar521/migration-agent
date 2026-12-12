@@ -1,0 +1,119 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## 项目定位
+
+面向 Python 仓库的依赖升级与迁移 Agent 平台，第一项任务是 Pydantic V1 → V2。项目包含只读静态分析、按预算和范围选择上下文、有界文件/补丁/验证工具、独立验收隔离，以及 DeepSeek + LangGraph 的单任务 Agent。
+
+八个阶段的计划和当前范围以 `docs/阶段计划与待确认事项.md` 为准；不要在本文推断阶段完成状态。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移；当前重点是 Docker 模式验收，之后才进入阶段 6（持久化、interrupt、后台调度）。
+
+## 常用命令
+
+所有 Python 命令从 `backend/` 执行。
+
+```powershell
+uv sync --locked
+uv run --locked migration-agent --help
+uv run --locked pytest
+uv run --locked pytest tests/test_agent.py -q
+uv run --locked pytest tests/test_agent.py::test_agent_plans_patches_and_verifies -q
+uv run --locked ruff check src tests scripts
+uv run --locked ruff format --check src tests scripts
+```
+
+CLI 入口和常用流程：
+
+```powershell
+uv run --locked migration-agent analyze-pydantic <source>
+uv run --locked migration-agent select-context <source> --scope "pkg/**" --max-files 20 --max-bytes 80000
+uv run --locked migration-agent tool list <task-root>
+uv run --locked migration-agent task create <source> <workspace> --scope-include "pkg/**" --core-file "pkg/api.py"
+uv run --locked migration-agent agent run <source> --acceptance <contract> --target-project <target> --yes
+```
+
+脚本：
+
+```powershell
+uv run --locked python scripts/run_sample_workflow.py          # host 样例完整流程
+uv run --locked python scripts/run_agent_replay.py             # 脚本化模型 + 真实 target 契约，不需要密钥
+uv run --locked python scripts/smoke_deepseek.py               # 需要 DEEPSEEK_API_KEY
+uv run --locked python scripts/run_agent_sample.py --yes       # 真实模型，需要 DEEPSEEK_API_KEY
+uv run --locked python scripts/package_vm_bundle.py            # 生成 Linux worker 部署包
+```
+
+模型默认 `deepseek-flash`，通过 `DEEPSEEK_API_KEY` 配置密钥，可用 `DEEPSEEK_MODEL`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_TIMEOUT` 覆盖。不要把密钥写入仓库或文档。
+
+Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本机没有 Docker CLI。镜像为 `migration-agent-runner:py312`，`--mode docker` 作用于样例流程和 Agent replay。
+
+## 架构
+
+### 只读分析与上下文
+
+- `analysis.py`：AST 提取 Pydantic V1 候选、位置、规则和不确定性，不导入或修改源码。
+- `source_index.py`：解析本地导入、模型继承、调用证据和测试关联。
+- `reference_index.py`：规则到固定 Pydantic 2.10 文档章节的索引。
+- `context.py`：按文件数/字节预算读取上下文；支持 `scope` 过滤和 `core_files` 强制优先级，核心文件缺失、越界或超预算会报错。
+- `repository.py`：读取固定 Git 提交和工作区状态。
+
+### 任务副本与有界工具
+
+`tools.py` 是工具层核心，所有面向调用方的操作返回统一的 `ToolResult`（`tool`、`ok`、`data`、`error`、`schema_version`），错误码稳定，例如 `path_escape`、`patch_mismatch`、`path_out_of_scope`、`test_infrastructure_change`。
+
+- `create_task_workspace` 复制完整源仓库（跳过 `.git`、虚拟环境、缓存、构建目录和链接），初始化 Git，并把 `copy_mode`、`source_commit`、`scope`、`core_files` 写入 `task.json`。
+- 文件工具只接受任务副本根目录内的 POSIX 相对路径；拒绝 `..`、绝对路径、符号链接和 junction。
+- `scope.py` 定义 `TaskScope`；`read_file`、`search_text`、`list_files`、`apply_patch`、`replace_text` 读取 `task.json` 的 scope。写入越界直接拒绝；读取/search 默认也限制在 scope 内。
+- `apply_patch` 使用统一 diff，先验证所有文件再原子写入；`replace_text` 做精确文本替换，默认要求唯一匹配，支持 `replace_all`，原子写入并保留文件模式。
+- 测试基础设施路径（`conftest.py`、`pytest.ini`、`pytest.py`、`tox.ini`、`setup.cfg`、`sitecustomize.py`、`usercustomize.py`）既不能补丁也不能文本替换。
+- `run_validation` 用参数数组启动命令；`run_docker_validation` 增加网络禁用、只读挂载、内存/CPU/pids 限制、非 root 和容器清理。
+
+### 独立验收
+
+`agent/validation.py::run_acceptance` 是验收独立性的关键：
+
+- 外部契约、空 `pytest.ini` 和启动包装器放在任务副本的随机 `.agent_acceptance_*` 子目录；
+- 运行前临时移出仓库中的 conftest/pytest/tox/setup/sitecustomize 等文件，结束后恢复，并记录 `stripped_infrastructure`；
+- 使用 `-c <acceptance>/pytest.ini` 和 `--confcutdir`，避免加载仓库根配置；
+- 包装器先导入 pytest，再把任务仓库加入 `sys.path`，防止仓库用 `pytest.py` 等模块劫持测试框架；
+- 契约必须在任务副本之外登记，修改验收逻辑时要保留这些测试。
+
+### Agent
+
+`agent/` 目录：
+
+- `model.py`：DeepSeek OpenAI 兼容客户端，返回内容、tool calls、usage 和 `finish_reason`。
+- `budget.py`：模型/工具调用、修复轮数、token、时间、执行轮数、计划尝试、工具失败和上下文字符上限；停止原因稳定。
+- `trace.py`：事件轨迹，导出 `agent-trace.json`。
+- `toolbox.py`：模型工具 JSON Schema 和分派（`list_files`、`read_file`、`search_text`、`replace_text`、`apply_patch`、`run_tests`、`generate_diff`、`create_checkpoint`）。
+- `graph.py`：LangGraph `plan → confirm → execute → verify → finalize`；计划阶段只提供 `submit_plan`，执行阶段才提供编辑工具；验收失败可在修复轮内回到 `execute`；`finish_reason=length` 会为每个 `tool_call_id` 回 `output_truncated` 工具消息而不执行调用。
+- `runner.py`：创建任务、分析上下文、构造 prompt、注入模型/确认/验收、保存 `agent-result.json`、`agent.diff` 和轨迹；任务范围、核心文件和 source commit 也写入 `task.json`。
+- `cli.py`：`migration-agent agent run` 和 `task`/`tool` 命令。
+
+系统提示要求：小改动优先 `replace_text`，多 hunk 才用 `apply_patch`；不要重复读取已提供的文件；不得向源码添加调试代码、打印语句、自检或临时测试脚手架；验收契约就是完成标准。
+
+### 环境与评测资产
+
+- 后端 Agent 环境是 `backend/.venv`（Python 3.12.15，含 openai/langgraph）。
+- 迁移验证使用独立的 target 环境 `backend/benchmarks/pydantic-v2/environments/target`（pydantic 2.10.6、fastapi 0.103.2、pytest 9.2.0）。不要在 backend venv 里运行 target 契约。
+- 样例源和行为契约在 `backend/benchmarks/pydantic-v2/source` 与 `.../acceptance/test_sample_contract.py`。
+- fastapi-pagination 固定提交为 `9c47b84e2af9dcca70c349e7567808d7ea5fc9c6`，契约是 `.../acceptance/test_pagination_contract.py`。历史源码归档在 `backend/.cache/sources/`，本地实验副本可能在 `backend/work/pagination-source`（被 gitignore；不存在时从归档重建）。
+- 任务产物位于 `work/agent-tasks/` 和 `artifacts/`，均为忽略目录。验收记录和阶段说明在 `docs/`。
+
+## 必须保持的边界
+
+- 源仓库只读；所有写入只能发生在 `task create` 创建的副本中。
+- 路径和 scope 检查在工具层强制执行，不能只靠 prompt。
+- 验收契约独立于被验收代码；不要简化隔离包装器、`-c`/`--confcutdir` 或 conftest 剥离逻辑。
+- 修改 `ToolResult` 错误码、`task.json` 字段、Agent 停止原因时同步更新测试和阶段文档。
+- `source_unchanged` 哈希源目录所有常规文件（排除 `.git`、虚拟环境、缓存、`work`、`artifacts` 等）。
+- 不在仓库、文档或提交信息中写入密钥；`.env*`、`work/`、`artifacts/`、缓存和虚拟环境已忽略。
+- 当前 `uv.lock` 由本机 `UV_DEFAULT_INDEX` 解析为清华镜像；公开 GitHub 前按 `docs/环境与模型配置记录.md` 的清单用公网 PyPI 重新锁定。
+
+## 文档入口
+
+- `docs/阶段计划与待确认事项.md`：阶段范围、验收和学习检查的权威来源。
+- `docs/阶段5/单任务Agent完整流程.md`：Agent 设计、真实运行、验收隔离、范围、工具和已知局限。
+- `docs/阶段5/阶段5第一步验收结果.json`：确定性回放、DeepSeek 运行、人工接管、预算和真实仓库诊断。
+- `docs/阶段4/`：工具接口、任务副本、Docker 验收和部署记录。
+- `docs/阶段3/`：分析、跨文件索引、文档索引和上下文预算。
+- `docs/阶段2/`：可复现基线和迁移实验报告。

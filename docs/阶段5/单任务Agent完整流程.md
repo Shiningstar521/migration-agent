@@ -254,12 +254,28 @@ max_tokens 1,200,000
 max_tool_failures 8
 ```
 
+### 第三次真实运行：端到端成功
+
+2026-12-12 使用稳定源码 `backend/work/pagination-source` 和上述预算重跑（任务 `10adafd9…`）：
+
+- `status=success`、`stop_reason=validation_passed`；
+- 独立契约 **8 passed**，检查点 `b18ec885…`，`source_unchanged=true`；
+- 26 次模型调用（计划 1 + 执行 25），57 次工具调用：`replace_text` 38、`run_tests` 9、`list_files` 3、`read_file` 4、`search_text` 2、`apply_patch` 1；
+- 812,377 tokens（prompt 777,630 + completion 34,747），251.9 秒；
+- 只有 1 次 `apply_patch` 格式失败和 1 次越界 `read_file(pyproject.toml)`；没有留下调试代码；
+- 8 个文件被修改，约 39 次编辑操作（4.9 次/文件）；
+- 执行轮数达到 25 轮上限，但独立验收通过；模型调用 26/40、token 812k/1.2M；
+- prompt token 斜率约 1,526/轮，和此前估算同量级。
+
+这是第一个无需人工清理、由 Agent 自己完成的真实仓库端到端成功。轮数上限仍是瓶颈：模型用满 25 轮，靠独立验收收尾；更大仓库应考虑分批执行或提高执行轮数。
+
 ## 当前局限
 
 - 人工确认目前是 CLI `input()`，不是 LangGraph interrupt；图状态也还未持久化，这两项属于阶段 6。
-- `deepseek-flash` 的真实工具调用和样例迁移已验证；计划质量目前只在一个固定样例上评估，失败与人工接管场景待补。
-- 加固后的真实重跑已成功：11/12 模型调用、10/10 执行轮、98,753 tokens；模型调用上限接近用满，更大任务应显式提高 `--max-model-calls` 或 `--max-execute-turns`。
-- fastapi-pagination 第二次真实运行产生的核心补丁，在仅移除 `__init__.py` 调试自检后 8/8 通过；但 Agent 自己未完成清理，且 800k token 上限在修复轮触发。需要用“禁止调试脚手架”的提示和 1.2M / 40 次模型调用 / 25 轮预算重跑，取得无需人工清理的端到端成功。
+- `deepseek-flash` 的真实工具调用、样例迁移和 fastapi-pagination 真实仓库迁移均已验证；计划质量目前来自一个样例和一个真实仓库。
+- 加固后的样例重跑已成功：11/12 模型调用、10/10 执行轮、98,753 tokens；模型调用上限接近用满，更大任务应显式提高 `--max-model-calls` 或 `--max-execute-turns`。
+- fastapi-pagination 第三次真实运行端到端成功：8/8 契约、无调试代码、无需人工清理；但执行轮数用满 25 轮，模型靠独立验收收尾。真实仓库仍只有一个，跨仓库泛化未验证。
+- 真实运行的编辑操作约 4.9 次/文件，prompt token 斜率约 1,526/轮；更大仓库需要评估分批执行、上下文裁剪和预算默认值。
 - host 验收会输出无害的 `VIRTUAL_ENV` 不匹配警告，因为后端虚拟环境处于激活状态，而 `uv run --project` 使用 target 环境。
 - Docker 模式已接入 `run_acceptance`，但本步的确定性回放和真实运行只跑了 host 模式。
 - 上下文裁剪只替换旧工具结果，没有模型摘要；无法降到上限时会以 `context_limit` 停止。
@@ -289,7 +305,6 @@ uv run --locked pytest
 
 ## 下一步
 
-1. 用禁止调试脚手架的系统提示和 1.2M / 40 calls / 25 turns 预算重跑 fastapi-pagination，取得 Agent 自身完成的 8 项契约通过；
-2. 在 Ubuntu worker 上运行 `run_agent_replay.py --mode docker`，验证新的容器验收路径；
-3. 根据真实 trace 决定分批执行和默认预算；
-4. 之后进入阶段 6，加入持久化、LangGraph interrupt 恢复和后台调度。
+1. 在 Ubuntu worker 上运行 `run_agent_replay.py --mode docker`，验证新的容器验收路径；
+2. 根据真实 trace 评估执行轮数、分批执行、上下文裁剪和默认预算；
+3. 之后进入阶段 6，加入持久化、LangGraph interrupt 恢复和后台调度。

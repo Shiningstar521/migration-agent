@@ -27,3 +27,6 @@ htmlcov/
 !backend/benchmarks/pydantic-v2/environments/target/
 !backend/benchmarks/pydantic-v2/environments/target/pyproject.toml
 !backend/benchmarks/pydantic-v2/environments/target/uv.lock
+
+# Local tool state
+.workbuddy-ai/
