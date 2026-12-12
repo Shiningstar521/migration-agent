@@ -747,6 +747,12 @@ def build_docker_validation_command(
     resolved_root = _root(root)
     if not _is_task_repository(resolved_root):
         raise ToolError("not_task_repository", "Docker validation needs a managed task copy.")
+    if "," in str(resolved_root):
+        raise ToolError(
+            "invalid_mount",
+            "Docker bind-mount source cannot contain a comma.",
+            details={"path": str(resolved_root)},
+        )
     if not command or not all(isinstance(item, str) and item for item in command):
         raise ToolError("invalid_command", "command must contain non-empty arguments.")
     if len(command) > MAX_COMMAND_ARGS:
@@ -1258,8 +1264,21 @@ def create_task_workspace(
                         "file_limit",
                         f"Source repository exceeds {MAX_TASK_FILES:,} copied files.",
                     )
-                payload = _read_bytes(source_file, 20_000_000)
-                total_bytes += len(payload)
+                try:
+                    size = source_file.stat().st_size
+                except OSError as error:
+                    raise ToolError(
+                        "copy_error",
+                        f"Could not inspect {source_file.name}: {error}",
+                        details={"path": str(source_file)},
+                    ) from error
+                if size > MAX_INTERNAL_FILE_BYTES:
+                    raise ToolError(
+                        "byte_limit",
+                        f"Source file exceeds {MAX_INTERNAL_FILE_BYTES:,} bytes.",
+                        details={"path": str(source_file), "required_bytes": size},
+                    )
+                total_bytes += size
                 if total_bytes > 1_000_000_000:
                     raise ToolError(
                         "byte_limit", "Source repository exceeds 1,000,000,000 copied bytes."

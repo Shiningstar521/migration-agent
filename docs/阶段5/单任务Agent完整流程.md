@@ -73,7 +73,7 @@ verify    系统复制外部验收契约，独立执行；成功后创建检查�
 
 测试使用脚本化模型注入 `run_agent`，不访问网络：
 
-- 全量测试 102 项：101 项通过、1 项跳过（POSIX 权限测试在 Windows 跳过），其中 25 项为本步新增的 Agent 与验收隔离测试。
+- 全量测试 106 项：105 项通过、1 项跳过（POSIX 权限测试在 Windows 跳过），其中 28 项为本步新增的 Agent 与验收隔离测试。
 - 覆盖：计划 → 补丁 → 独立验收成功、计划拒绝、模型调用预算耗尽、验收失败后修复成功、工具连续失败终止、模型不调用工具时的格式错误、上下文无法裁剪时停止、内部错误分类、非 Python 源文件哈希、仓库 `conftest.py` 和 `pytest.py` 劫持拦截、`missing_path` 探测不消耗失败预算、成功工具调用重置连续失败、范围过滤与核心文件、`list_files`、hunk 正确 header、输出截断逐 call 回错误、`replace_text` 精确替换和歧义/越界拒绝。
 - `uv run --locked ruff check src tests scripts` 与格式检查通过。
 
@@ -229,6 +229,16 @@ uv run --locked python scripts/run_agent_sample.py --yes
 - runner 的精确异常捕获加入 `ToolError`，映射为 `workflow_error`，并在结果中写入 `error_code`；文件数超限不再表现为 `internal_error`。
 - `apply_patch` 和 `replace_text` 捕获 `OSError`/`UnicodeError`，返回 `write_error`/`encode_error` 并保留路径；`apply_patch` 记录已写入文件列表，避免部分写入后丢失定位信息。
 - 新增测试覆盖：删除 `-- foo` 行、apply_patch/replace_text 写入失败、runner 将 ToolError 映射为 workflow_error。
+
+### 审查修复（P2）
+
+- 删除 `_shrink_messages` 中不可达的第二遍字符截断；第一遍整体替换已保证不会把 JSON 从中间切断。
+- OpenAI SDK 显式设置 `max_retries=3`，可通过 `DEEPSEEK_MAX_RETRIES` 覆盖；配置值记入 `run_start` trace 和结果 JSON。SDK 自身负责 429/5xx 的指数退避。
+- Docker bind-mount 源路径包含逗号时明确返回 `invalid_mount`，不再让 `--mount` 参数在 daemon 侧解析失败。
+- `_source_fingerprint` 记录不可读文件；任一哈希错误都会使 `source_unchanged=false`，不再静默跳过。
+- `create_task_workspace` 使用 `stat` 计数后直接复制，避免每个文件读两次。
+- `Toolbox` 接受与图相同的 validation runner；`run_tests` 与最终 `verify` 使用同一注入实现，便于测试和保持一致。
+- 新增测试覆盖：Docker 逗号路径、默认/环境重试数、不可读源文件指纹、Toolbox 注入验收。
 
 ### fastapi-pagination 首次真实运行
 

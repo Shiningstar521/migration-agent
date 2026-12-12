@@ -3,14 +3,28 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from migration_agent.agent.budget import AgentBudget
 from migration_agent.agent.graph import (
     OMITTED_TOOL_RESULT,
     SYSTEM_PROMPT,
     _shrink_messages,
 )
-from migration_agent.agent.model import ModelReply, TokenUsage, ToolCall
-from migration_agent.agent.runner import AgentRunConfig, _source_hashes, run_agent
+from migration_agent.agent.model import (
+    DeepSeekChatModel,
+    ModelConfig,
+    ModelError,
+    ModelReply,
+    TokenUsage,
+    ToolCall,
+)
+from migration_agent.agent.runner import (
+    AgentRunConfig,
+    _source_fingerprint,
+    _source_hashes,
+    run_agent,
+)
 from migration_agent.agent.toolbox import Toolbox, _bounded_tool_text
 from migration_agent.agent.trace import TraceRecorder
 from migration_agent.agent.validation import ValidationConfig, ValidationOutcome
@@ -225,6 +239,70 @@ def test_agent_prompt_records_scope_core_files_and_provided_context(tmp_path: Pa
     assert metadata["core_files"] == ["fastapi_pagination/api.py"]
     assert metadata["source_commit"] == "9c47b84"
     assert metadata["copy_mode"] == "full"
+
+
+def test_model_config_defaults_to_three_retries(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.delenv("DEEPSEEK_MAX_RETRIES", raising=False)
+
+    config = ModelConfig.from_env()
+    model = DeepSeekChatModel(config)
+
+    assert config.max_retries == 3
+    assert model.max_retries == 3
+    assert model._client.max_retries == 3
+
+    monkeypatch.setenv("DEEPSEEK_MAX_RETRIES", "4")
+    assert ModelConfig.from_env().max_retries == 4
+
+    monkeypatch.setenv("DEEPSEEK_MAX_RETRIES", "99")
+    with pytest.raises(ModelError):
+        ModelConfig.from_env()
+
+
+def test_source_fingerprint_reports_unreadable_files(tmp_path: Path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "app.py").write_bytes(b"value = 1\n")
+    (source / "bad.txt").write_bytes(b"bad\n")
+    original_read = Path.read_bytes
+
+    def fake_read(path):
+        if path.name == "bad.txt":
+            raise OSError("denied")
+        return original_read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", fake_read)
+    hashes, errors = _source_fingerprint(source)
+
+    assert "app.py" in hashes
+    assert "bad.txt" in errors
+
+
+def test_toolbox_run_tests_uses_injected_validation(tmp_path: Path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "app.py").write_bytes(b"value = 1\n")
+    called = []
+
+    def fake_validation(repository, artifacts_dir):
+        called.append((repository, artifacts_dir))
+        return ValidationOutcome(True, 0, False, "passed", "", mode="host")
+
+    toolbox = Toolbox(
+        source,
+        ValidationConfig(mode="host", target_project=tmp_path),
+        tmp_path / "artifacts",
+        capture_snapshot(source),
+        TraceRecorder(),
+        validate=fake_validation,
+    )
+
+    payload = json.loads(toolbox.execute("run_tests", "{}"))
+
+    assert payload["ok"] is True
+    assert payload["data"]["passed"] is True
+    assert called
 
 
 def test_toolbox_large_read_returns_valid_truncated_json(tmp_path: Path):

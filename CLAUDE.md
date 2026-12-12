@@ -42,7 +42,7 @@ uv run --locked python scripts/run_agent_sample.py --yes       # 真实模型，
 uv run --locked python scripts/package_vm_bundle.py            # 生成 Linux worker 部署包
 ```
 
-模型默认 `deepseek-flash`，通过 `DEEPSEEK_API_KEY` 配置密钥，可用 `DEEPSEEK_MODEL`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_TIMEOUT` 覆盖。不要把密钥写入仓库或文档。
+模型默认 `deepseek-flash`，通过 `DEEPSEEK_API_KEY` 配置密钥，可用 `DEEPSEEK_MODEL`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_TIMEOUT`、`DEEPSEEK_MAX_RETRIES` 覆盖。SDK 默认重试 3 次，不要把密钥写入仓库或文档。
 
 Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本机没有 Docker CLI。镜像为 `migration-agent-runner:py312`，`--mode docker` 作用于样例流程和 Agent replay。
 
@@ -81,7 +81,7 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 
 `agent/` 目录：
 
-- `model.py`：DeepSeek OpenAI 兼容客户端，返回内容、tool calls、usage 和 `finish_reason`。
+- `model.py`：DeepSeek OpenAI 兼容客户端，返回内容、tool calls、usage 和 `finish_reason`；SDK 默认 3 次重试，可由 `DEEPSEEK_MAX_RETRIES` 覆盖。
 - `budget.py`：模型/工具调用、修复轮数、token、时间、执行轮数、计划尝试、工具失败和上下文字符上限；停止原因稳定。
 - `trace.py`：事件轨迹，导出 `agent-trace.json`。
 - `toolbox.py`：模型工具 JSON Schema 和分派（`list_files`、`read_file`、`search_text`、`replace_text`、`apply_patch`、`run_tests`、`generate_diff`、`create_checkpoint`）。
@@ -105,7 +105,7 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 - 路径和 scope 检查在工具层强制执行，不能只靠 prompt。
 - 验收契约独立于被验收代码；不要简化隔离包装器、`-c`/`--confcutdir` 或 conftest 剥离逻辑。
 - 修改 `ToolResult` 错误码、`task.json` 字段、Agent 停止原因时同步更新测试和阶段文档。
-- `source_unchanged` 哈希源目录所有常规文件（排除 `.git`、虚拟环境、缓存、`work`、`artifacts` 等）。
+- `source_unchanged` 哈希源目录所有常规文件（排除 `.git`、虚拟环境、缓存、`work`、`artifacts` 等）；不可读文件会记录并使结果保守为 false。
 - 不在仓库、文档或提交信息中写入密钥；`.env*`、`work/`、`artifacts/`、缓存和虚拟环境已忽略。
 - 当前 `uv.lock` 由本机 `UV_DEFAULT_INDEX` 解析为清华镜像；公开 GitHub 前按 `docs/环境与模型配置记录.md` 的清单用公网 PyPI 重新锁定。
 

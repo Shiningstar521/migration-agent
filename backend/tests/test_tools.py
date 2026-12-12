@@ -13,6 +13,7 @@ import pytest
 
 from migration_agent.cli import main
 from migration_agent.tools import (
+    ToolError,
     ToolResult,
     apply_patch,
     build_docker_validation_command,
@@ -223,6 +224,19 @@ def test_apply_patch_returns_write_error(tmp_path: Path, monkeypatch):
     assert not result.ok
     assert result.error.code == "write_error"
     assert target.read_bytes() == b"value = 1\n"
+
+
+def test_docker_command_rejects_comma_in_task_path(tmp_path: Path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "app.py").write_bytes(b"value = 1\n")
+    created = _data(create_task_workspace(source, tmp_path / "workspace,comma"))
+    repository = Path(created["repository"])
+
+    with pytest.raises(ToolError) as error:
+        build_docker_validation_command(repository, ["python", "-c", "print(1)"])
+
+    assert error.value.code == "invalid_mount"
 
 
 def test_replace_text_returns_write_error(tmp_path: Path, monkeypatch):

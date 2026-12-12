@@ -97,8 +97,9 @@ SOURCE_HASH_EXCLUDES = {
 }
 
 
-def _source_hashes(root: Path) -> dict[str, str]:
+def _source_fingerprint(root: Path) -> tuple[dict[str, str], tuple[str, ...]]:
     hashes: dict[str, str] = {}
+    errors: list[str] = []
     for path in sorted(root.rglob("*")):
         if not path.is_file() or path.is_symlink():
             continue
@@ -108,8 +109,12 @@ def _source_hashes(root: Path) -> dict[str, str]:
         try:
             hashes[relative.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
         except OSError:
-            continue
-    return hashes
+            errors.append(relative.as_posix())
+    return hashes, tuple(sorted(errors))
+
+
+def _source_hashes(root: Path) -> dict[str, str]:
+    return _source_fingerprint(root)[0]
 
 
 def _repository_summary(root: Path, scope: TaskScope | None) -> str:
@@ -259,7 +264,12 @@ def run_agent(
     """Create a task copy, run the graph, and persist a bounded result."""
 
     source = config.source.expanduser().resolve()
-    original_hashes = _source_hashes(source)
+    original_hashes, original_errors = _source_fingerprint(source)
+
+    def source_is_unchanged() -> bool:
+        current_hashes, current_errors = _source_fingerprint(source)
+        return original_hashes == current_hashes and not original_errors and not current_errors
+
     scope = (
         TaskScope(config.scope_include, config.scope_exclude)
         if config.scope_include or config.scope_exclude
@@ -277,7 +287,7 @@ def run_agent(
             "schema_version": 1,
             "status": "workflow_error",
             "error": created.to_dict(),
-            "source_unchanged": original_hashes == _source_hashes(source),
+            "source_unchanged": source_is_unchanged(),
             "finished_at": datetime.now(UTC).isoformat(),
         }
     task_directory = Path(str(created.data["task_directory"]))
@@ -354,6 +364,7 @@ def run_agent(
             budget=dataclasses.asdict(config.budget),
             scope=scope.to_dict() if scope is not None else None,
             core_files=list(config.core_files),
+            model_retries=getattr(model, "max_retries", None),
         )
         trace.record(
             "analysis",
@@ -369,6 +380,7 @@ def run_agent(
             artifacts_dir=artifacts_dir,
             snapshot=snapshot,
             trace=trace,
+            validate=validate,
         )
         deps = AgentDependencies(
             model=model,
@@ -388,7 +400,7 @@ def run_agent(
             if final.get("diff") is None:
                 patch = str(diff_result.data.get("patch", "")) or None
         patch = patch or final.get("diff")
-        source_unchanged = original_hashes == _source_hashes(source)
+        source_unchanged = source_is_unchanged()
         trace.record(
             "run_end",
             status=final.get("status"),
@@ -407,6 +419,7 @@ def run_agent(
             "acceptance": acceptance_display,
             "scope": scope.to_dict() if scope is not None else None,
             "core_files": list(config.core_files),
+            "model_retries": getattr(model, "max_retries", None),
             "plan": final.get("plan"),
             "confirmed": bool(final.get("confirmed", False)),
             "repair_round": int(final.get("repair_round", 0)),
@@ -429,7 +442,7 @@ def run_agent(
             "repository": str(repository),
             "source": str(source),
             "error": str(error),
-            "source_unchanged": original_hashes == _source_hashes(source),
+            "source_unchanged": source_is_unchanged(),
             "finished_at": datetime.now(UTC).isoformat(),
         }
     except (AnalysisError, ContextError, ToolError, ValueError, OSError) as error:
@@ -447,7 +460,7 @@ def run_agent(
             "source": str(source),
             "error": f"{type(error).__name__}: {error}",
             "error_code": error_code,
-            "source_unchanged": original_hashes == _source_hashes(source),
+            "source_unchanged": source_is_unchanged(),
             "finished_at": datetime.now(UTC).isoformat(),
         }
     except Exception as error:
@@ -464,7 +477,7 @@ def run_agent(
             "repository": str(repository),
             "source": str(source),
             "error": f"{type(error).__name__}: {error}",
-            "source_unchanged": original_hashes == _source_hashes(source),
+            "source_unchanged": source_is_unchanged(),
             "finished_at": datetime.now(UTC).isoformat(),
         }
     trace_path, result_path = _save_result(artifacts_dir, trace, summary, patch)

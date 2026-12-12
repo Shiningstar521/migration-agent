@@ -133,18 +133,32 @@
         "replace_text write failure",
         "runner ToolError maps to workflow_error"
       ]
+    },
+    "review_fixes_p2": {
+      "shrink_cleanup": "Removed the unreachable second-pass character truncation; the first pass replaces old tool results wholesale.",
+      "model_retries": "OpenAI SDK max_retries defaults to 3, overridable with DEEPSEEK_MAX_RETRIES; configured value is recorded in the trace and result.",
+      "docker_mount": "A comma in the bind-mount source path returns invalid_mount.",
+      "source_fingerprint": "Unreadable source files are recorded and force source_unchanged=false.",
+      "task_copy": "create_task_workspace counts bytes with stat and copies once.",
+      "validation_injection": "Toolbox.run_tests uses the same injected validation runner as final verification.",
+      "regression_tests": [
+        "Docker comma path",
+        "default and environment retry count",
+        "unreadable source fingerprint",
+        "Toolbox injected validation"
+      ]
     }
   },
   "validation": {
     "ruff_check": "passed",
     "ruff_format_check": "passed",
     "test_suite": {
-      "collected": 102,
-      "passed": 101,
+      "collected": 106,
+      "passed": 105,
       "skipped": 1,
       "failed": 0,
       "skip_reason": "The POSIX permission-preservation test is skipped on Windows.",
-      "new_agent_tests": 25
+      "new_agent_tests": 28
     },
     "deterministic_replay": {
       "status": "success",
@@ -170,6 +184,13 @@
       "validation": "10 passed",
       "source_unchanged": true,
       "note": "Rerun after the P1 patch-header, file-limit and write-error fixes."
+    },
+    "post_p2_deterministic_replay": {
+      "status": "success",
+      "task_directory": "backend/work/agent-tasks/25231878c1bf4501af2f677baac0265b",
+      "validation": "10 passed",
+      "source_unchanged": true,
+      "note": "Rerun after the P2 cleanup, retry, mount, fingerprint and validation-injection fixes."
     },
     "deepseek_smoke": {
       "model": "deepseek-flash",

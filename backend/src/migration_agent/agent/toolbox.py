@@ -8,7 +8,11 @@ from pathlib import Path
 from typing import Any
 
 from migration_agent.agent.trace import TraceRecorder
-from migration_agent.agent.validation import ValidationConfig, run_acceptance
+from migration_agent.agent.validation import (
+    ValidationConfig,
+    ValidationRunner,
+    run_acceptance,
+)
 from migration_agent.tools import (
     FileSnapshot,
     ToolError,
@@ -286,12 +290,14 @@ class Toolbox:
         artifacts_dir: Path,
         snapshot: FileSnapshot,
         trace: TraceRecorder,
+        validate: ValidationRunner | None = None,
     ):
         self.repository = repository
         self.validation = validation
         self.artifacts_dir = artifacts_dir
         self.snapshot = snapshot
         self.trace = trace
+        self.validate = validate
 
     def schemas(self) -> list[dict[str, Any]]:
         return list(EDIT_TOOL_SCHEMAS)
@@ -383,7 +389,10 @@ class Toolbox:
 
     def _run_tests(self, arguments: dict[str, Any]) -> ToolResult:
         self._expect(arguments, set(), set())
-        outcome = run_acceptance(self.repository, self.artifacts_dir, self.validation)
+        if self.validate is not None:
+            outcome = self.validate(self.repository, self.artifacts_dir)
+        else:
+            outcome = run_acceptance(self.repository, self.artifacts_dir, self.validation)
         if outcome.returncode is None and not outcome.timed_out:
             return ToolResult(
                 "run_tests",

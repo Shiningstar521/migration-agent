@@ -177,22 +177,6 @@ def _shrink_messages(
         total -= len(content) - len(OMITTED_TOOL_RESULT)
         message["content"] = OMITTED_TOOL_RESULT
         omitted += 1
-    if total > limit:
-        for message in shrunk:
-            if total <= limit:
-                break
-            if message.get("role") != "tool":
-                continue
-            content = str(message.get("content", ""))
-            if len(content) <= 64:
-                continue
-            keep = max(32, len(content) - (total - limit))
-            replacement = content[:keep] + "\n...[truncated]"
-            if len(replacement) >= len(content):
-                continue
-            total -= len(content) - len(replacement)
-            message["content"] = replacement
-            omitted += 1
     return shrunk, omitted, total > limit
 
 

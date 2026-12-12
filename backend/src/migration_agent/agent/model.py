@@ -11,6 +11,7 @@ from openai import OpenAI
 
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-flash"
+DEFAULT_MAX_RETRIES = 3
 
 
 class ModelError(RuntimeError):
@@ -71,6 +72,7 @@ class ModelConfig:
     model: str = DEFAULT_MODEL
     base_url: str = DEFAULT_BASE_URL
     timeout_seconds: float = 120.0
+    max_retries: int = DEFAULT_MAX_RETRIES
 
     @classmethod
     def from_env(cls) -> ModelConfig:
@@ -88,7 +90,20 @@ class ModelConfig:
             raise ModelError("DEEPSEEK_TIMEOUT must be a number of seconds.") from error
         if timeout <= 0:
             raise ModelError("DEEPSEEK_TIMEOUT must be positive.")
-        return cls(api_key=api_key, model=model, base_url=base_url, timeout_seconds=timeout)
+        raw_retries = os.environ.get("DEEPSEEK_MAX_RETRIES", str(DEFAULT_MAX_RETRIES)).strip()
+        try:
+            max_retries = int(raw_retries)
+        except ValueError as error:
+            raise ModelError("DEEPSEEK_MAX_RETRIES must be an integer.") from error
+        if not 0 <= max_retries <= 10:
+            raise ModelError("DEEPSEEK_MAX_RETRIES must be between 0 and 10.")
+        return cls(
+            api_key=api_key,
+            model=model,
+            base_url=base_url,
+            timeout_seconds=timeout,
+            max_retries=max_retries,
+        )
 
 
 class DeepSeekChatModel:
@@ -96,10 +111,12 @@ class DeepSeekChatModel:
 
     def __init__(self, config: ModelConfig):
         self._config = config
+        self.max_retries = config.max_retries
         self._client = OpenAI(
             api_key=config.api_key,
             base_url=config.base_url,
             timeout=config.timeout_seconds,
+            max_retries=config.max_retries,
         )
 
     def complete(
