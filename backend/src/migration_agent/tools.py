@@ -65,7 +65,7 @@ class ToolResult:
 
 MAX_READ_BYTES = 1_000_000
 MAX_INTERNAL_FILE_BYTES = 20_000_000
-MAX_SEARCH_FILES = 10_000
+MAX_TASK_FILES = 20_000
 MAX_SEARCH_MATCHES = 2_000
 MAX_COMMAND_ARGS = 128
 MAX_COMMAND_OUTPUT_BYTES = 2_000_000
@@ -243,8 +243,8 @@ def _iter_files(root: Path, glob: str | None) -> list[Path]:
                 matches_glob = matches_glob or relative_path.match(glob[3:])
             if matches_glob:
                 paths.append(path)
-                if len(paths) > MAX_SEARCH_FILES:
-                    raise ToolError("file_limit", f"Search exceeds {MAX_SEARCH_FILES} files.")
+                if len(paths) > MAX_TASK_FILES:
+                    raise ToolError("file_limit", f"Task file scan exceeds {MAX_TASK_FILES} files.")
     return paths
 
 
@@ -383,6 +383,14 @@ def _patch_path(value: str) -> str | None:
     return "/".join(candidate.parts)
 
 
+def _is_patch_file_header(lines: list[str], index: int) -> bool:
+    return (
+        index + 1 < len(lines)
+        and lines[index].startswith("--- ")
+        and lines[index + 1].startswith("+++ ")
+    )
+
+
 def _parse_patch(patch: str) -> tuple[_PatchFile, ...]:
     lines = patch.splitlines(keepends=True)
     if not lines:
@@ -394,18 +402,16 @@ def _parse_patch(patch: str) -> tuple[_PatchFile, ...]:
         if line.startswith("*** Begin Patch") or line.startswith("*** End Patch"):
             index += 1
             continue
-        if not line.startswith("--- "):
+        if not _is_patch_file_header(lines, index):
             index += 1
             continue
-        if index + 1 >= len(lines) or not lines[index + 1].startswith("+++ "):
-            raise ToolError("invalid_patch", "Each patch file needs --- and +++ headers.")
         old_path = _patch_path(line[4:])
         new_path = _patch_path(lines[index + 1][4:])
         if old_path is None and new_path is None:
             raise ToolError("invalid_patch", "A patch file cannot delete and add /dev/null.")
         index += 2
         hunks: list[_Hunk] = []
-        while index < len(lines) and not lines[index].startswith("--- "):
+        while index < len(lines) and not _is_patch_file_header(lines, index):
             if not lines[index].startswith("@@ "):
                 index += 1
                 continue
@@ -418,7 +424,11 @@ def _parse_patch(patch: str) -> tuple[_PatchFile, ...]:
             index += 1
             hunk_lines: list[str] = []
             old_seen = new_seen = 0
-            while index < len(lines) and not lines[index].startswith(("@@ ", "--- ")):
+            while (
+                index < len(lines)
+                and not lines[index].startswith("@@ ")
+                and not _is_patch_file_header(lines, index)
+            ):
                 hunk_line = lines[index]
                 if hunk_line.startswith("\\ No newline at end of file"):
                     index += 1
@@ -574,22 +584,34 @@ def apply_patch(root: Path, patch: str) -> ToolResult:
                     "unsupported_rename", "File renames are not supported by this patch tool."
                 )
             changes.append((target, payload, relative))
-        for target, payload, _ in changes:
-            if payload is None:
-                if target.exists():
-                    target.unlink()
-            else:
-                target.parent.mkdir(parents=False, exist_ok=True)
-                mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
-                fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
-                try:
-                    with os.fdopen(fd, "wb") as stream:
-                        stream.write(payload)
-                    os.chmod(temporary, mode)
-                    os.replace(temporary, target)
-                finally:
-                    if os.path.exists(temporary):
-                        os.unlink(temporary)
+        written: list[str] = []
+        for target, payload, relative in changes:
+            try:
+                if payload is None:
+                    if target.exists():
+                        target.unlink()
+                else:
+                    target.parent.mkdir(parents=False, exist_ok=True)
+                    mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
+                    fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+                    try:
+                        with os.fdopen(fd, "wb") as stream:
+                            stream.write(payload)
+                        os.chmod(temporary, mode)
+                        os.replace(temporary, target)
+                    finally:
+                        try:
+                            if os.path.exists(temporary):
+                                os.unlink(temporary)
+                        except OSError:
+                            pass
+            except OSError as error:
+                raise ToolError(
+                    "write_error",
+                    f"Could not write {relative}: {error}",
+                    details={"path": relative, "written": written},
+                ) from error
+            written.append(relative)
         return _success("apply_patch", changed_files=[relative for _, _, relative in changes])
     except ToolError as error:
         return _failure("apply_patch", error)
@@ -648,16 +670,35 @@ def replace_text(
                 details={"occurrences": occurrences},
             )
         updated = text.replace(old, new, -1 if replace_all else 1)
-        mode = stat.S_IMODE(target.stat().st_mode)
-        fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
         try:
+            encoded = updated.encode(encoding)
+        except UnicodeError as error:
+            raise ToolError(
+                "encode_error",
+                f"Could not encode the replacement in {normalized}: {error}",
+                details={"path": normalized},
+            ) from error
+        temporary: str | None = None
+        try:
+            mode = stat.S_IMODE(target.stat().st_mode)
+            fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
             with os.fdopen(fd, "wb") as stream:
-                stream.write(updated.encode(encoding))
+                stream.write(encoded)
             os.chmod(temporary, mode)
             os.replace(temporary, target)
+        except OSError as error:
+            raise ToolError(
+                "write_error",
+                f"Could not write {normalized}: {error}",
+                details={"path": normalized},
+            ) from error
         finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
+            if temporary is not None:
+                try:
+                    if os.path.exists(temporary):
+                        os.unlink(temporary)
+                except OSError:
+                    pass
         patch = "".join(
             difflib.unified_diff(
                 text.splitlines(keepends=True),
@@ -1049,7 +1090,7 @@ class FileSnapshot:
 
 
 def capture_snapshot(
-    root: Path, *, max_files: int = 20_000, max_bytes: int = 20_000_000
+    root: Path, *, max_files: int = MAX_TASK_FILES, max_bytes: int = 20_000_000
 ) -> FileSnapshot:
     """Capture regular files for deterministic before/after diffs."""
 
@@ -1212,8 +1253,11 @@ def create_task_workspace(
                 if _is_link(source_file) or not source_file.is_file():
                     continue
                 file_count += 1
-                if file_count > 20_000:
-                    raise ToolError("file_limit", "Source repository exceeds 20,000 copied files.")
+                if file_count > MAX_TASK_FILES:
+                    raise ToolError(
+                        "file_limit",
+                        f"Source repository exceeds {MAX_TASK_FILES:,} copied files.",
+                    )
                 payload = _read_bytes(source_file, 20_000_000)
                 total_bytes += len(payload)
                 if total_bytes > 1_000_000_000:

@@ -197,6 +197,50 @@ def test_run_validation_strips_sensitive_environment(tmp_path: Path, monkeypatch
     assert "ordinary-value" in result["stdout"]
 
 
+def test_patch_can_remove_line_starting_with_double_dash(tmp_path: Path):
+    _mark_managed_task(tmp_path)
+    target = tmp_path / "dash.txt"
+    target.write_bytes(b"-- foo\nbar\n")
+    patch = "--- a/dash.txt\n+++ b/dash.txt\n@@ -1,2 +1,1 @@\n--- foo\n bar\n"
+
+    _data(apply_patch(tmp_path, patch))
+
+    assert target.read_bytes() == b"bar\n"
+
+
+def test_apply_patch_returns_write_error(tmp_path: Path, monkeypatch):
+    _mark_managed_task(tmp_path)
+    target = tmp_path / "app.py"
+    target.write_bytes(b"value = 1\n")
+    patch = "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-value = 1\n+value = 2\n"
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("migration_agent.tools.os.replace", fail)
+    result = apply_patch(tmp_path, patch)
+
+    assert not result.ok
+    assert result.error.code == "write_error"
+    assert target.read_bytes() == b"value = 1\n"
+
+
+def test_replace_text_returns_write_error(tmp_path: Path, monkeypatch):
+    _mark_managed_task(tmp_path)
+    target = tmp_path / "app.py"
+    target.write_bytes(b"value = 1\n")
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("migration_agent.tools.os.replace", fail)
+    result = replace_text(tmp_path, "app.py", "value = 1\n", "value = 2\n")
+
+    assert not result.ok
+    assert result.error.code == "write_error"
+    assert target.read_bytes() == b"value = 1\n"
+
+
 def test_patch_error_suggests_correct_hunk_header(tmp_path: Path):
     _mark_managed_task(tmp_path)
     (tmp_path / "app.py").write_bytes(b"value = 1\n")

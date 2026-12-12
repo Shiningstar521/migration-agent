@@ -121,18 +121,30 @@
         "run_tests output tail",
         "repeated truncated reads do not count as failures"
       ]
+    },
+    "review_fixes_p1": {
+      "patch_header_detection": "A file header requires '--- ' followed by '+++ '; a removed line '-- foo' is not treated as a header.",
+      "file_limits": "MAX_TASK_FILES=20000 shared by task creation, capture_snapshot and _iter_files; list_files remains bounded by max_files.",
+      "runner_tool_error": "ToolError is caught as workflow_error with an error_code instead of internal_error.",
+      "write_errors": "apply_patch and replace_text return write_error/encode_error and record already-written paths.",
+      "regression_tests": [
+        "legal patch removing a line starting with --",
+        "apply_patch write failure",
+        "replace_text write failure",
+        "runner ToolError maps to workflow_error"
+      ]
     }
   },
   "validation": {
     "ruff_check": "passed",
     "ruff_format_check": "passed",
     "test_suite": {
-      "collected": 98,
-      "passed": 97,
+      "collected": 102,
+      "passed": 101,
       "skipped": 1,
       "failed": 0,
       "skip_reason": "The POSIX permission-preservation test is skipped on Windows.",
-      "new_agent_tests": 24
+      "new_agent_tests": 25
     },
     "deterministic_replay": {
       "status": "success",
@@ -151,6 +163,13 @@
       "validation": "10 passed",
       "source_unchanged": true,
       "note": "Rerun after the P0 newline, structured truncation and host environment fixes."
+    },
+    "post_p1_deterministic_replay": {
+      "status": "success",
+      "task_directory": "backend/work/agent-tasks/d801165b5f1e4296a43176d995bd80a7",
+      "validation": "10 passed",
+      "source_unchanged": true,
+      "note": "Rerun after the P1 patch-header, file-limit and write-error fixes."
     },
     "deepseek_smoke": {
       "model": "deepseek-flash",

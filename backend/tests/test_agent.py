@@ -14,7 +14,7 @@ from migration_agent.agent.runner import AgentRunConfig, _source_hashes, run_age
 from migration_agent.agent.toolbox import Toolbox, _bounded_tool_text
 from migration_agent.agent.trace import TraceRecorder
 from migration_agent.agent.validation import ValidationConfig, ValidationOutcome
-from migration_agent.tools import capture_snapshot
+from migration_agent.tools import ToolError, capture_snapshot
 
 PATCH = """--- a/app.py
 +++ b/app.py
@@ -332,6 +332,25 @@ def test_agent_uses_replace_text_for_small_edits(tmp_path: Path):
     repository = Path(result["repository"])
     assert (repository / "app.py").read_text(encoding="utf-8") == "value = 2\n"
     assert (source / "app.py").read_text(encoding="utf-8") == "value = 1\n"
+
+
+def test_runner_reports_tool_error_as_workflow_error(tmp_path: Path, monkeypatch):
+    source, contract = _setup(tmp_path)
+
+    def boom(*args, **kwargs):
+        raise ToolError("file_limit", "too many files")
+
+    monkeypatch.setattr("migration_agent.agent.runner.capture_snapshot", boom)
+    result = run_agent(
+        _config(tmp_path, source, contract),
+        model=ScriptedModel([]),
+        confirm=lambda plan: True,
+        validation_runner=ScriptedValidation([]),
+    )
+
+    assert result["status"] == "workflow_error"
+    assert result["error_code"] == "file_limit"
+    assert "too many files" in result["error"]
 
 
 def test_agent_stops_when_plan_is_rejected(tmp_path: Path):

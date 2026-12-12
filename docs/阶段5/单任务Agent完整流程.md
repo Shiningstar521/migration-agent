@@ -73,7 +73,7 @@ verify    系统复制外部验收契约，独立执行；成功后创建检查�
 
 测试使用脚本化模型注入 `run_agent`，不访问网络：
 
-- 全量测试 98 项：97 项通过、1 项跳过（POSIX 权限测试在 Windows 跳过），其中 24 项为本步新增的 Agent 与验收隔离测试。
+- 全量测试 102 项：101 项通过、1 项跳过（POSIX 权限测试在 Windows 跳过），其中 25 项为本步新增的 Agent 与验收隔离测试。
 - 覆盖：计划 → 补丁 → 独立验收成功、计划拒绝、模型调用预算耗尽、验收失败后修复成功、工具连续失败终止、模型不调用工具时的格式错误、上下文无法裁剪时停止、内部错误分类、非 Python 源文件哈希、仓库 `conftest.py` 和 `pytest.py` 劫持拦截、`missing_path` 探测不消耗失败预算、成功工具调用重置连续失败、范围过滤与核心文件、`list_files`、hunk 正确 header、输出截断逐 call 回错误、`replace_text` 精确替换和歧义/越界拒绝。
 - `uv run --locked ruff check src tests scripts` 与格式检查通过。
 
@@ -221,6 +221,14 @@ uv run --locked python scripts/run_agent_sample.py --yes
 - 工具结果超过 20,000 字符时不再截断 JSON 字符串，而是返回合法 JSON，带 `truncated`、内容/输出尾部、`next_offset` 等字段。`read_file` 支持 `offset`，可分段读取；`run_tests` 保留 stdout/stderr 尾部；图只按解析后的 `ok` 计数，不再把截断误判为工具失败。
 - host 验证启动子进程时剥离 `*_API_KEY`、`*_TOKEN`、`*_SECRET` 等敏感环境变量；`DEEPSEEK_*` 也全部移除。host 模式仍不是安全沙箱，只适用于可信仓库；Docker 模式仍是隔离路径。
 - 新增测试覆盖：无尾换行/CRLF 补丁、read_file offset、敏感环境剥离、大结果合法 JSON、run_tests 尾部截断、连续截断读取不计失败。
+
+### 审查修复（P1）
+
+- `_parse_patch` 的文件头判定改为 `--- ` 且下一行 `+++ ` 的双条件；hunk 内层循环也只在双条件成立时结束。删除一行 `-- foo` 的合法补丁不再被误判为文件头，新增回归测试。
+- 文件数上限统一为 `MAX_TASK_FILES = 20_000`，`create_task_workspace`、`capture_snapshot` 和 `_iter_files` 使用同一常量；`list_files` 仍按 `max_files` 返回有界结果。
+- runner 的精确异常捕获加入 `ToolError`，映射为 `workflow_error`，并在结果中写入 `error_code`；文件数超限不再表现为 `internal_error`。
+- `apply_patch` 和 `replace_text` 捕获 `OSError`/`UnicodeError`，返回 `write_error`/`encode_error` 并保留路径；`apply_patch` 记录已写入文件列表，避免部分写入后丢失定位信息。
+- 新增测试覆盖：删除 `-- foo` 行、apply_patch/replace_text 写入失败、runner 将 ToolError 映射为 workflow_error。
 
 ### fastapi-pagination 首次真实运行
 

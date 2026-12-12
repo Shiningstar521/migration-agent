@@ -37,6 +37,7 @@ from migration_agent.context import ContextBundle, ContextError, select_context
 from migration_agent.scope import ScopeError, TaskScope
 from migration_agent.tools import (
     TASK_EXCLUDES,
+    ToolError,
     capture_snapshot,
     create_task_workspace,
     generate_diff,
@@ -431,8 +432,13 @@ def run_agent(
             "source_unchanged": original_hashes == _source_hashes(source),
             "finished_at": datetime.now(UTC).isoformat(),
         }
-    except (AnalysisError, ContextError, ValueError, OSError) as error:
-        trace.record("workflow_error", message=f"{type(error).__name__}: {error}")
+    except (AnalysisError, ContextError, ToolError, ValueError, OSError) as error:
+        error_code = getattr(error, "code", None)
+        trace.record(
+            "workflow_error",
+            message=f"{type(error).__name__}: {error}",
+            error_code=error_code,
+        )
         summary = {
             "schema_version": 1,
             "status": "workflow_error",
@@ -440,6 +446,7 @@ def run_agent(
             "repository": str(repository),
             "source": str(source),
             "error": f"{type(error).__name__}: {error}",
+            "error_code": error_code,
             "source_unchanged": original_hashes == _source_hashes(source),
             "finished_at": datetime.now(UTC).isoformat(),
         }
