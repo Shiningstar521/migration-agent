@@ -26,6 +26,95 @@ from migration_agent.tools import (
 MAX_TOOL_RESULT_CHARS = 20_000
 
 
+def _bounded_tool_text(
+    name: str,
+    payload: dict[str, Any],
+) -> tuple[str, bool]:
+    """Return valid JSON under the result budget, preserving a useful excerpt."""
+
+    text = json.dumps(payload, ensure_ascii=False)
+    if len(text) <= MAX_TOOL_RESULT_CHARS:
+        return text, False
+    data = dict(payload.get("data") or {})
+    envelope: dict[str, Any] = {
+        "tool": payload.get("tool", name),
+        "ok": payload.get("ok", True),
+        "error": payload.get("error"),
+        "schema_version": payload.get("schema_version", 1),
+        "truncated": True,
+        "data": data,
+    }
+    note = "Result exceeded the 20,000-character budget; request a smaller range."
+    if name == "read_file" and isinstance(data.get("content"), str):
+        budget = max(1_000, MAX_TOOL_RESULT_CHARS - 4_000)
+        content = data["content"]
+        data["content"] = content[:budget]
+        data["content_truncated"] = len(content) > budget
+        offset = int(data.get("content_offset", 0))
+        total = int(data.get("total_chars", len(content) + offset))
+        next_offset = offset + len(data["content"])
+        data["next_offset"] = next_offset if next_offset < total else None
+        data["note"] = f"{note} Continue with offset=next_offset."
+    elif name == "run_tests":
+        budget = max(1_000, (MAX_TOOL_RESULT_CHARS - 4_000) // 2)
+        stdout = str(data.get("stdout", ""))
+        stderr = str(data.get("stderr", ""))
+        data["stdout"] = stdout[-budget:]
+        data["stderr"] = stderr[-budget:]
+        data["stdout_truncated"] = len(stdout) > budget
+        data["stderr_truncated"] = len(stderr) > budget
+        data["note"] = f"{note} stdout/stderr show their tails."
+    elif name == "search_text":
+        matches = data.get("matches")
+        if isinstance(matches, list):
+            data["matches"] = matches
+            while (
+                data["matches"]
+                and len(json.dumps(envelope, ensure_ascii=False)) > MAX_TOOL_RESULT_CHARS
+            ):
+                data["matches"] = data["matches"][: max(0, len(data["matches"]) // 2)]
+            data["returned_matches"] = len(data["matches"])
+            data["note"] = f"{note} Refine the query for more matches."
+    elif name == "generate_diff":
+        budget = max(1_000, MAX_TOOL_RESULT_CHARS - 4_000)
+        patch = str(data.get("patch", ""))
+        data["patch"] = patch[:budget]
+        data["patch_truncated"] = len(patch) > budget
+        data["note"] = note
+    elif name == "list_files":
+        files = data.get("files")
+        if isinstance(files, list):
+            data["files"] = files
+            while (
+                data["files"]
+                and len(json.dumps(envelope, ensure_ascii=False)) > MAX_TOOL_RESULT_CHARS
+            ):
+                data["files"] = data["files"][: max(0, len(data["files"]) // 2)]
+            data["returned_files"] = len(data["files"])
+            data["note"] = f"{note} Use a narrower glob."
+    else:
+        for key, value in list(data.items()):
+            if isinstance(value, str) and len(value) > 2_000:
+                data[key] = value[:2_000]
+                data[f"{key}_truncated"] = True
+            elif isinstance(value, list) and len(value) > 100:
+                data[key] = value[:100]
+                data[f"{key}_truncated"] = True
+        data["note"] = note
+    text = json.dumps(envelope, ensure_ascii=False)
+    if len(text) > MAX_TOOL_RESULT_CHARS:
+        fallback = {
+            "tool": envelope["tool"],
+            "ok": envelope["ok"],
+            "error": envelope["error"],
+            "schema_version": envelope["schema_version"],
+            "truncated": True,
+            "data": {"truncated": True, "note": note},
+        }
+        text = json.dumps(fallback, ensure_ascii=False)
+    return text, True
+
+
 def _function(name: str, description: str, parameters: dict[str, Any]) -> dict[str, Any]:
     return {
         "type": "function",
@@ -57,12 +146,16 @@ SUBMIT_PLAN_SCHEMA = _function(
 
 READ_FILE_SCHEMA = _function(
     "read_file",
-    "Read a UTF-8 text file inside the task repository.",
+    (
+        "Read a UTF-8 text file inside the task repository. The returned content may be "
+        "truncated to the tool-result budget; use offset=next_offset to continue."
+    ),
     {
         "type": "object",
         "properties": {
             "path": {"type": "string", "description": "Repository-relative file path."},
             "max_bytes": {"type": "integer", "minimum": 1, "maximum": 200000},
+            "offset": {"type": "integer", "minimum": 0},
         },
         "required": ["path"],
         "additionalProperties": False,
@@ -222,10 +315,7 @@ class Toolbox:
         except OSError as error:
             return self._error(name, "tool_error", str(error))
         payload = result.to_dict()
-        text = json.dumps(payload, ensure_ascii=False)
-        truncated = len(text) > MAX_TOOL_RESULT_CHARS
-        if truncated:
-            text = text[:MAX_TOOL_RESULT_CHARS] + "\n...[tool result truncated]"
+        text, truncated = _bounded_tool_text(name, payload)
         self.trace.record(
             "tool_call",
             name=name,
@@ -257,12 +347,15 @@ class Toolbox:
         )
 
     def _read_file(self, arguments: dict[str, Any]) -> ToolResult:
-        self._expect(arguments, {"path", "max_bytes"}, {"path"})
+        self._expect(arguments, {"path", "max_bytes", "offset"}, {"path"})
         path = str(arguments["path"])
-        max_bytes = int(arguments.get("max_bytes", 20_000))
+        max_bytes = int(arguments.get("max_bytes", 200_000))
+        offset = int(arguments.get("offset", 0))
         if not 1 <= max_bytes <= 200_000:
             raise ValueError("max_bytes must be between 1 and 200000.")
-        return read_file(self.repository, path, max_bytes=max_bytes)
+        if offset < 0:
+            raise ValueError("offset must be non-negative.")
+        return read_file(self.repository, path, max_bytes=max_bytes, offset=offset)
 
     def _search_text(self, arguments: dict[str, Any]) -> ToolResult:
         self._expect(arguments, {"query", "glob", "regex", "max_matches"}, {"query"})

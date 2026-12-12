@@ -105,18 +105,34 @@
       "examples_files": 0,
       "api_included": true,
       "note": "Without scope, 11 examples occupied 51% of the 20-file context."
+    },
+    "review_fixes_p0": {
+      "patch_newline": "Added lines use rstrip('\\r\\n') + newline; no trailing newline and CRLF regressions covered.",
+      "structured_truncation": "Large tool results return valid JSON with truncated/next_offset fields instead of a sliced JSON string.",
+      "read_file_offset": "read_file accepts a character offset and reports content_offset, total_chars and next_offset.",
+      "run_tests_tails": "Large stdout/stderr are bounded to their tails and flagged truncated.",
+      "host_environment": "run_validation strips *_API_KEY, *_TOKEN, *_SECRET, *_PASSWORD, *_CREDENTIALS, *_ACCESS_KEY and DEEPSEEK_* from host child processes.",
+      "regression_tests": [
+        "patch without trailing newline",
+        "CRLF patch",
+        "read_file offset",
+        "sensitive environment stripped",
+        "large tool result valid JSON",
+        "run_tests output tail",
+        "repeated truncated reads do not count as failures"
+      ]
     }
   },
   "validation": {
     "ruff_check": "passed",
     "ruff_format_check": "passed",
     "test_suite": {
-      "collected": 91,
-      "passed": 90,
+      "collected": 98,
+      "passed": 97,
       "skipped": 1,
       "failed": 0,
       "skip_reason": "The POSIX permission-preservation test is skipped on Windows.",
-      "new_agent_tests": 21
+      "new_agent_tests": 24
     },
     "deterministic_replay": {
       "status": "success",
@@ -128,6 +144,13 @@
       "checkpoint": "21bd7a4fc716851be02b7fd32c4c036c5f39fbe7",
       "source_unchanged": true,
       "note": "Uses a scripted model and the real target environment; rerun after acceptance isolation hardening."
+    },
+    "post_p0_deterministic_replay": {
+      "status": "success",
+      "task_directory": "backend/work/agent-tasks/3c5b6282463443989955379f65945de7",
+      "validation": "10 passed",
+      "source_unchanged": true,
+      "note": "Rerun after the P0 newline, structured truncation and host environment fixes."
     },
     "deepseek_smoke": {
       "model": "deepseek-flash",

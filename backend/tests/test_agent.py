@@ -11,7 +11,10 @@ from migration_agent.agent.graph import (
 )
 from migration_agent.agent.model import ModelReply, TokenUsage, ToolCall
 from migration_agent.agent.runner import AgentRunConfig, _source_hashes, run_agent
-from migration_agent.agent.validation import ValidationOutcome
+from migration_agent.agent.toolbox import Toolbox, _bounded_tool_text
+from migration_agent.agent.trace import TraceRecorder
+from migration_agent.agent.validation import ValidationConfig, ValidationOutcome
+from migration_agent.tools import capture_snapshot
 
 PATCH = """--- a/app.py
 +++ b/app.py
@@ -71,6 +74,20 @@ def _patch_reply(patch, call_id="patch-1"):
     return ModelReply(
         content=None,
         tool_calls=(ToolCall(call_id, "apply_patch", json.dumps({"patch": patch})),),
+        usage=TokenUsage(10, 5, 15),
+    )
+
+
+def _read_reply(path: str, call_id: str, max_bytes: int = 200_000):
+    return ModelReply(
+        content=None,
+        tool_calls=(
+            ToolCall(
+                call_id,
+                "read_file",
+                json.dumps({"path": path, "max_bytes": max_bytes}),
+            ),
+        ),
         usage=TokenUsage(10, 5, 15),
     )
 
@@ -208,6 +225,88 @@ def test_agent_prompt_records_scope_core_files_and_provided_context(tmp_path: Pa
     assert metadata["core_files"] == ["fastapi_pagination/api.py"]
     assert metadata["source_commit"] == "9c47b84"
     assert metadata["copy_mode"] == "full"
+
+
+def test_toolbox_large_read_returns_valid_truncated_json(tmp_path: Path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "big.txt").write_bytes(b"x" * 120_000)
+    toolbox = Toolbox(
+        source,
+        ValidationConfig(mode="host", target_project=tmp_path),
+        tmp_path / "artifacts",
+        capture_snapshot(source),
+        TraceRecorder(),
+    )
+
+    text = toolbox.execute("read_file", json.dumps({"path": "big.txt", "max_bytes": 200_000}))
+
+    payload = json.loads(text)
+    assert payload["ok"] is True
+    assert payload["truncated"] is True
+    assert payload["data"]["content_truncated"] is True
+    assert payload["data"]["next_offset"] is not None
+    assert len(text) <= 20_000
+
+
+def test_bounded_run_tests_result_is_valid_json():
+    payload = {
+        "tool": "run_tests",
+        "ok": True,
+        "data": {
+            "passed": False,
+            "returncode": 1,
+            "timed_out": False,
+            "stdout": "x" * 50_000,
+            "stderr": "y" * 50_000,
+            "artifact_directory": None,
+            "mode": "host",
+            "stripped_infrastructure": [],
+        },
+        "error": None,
+        "schema_version": 1,
+    }
+
+    text, truncated = _bounded_tool_text("run_tests", payload)
+
+    parsed = json.loads(text)
+    assert truncated is True
+    assert parsed["ok"] is True
+    assert parsed["truncated"] is True
+    assert parsed["data"]["stdout_truncated"] is True
+    assert parsed["data"]["stderr_truncated"] is True
+    assert len(text) <= 20_000
+
+
+def test_agent_does_not_count_truncated_reads_as_failures(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    (source / "big.txt").write_bytes(b"x" * 120_000)
+    validation = ScriptedValidation([ValidationOutcome(True, 0, False, "passed", "", mode="host")])
+    reads = tuple(
+        ToolCall(
+            f"read-{index}",
+            "read_file",
+            json.dumps({"path": "big.txt", "max_bytes": 200_000}),
+        )
+        for index in range(4)
+    )
+    model = ScriptedModel(
+        [
+            _plan_reply(),
+            ModelReply(content=None, tool_calls=reads, usage=TokenUsage(10, 5, 15)),
+            _done_reply(),
+        ]
+    )
+
+    result = run_agent(
+        _config(tmp_path, source, contract),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=validation,
+    )
+
+    assert result["status"] == "success"
+    assert result["usage"]["tool_calls"] == 4
 
 
 def test_agent_uses_replace_text_for_small_edits(tmp_path: Path):

@@ -73,7 +73,7 @@ verify    系统复制外部验收契约，独立执行；成功后创建检查�
 
 测试使用脚本化模型注入 `run_agent`，不访问网络：
 
-- 全量测试 91 项：90 项通过、1 项跳过（POSIX 权限测试在 Windows 跳过），其中 21 项为本步新增的 Agent 与验收隔离测试。
+- 全量测试 98 项：97 项通过、1 项跳过（POSIX 权限测试在 Windows 跳过），其中 24 项为本步新增的 Agent 与验收隔离测试。
 - 覆盖：计划 → 补丁 → 独立验收成功、计划拒绝、模型调用预算耗尽、验收失败后修复成功、工具连续失败终止、模型不调用工具时的格式错误、上下文无法裁剪时停止、内部错误分类、非 Python 源文件哈希、仓库 `conftest.py` 和 `pytest.py` 劫持拦截、`missing_path` 探测不消耗失败预算、成功工具调用重置连续失败、范围过滤与核心文件、`list_files`、hunk 正确 header、输出截断逐 call 回错误、`replace_text` 精确替换和歧义/越界拒绝。
 - `uv run --locked ruff check src tests scripts` 与格式检查通过。
 
@@ -214,6 +214,13 @@ uv run --locked python scripts/run_agent_sample.py --yes
 - prompt 现在列出已提供完整内容的文件，要求不要重复读取，并明确用 `list_files` 而不是 `search_text('.')` 枚举文件。
 - hunk 计数错误会返回正确的 `suggested_header`；`finish_reason=length` 时不执行工具调用，但为每个 `tool_call_id` 返回 `output_truncated` 的工具消息，避免协议损坏。
 - 新增 `replace_text(path, old, new, replace_all)`：精确文本替换，默认要求唯一匹配，越界和测试基础设施路径硬拒绝，写入原子并保留文件模式。系统提示要求小改动优先使用它，`apply_patch` 错误也提示这一选项。
+
+### 审查修复（P0）
+
+- `apply_patch` 对新增行统一使用 `rstrip("\r\n") + newline`，修复无尾换行时两行粘连和 CRLF 时多出 `\r` 的静默损坏；新增两种回归测试。
+- 工具结果超过 20,000 字符时不再截断 JSON 字符串，而是返回合法 JSON，带 `truncated`、内容/输出尾部、`next_offset` 等字段。`read_file` 支持 `offset`，可分段读取；`run_tests` 保留 stdout/stderr 尾部；图只按解析后的 `ok` 计数，不再把截断误判为工具失败。
+- host 验证启动子进程时剥离 `*_API_KEY`、`*_TOKEN`、`*_SECRET` 等敏感环境变量；`DEEPSEEK_*` 也全部移除。host 模式仍不是安全沙箱，只适用于可信仓库；Docker 模式仍是隔离路径。
+- 新增测试覆盖：无尾换行/CRLF 补丁、read_file offset、敏感环境剥离、大结果合法 JSON、run_tests 尾部截断、连续截断读取不计失败。
 
 ### fastapi-pagination 首次真实运行
 

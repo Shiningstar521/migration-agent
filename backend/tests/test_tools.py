@@ -141,6 +141,62 @@ def test_patch_rejects_test_infrastructure_changes(tmp_path: Path):
     assert existing.read_bytes() == b"original\n"
 
 
+def test_patch_added_line_without_trailing_newline_stays_separate(tmp_path: Path):
+    _mark_managed_task(tmp_path)
+    target = tmp_path / "app.py"
+    target.write_bytes(b"a\nb\nc\n")
+    patch = "--- a/app.py\n+++ b/app.py\n@@ -1,1 +1,2 @@\n a\n+INSERTED"
+
+    _data(apply_patch(tmp_path, patch))
+
+    assert target.read_bytes() == b"a\nINSERTED\nb\nc\n"
+
+
+def test_patch_added_line_with_crlf_has_one_carriage_return(tmp_path: Path):
+    _mark_managed_task(tmp_path)
+    target = tmp_path / "app.py"
+    target.write_bytes(b"a\r\nb\r\nc\r\n")
+    patch = "--- a/app.py\r\n+++ b/app.py\r\n@@ -1,1 +1,2 @@\r\n a\r\n+X"
+
+    _data(apply_patch(tmp_path, patch))
+
+    assert target.read_bytes() == b"a\r\nX\r\nb\r\nc\r\n"
+
+
+def test_read_file_supports_offset(tmp_path: Path):
+    _mark_managed_task(tmp_path)
+    (tmp_path / "text.txt").write_bytes(b"0123456789")
+
+    data = _data(read_file(tmp_path, "text.txt", max_bytes=100, offset=4))
+    assert data["content"] == "456789"
+    assert data["content_offset"] == 4
+    assert data["total_chars"] == 10
+    assert data["next_offset"] is None
+
+
+def test_run_validation_strips_sensitive_environment(tmp_path: Path, monkeypatch):
+    _mark_managed_task(tmp_path)
+    monkeypatch.setenv("REVIEW_SECRET_TOKEN", "secret-value")
+    monkeypatch.setenv("ORDINARY_VALUE", "ordinary-value")
+
+    result = _data(
+        run_validation(
+            tmp_path,
+            [
+                sys.executable,
+                "-c",
+                "import os; print(os.environ.get('REVIEW_SECRET_TOKEN')); "
+                "print(os.environ.get('ORDINARY_VALUE'))",
+            ],
+            env={"PYTHONPATH": None},
+        )
+    )
+
+    assert result["passed"] is True
+    assert "secret-value" not in result["stdout"]
+    assert "ordinary-value" in result["stdout"]
+
+
 def test_patch_error_suggests_correct_hunk_header(tmp_path: Path):
     _mark_managed_task(tmp_path)
     (tmp_path / "app.py").write_bytes(b"value = 1\n")

@@ -78,6 +78,21 @@ PROTECTED_TEST_INFRASTRUCTURE = {
     "sitecustomize.py",
     "usercustomize.py",
 }
+SENSITIVE_ENV_SUFFIXES = (
+    "_API_KEY",
+    "_TOKEN",
+    "_SECRET",
+    "_PASSWORD",
+    "_PASSWD",
+    "_CREDENTIALS",
+    "_ACCESS_KEY",
+)
+SENSITIVE_ENV_PREFIXES = ("DEEPSEEK_",)
+
+
+def _is_sensitive_env_name(name: str) -> bool:
+    upper = name.upper()
+    return upper.startswith(SENSITIVE_ENV_PREFIXES) or upper.endswith(SENSITIVE_ENV_SUFFIXES)
 
 
 def _failure(tool: str, error: ToolError) -> ToolResult:
@@ -156,14 +171,17 @@ def read_file(
     relative: str,
     *,
     max_bytes: int = 200_000,
+    offset: int = 0,
     allow_outside_scope: bool = False,
 ) -> ToolResult:
-    """Read one file without following links or crossing the root or task scope."""
+    """Read one file from a character offset without crossing root or scope."""
 
     try:
         resolved_root = _root(root)
         if not 1 <= max_bytes <= MAX_READ_BYTES:
             raise ToolError("invalid_limit", f"max_bytes must be between 1 and {MAX_READ_BYTES}.")
+        if not isinstance(offset, int) or offset < 0:
+            raise ToolError("invalid_offset", "offset must be a non-negative integer.")
         target = _safe_path(resolved_root, relative)
         scope = load_task_scope(resolved_root)
         normalized = relative.replace("\\", "/")
@@ -177,13 +195,19 @@ def read_file(
             raise ToolError("not_file", f"Path is not a regular file: {relative}")
         payload = _read_bytes(target, max_bytes)
         text, encoding = _decode(payload)
+        total_chars = len(text)
+        content = text[offset:] if offset < total_chars else ""
+        next_offset = offset + len(content)
         return _success(
             "read_file",
             path=relative.replace("\\", "/"),
-            content=text,
+            content=content,
             encoding=encoding,
             byte_count=len(payload),
             sha256=hashlib.sha256(payload).hexdigest(),
+            content_offset=offset,
+            total_chars=total_chars,
+            next_offset=next_offset if next_offset < total_chars else None,
         )
     except ToolError as error:
         return _failure("read_file", error)
@@ -512,7 +536,7 @@ def _apply_file_patch(
                     )
                 cursor += 1
             else:
-                output.append(content[:-1] + newline if content.endswith("\n") else content)
+                output.append(content.rstrip("\r\n") + newline)
     output.extend(source_lines[cursor:])
     new_bytes = "".join(output).encode(encoding)
     target = new_target or old_target
@@ -739,6 +763,7 @@ def run_validation(
     timeout_seconds: float = 120,
     max_output_bytes: int = 200_000,
     env: Mapping[str, str | None] | None = None,
+    strip_sensitive_env: bool = True,
 ) -> ToolResult:
     """Run one non-shell validation command inside the task root."""
 
@@ -764,6 +789,10 @@ def run_validation(
                 f"max_output_bytes must be between 1 and {MAX_COMMAND_OUTPUT_BYTES}.",
             )
         process_env = os.environ.copy()
+        if strip_sensitive_env:
+            for key in list(process_env):
+                if _is_sensitive_env_name(key):
+                    process_env.pop(key, None)
         if env:
             for key, value in env.items():
                 if value is None:
