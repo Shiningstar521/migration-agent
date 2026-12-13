@@ -30,3 +30,6 @@ htmlcov/
 
 # Local tool state
 .workbuddy-ai/
+
+# Personal study folder (user-owned, not part of the project)
+学习/
