@@ -60,7 +60,7 @@ verify    系统复制外部验收契约，独立执行；成功后创建检查�
 
 | 工具 | 约束 |
 | --- | --- |
-| `read_file` | 任务根目录内相对路径，默认 20 KB，最大 200 KB |
+| `read_file` | 任务根目录内相对路径；单文件上限 20 MB；默认返回 200 KB，结果再受 20,000 字符预算限制；用 `offset` 继续 |
 | `search_text` | 默认 `**/*.py`，最多 200 条 |
 | `apply_patch` | 统一 diff，所有文件匹配后原子写入，保留原文件权限 |
 | `run_tests` | 运行注册的外部验收命令，不执行模型提供的任意命令 |
@@ -359,6 +359,14 @@ uv run --locked python scripts/run_agent_replay.py --mode docker
 - Docker 回放已通过：10 项样例契约、只读挂载、非 root、无网络和资源限制均已确认；回放使用脚本化模型，真实模型仍在 host 模式验证。
 - 上下文裁剪只替换旧工具结果，没有模型摘要；无法降到上限时会以 `context_limit` 停止。
 - 单个任务只登记一个验收契约，尚未支持多命令验收和环境安装步骤。
+- `read_file` 单个文件上限为 20,000,000 字节；超过上限仍返回 `byte_limit`，需要拆分文件或使用检索工具。
+
+## 复核修正（2026-12-13）
+
+- `read_file` 原先只能读取不超过 `max_bytes` 的文件。现在文件读取上限为 20,000,000 字节，`max_bytes` 改为“本次返回内容的编码字节预算”，`offset` 仍是解码后的字符偏移，可用 `next_offset` 继续读取大文件；新增 `content_bytes` 表示本次返回的编码字节数。
+- 多字节字符按编码边界截断，不会返回半个字符；如果 `max_bytes` 小于下一个字符的编码长度，返回 `byte_limit` 而不是原地循环。
+- host 验证子进程会剥离 `MIGRATION_AGENT_` 前缀和 `_KEY` 后缀；`MIGRATION_AGENT_DATABASE_URL` 等数据库连接串不再进入被验证仓库的测试进程。`run_validation` 的 reader `join` 增加 10 秒超时，与 Docker 路径一致。
+- 新增测试覆盖 500KB 文件分页、UTF-8 多字节边界、过小字节预算、内部文件上限和敏感环境变量剥离。
 
 ## 公开仓库前
 

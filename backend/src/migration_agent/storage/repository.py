@@ -1,0 +1,740 @@
+"""Transactional repository for task, run, event and artifact state."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
+
+from migration_agent.storage.errors import (
+    ConflictError,
+    InvalidTransitionError,
+    NotFoundError,
+    StorageError,
+)
+from migration_agent.storage.models import Artifact, Event, Run, Task
+from migration_agent.storage.state import (
+    ACTIVE_RUN_STATUSES,
+    RunStatus,
+    TaskStatus,
+    ensure_run_transition,
+    ensure_task_transition,
+    is_terminal,
+)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _uuid(value: UUID | str) -> UUID:
+    return value if isinstance(value, UUID) else UUID(str(value))
+
+
+class TaskRepository:
+    """Owns transactions and compare-and-set transitions for one task service."""
+
+    def __init__(self, sessions: sessionmaker[Session]) -> None:
+        self._sessions = sessions
+
+    # ------------------------------------------------------------------ tasks
+
+    def create_task(
+        self,
+        *,
+        source_path: str,
+        acceptance_path: str,
+        workspace_root: str,
+        source_commit: str | None = None,
+        target_project: str | None = None,
+        validation_mode: str = "host",
+        image: str | None = None,
+        scope_include: Sequence[str] = (),
+        scope_exclude: Sequence[str] = (),
+        core_files: Sequence[str] = (),
+        budget: Mapping[str, Any] | None = None,
+    ) -> Task:
+        with self._sessions.begin() as session:
+            task = Task(
+                status=TaskStatus.PENDING.value,
+                source_path=source_path,
+                source_commit=source_commit,
+                acceptance_path=acceptance_path,
+                target_project=target_project,
+                validation_mode=validation_mode,
+                image=image,
+                workspace_root=workspace_root,
+                scope_include=list(scope_include),
+                scope_exclude=list(scope_exclude),
+                core_files=list(core_files),
+                budget=dict(budget or {}),
+            )
+            session.add(task)
+            session.flush()
+            self._append_event(
+                session,
+                task.id,
+                None,
+                "task_created",
+                {"source_path": source_path, "source_commit": source_commit},
+            )
+            return task
+
+    def get_task(self, task_id: UUID | str) -> Task:
+        with self._sessions() as session:
+            task = session.get(Task, _uuid(task_id))
+            if task is None:
+                raise NotFoundError(f"task not found: {task_id}")
+            return task
+
+    def list_tasks(self, *, limit: int = 50, offset: int = 0) -> list[Task]:
+        with self._sessions() as session:
+            statement = (
+                select(Task)
+                .order_by(Task.created_at.desc(), Task.id)
+                .offset(max(offset, 0))
+                .limit(max(1, min(limit, 200)))
+            )
+            return list(session.scalars(statement))
+
+    # ------------------------------------------------------------------- runs
+
+    def create_run(
+        self,
+        task_id: UUID | str,
+        *,
+        workspace_path: str,
+        source_commit: str | None = None,
+        thread_id: str | None = None,
+    ) -> Run:
+        identifier = _uuid(task_id)
+        try:
+            with self._sessions.begin() as session:
+                task = session.get(Task, identifier, with_for_update=True)
+                if task is None:
+                    raise NotFoundError(f"task not found: {identifier}")
+                if task.status != TaskStatus.PENDING.value:
+                    active = session.scalar(
+                        select(Run).where(
+                            Run.task_id == identifier,
+                            Run.status.in_(ACTIVE_RUN_STATUSES),
+                        )
+                    )
+                    if active is not None:
+                        raise ConflictError(
+                            "the task already has an active run",
+                            code="active_run_exists",
+                        )
+                    raise InvalidTransitionError(
+                        f"task {identifier} is {task.status}, expected pending"
+                    )
+                attempt = (
+                    session.scalar(select(func.max(Run.attempt)).where(Run.task_id == identifier))
+                    or 0
+                ) + 1
+                run = Run(
+                    task_id=identifier,
+                    attempt=attempt,
+                    status=RunStatus.QUEUED.value,
+                    thread_id=thread_id or f"{identifier}:{attempt}",
+                    workspace_path=workspace_path,
+                    source_commit=source_commit,
+                )
+                session.add(run)
+                session.flush()
+                self._set_task_status(
+                    session,
+                    identifier,
+                    TaskStatus.QUEUED,
+                    expected={TaskStatus.PENDING.value},
+                )
+                self._append_event(
+                    session,
+                    identifier,
+                    run.id,
+                    "run_created",
+                    {"attempt": attempt, "thread_id": run.thread_id},
+                )
+                return run
+        except IntegrityError as error:
+            raise ConflictError(
+                "the task already has an active run",
+                code="active_run_exists",
+            ) from error
+
+    def get_run(self, run_id: UUID | str) -> Run:
+        with self._sessions() as session:
+            run = session.get(Run, _uuid(run_id))
+            if run is None:
+                raise NotFoundError(f"run not found: {run_id}")
+            return run
+
+    def get_active_run(self, task_id: UUID | str) -> Run | None:
+        with self._sessions() as session:
+            return session.scalar(
+                select(Run).where(
+                    Run.task_id == _uuid(task_id),
+                    Run.status.in_(ACTIVE_RUN_STATUSES),
+                )
+            )
+
+    def list_runs(self, task_id: UUID | str) -> list[Run]:
+        with self._sessions() as session:
+            statement = select(Run).where(Run.task_id == _uuid(task_id)).order_by(Run.attempt)
+            return list(session.scalars(statement))
+
+    def claim_run(
+        self,
+        run_id: UUID | str,
+        *,
+        worker_id: str,
+        lease_seconds: float = 60.0,
+    ) -> Run | None:
+        if not worker_id.strip():
+            raise StorageError("worker_id must not be empty", code="invalid_worker")
+        if lease_seconds <= 0:
+            raise StorageError("lease_seconds must be positive", code="invalid_lease")
+        identifier = _uuid(run_id)
+        now = _now()
+        expires = now + timedelta(seconds=lease_seconds)
+        with self._sessions.begin() as session:
+            result = session.execute(
+                update(Run)
+                .where(
+                    Run.id == identifier,
+                    Run.status == RunStatus.QUEUED.value,
+                )
+                .values(
+                    status=RunStatus.RUNNING.value,
+                    worker_id=worker_id,
+                    lease_expires_at=expires,
+                    heartbeat_at=now,
+                    started_at=func.coalesce(Run.started_at, now),
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                return None
+            run = session.get(Run, identifier)
+            if run is None:
+                raise NotFoundError(f"run not found: {identifier}")
+            self._set_task_status(
+                session,
+                run.task_id,
+                TaskStatus.RUNNING,
+                expected={TaskStatus.QUEUED.value},
+            )
+            self._append_event(
+                session,
+                run.task_id,
+                run.id,
+                "run_claimed",
+                {"worker_id": worker_id, "lease_expires_at": expires.isoformat()},
+            )
+            return run
+
+    def heartbeat(
+        self,
+        run_id: UUID | str,
+        *,
+        worker_id: str,
+        lease_seconds: float = 60.0,
+    ) -> bool:
+        if lease_seconds <= 0:
+            raise StorageError("lease_seconds must be positive", code="invalid_lease")
+        now = _now()
+        expires = now + timedelta(seconds=lease_seconds)
+        with self._sessions.begin() as session:
+            result = session.execute(
+                update(Run)
+                .where(
+                    Run.id == _uuid(run_id),
+                    Run.worker_id == worker_id,
+                    Run.status == RunStatus.RUNNING.value,
+                )
+                .values(heartbeat_at=now, lease_expires_at=expires)
+                .execution_options(synchronize_session=False)
+            )
+            return result.rowcount == 1
+
+    def mark_awaiting_confirmation(
+        self,
+        run_id: UUID | str,
+        *,
+        plan: Mapping[str, Any],
+    ) -> Run:
+        identifier = _uuid(run_id)
+        now = _now()
+        with self._sessions.begin() as session:
+            run = session.get(Run, identifier)
+            if run is None:
+                raise NotFoundError(f"run not found: {identifier}")
+            if run.status != RunStatus.RUNNING.value:
+                raise InvalidTransitionError(f"run {identifier} is {run.status}, expected running")
+            result = session.execute(
+                update(Run)
+                .where(
+                    Run.id == identifier,
+                    Run.status == RunStatus.RUNNING.value,
+                )
+                .values(
+                    status=RunStatus.AWAITING_CONFIRMATION.value,
+                    plan=dict(plan),
+                    worker_id=None,
+                    lease_expires_at=None,
+                    heartbeat_at=now,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                raise ConflictError(
+                    "run state changed while awaiting confirmation",
+                    code="run_state_conflict",
+                )
+            self._set_task_status(
+                session,
+                run.task_id,
+                TaskStatus.AWAITING_CONFIRMATION,
+                expected={TaskStatus.RUNNING.value},
+            )
+            self._append_event(
+                session,
+                run.task_id,
+                run.id,
+                "plan_ready",
+                {"plan": dict(plan)},
+            )
+            session.refresh(run)
+            return run
+
+    def record_confirmation(
+        self,
+        run_id: UUID | str,
+        *,
+        approved: bool,
+    ) -> Run:
+        identifier = _uuid(run_id)
+        now = _now()
+        target = RunStatus.QUEUED if approved else RunStatus.CANCELLED
+        task_target = TaskStatus.QUEUED if approved else TaskStatus.CANCELLED
+        with self._sessions.begin() as session:
+            run = session.get(Run, identifier, with_for_update=True)
+            if run is None:
+                raise NotFoundError(f"run not found: {identifier}")
+            if run.status != RunStatus.AWAITING_CONFIRMATION.value:
+                raise InvalidTransitionError(
+                    f"run {identifier} is {run.status}, expected awaiting_confirmation"
+                )
+            ensure_run_transition(run.status, target)
+            ensure_task_transition(TaskStatus.AWAITING_CONFIRMATION, task_target)
+            values: dict[str, Any] = {
+                "status": target.value,
+                "confirmation": "approved" if approved else "rejected",
+                "confirmed_at": now,
+                "worker_id": None,
+                "lease_expires_at": None,
+            }
+            if approved:
+                values["stop_reason"] = None
+            else:
+                values["finished_at"] = now
+                values["stop_reason"] = "plan_rejected"
+            result = session.execute(
+                update(Run)
+                .where(
+                    Run.id == identifier,
+                    Run.status == RunStatus.AWAITING_CONFIRMATION.value,
+                )
+                .values(**values)
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                raise ConflictError(
+                    "run state changed during confirmation",
+                    code="run_state_conflict",
+                )
+            self._set_task_status(
+                session,
+                run.task_id,
+                task_target,
+                expected={TaskStatus.AWAITING_CONFIRMATION.value},
+            )
+            self._append_event(
+                session,
+                run.task_id,
+                run.id,
+                "plan_approved" if approved else "plan_rejected",
+                {},
+            )
+            session.refresh(run)
+            return run
+
+    def requeue_run(self, run_id: UUID | str) -> Run:
+        identifier = _uuid(run_id)
+        with self._sessions.begin() as session:
+            run = session.get(Run, identifier, with_for_update=True)
+            if run is None:
+                raise NotFoundError(f"run not found: {identifier}")
+            if run.status == RunStatus.QUEUED.value:
+                return run
+            if run.status != RunStatus.INTERRUPTED.value:
+                raise InvalidTransitionError(
+                    f"run {identifier} is {run.status}, expected interrupted"
+                )
+            ensure_run_transition(run.status, RunStatus.QUEUED)
+            result = session.execute(
+                update(Run)
+                .where(
+                    Run.id == identifier,
+                    Run.status == RunStatus.INTERRUPTED.value,
+                )
+                .values(
+                    status=RunStatus.QUEUED.value,
+                    worker_id=None,
+                    lease_expires_at=None,
+                    stop_reason=None,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                raise ConflictError(
+                    "run state changed during requeue",
+                    code="run_state_conflict",
+                )
+            self._set_task_status(
+                session,
+                run.task_id,
+                TaskStatus.QUEUED,
+                expected={TaskStatus.INTERRUPTED.value},
+            )
+            self._append_event(
+                session,
+                run.task_id,
+                run.id,
+                "run_requeued",
+                {},
+            )
+            session.refresh(run)
+            return run
+
+    def finish_run(
+        self,
+        run_id: UUID | str,
+        status: RunStatus | str,
+        *,
+        stop_reason: str | None = None,
+        error_code: str | None = None,
+        error_message: str | None = None,
+        usage: Mapping[str, Any] | None = None,
+        source_unchanged: bool | None = None,
+        result_checkpoint: str | None = None,
+    ) -> Run:
+        try:
+            target = RunStatus(status)
+        except ValueError as error:
+            raise InvalidTransitionError(f"unknown run status: {status!r}") from error
+        if target not in {RunStatus.SUCCEEDED, RunStatus.FAILED}:
+            raise InvalidTransitionError("finish_run only accepts succeeded or failed")
+        identifier = _uuid(run_id)
+        now = _now()
+        task_target = TaskStatus.SUCCEEDED if target is RunStatus.SUCCEEDED else TaskStatus.FAILED
+        with self._sessions.begin() as session:
+            run = session.get(Run, identifier)
+            if run is None:
+                raise NotFoundError(f"run not found: {identifier}")
+            if run.status != RunStatus.RUNNING.value:
+                raise InvalidTransitionError(f"run {identifier} is {run.status}, expected running")
+            ensure_run_transition(run.status, target)
+            result = session.execute(
+                update(Run)
+                .where(
+                    Run.id == identifier,
+                    Run.status == RunStatus.RUNNING.value,
+                )
+                .values(
+                    status=target.value,
+                    stop_reason=stop_reason,
+                    error_code=error_code,
+                    error_message=error_message,
+                    usage=dict(usage) if usage is not None else None,
+                    source_unchanged=source_unchanged,
+                    result_checkpoint=result_checkpoint,
+                    finished_at=now,
+                    worker_id=None,
+                    lease_expires_at=None,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                raise ConflictError(
+                    "run state changed during finish",
+                    code="run_state_conflict",
+                )
+            self._set_task_status(
+                session,
+                run.task_id,
+                task_target,
+                expected={TaskStatus.RUNNING.value},
+            )
+            self._append_event(
+                session,
+                run.task_id,
+                run.id,
+                "run_finished",
+                {
+                    "status": target.value,
+                    "stop_reason": stop_reason,
+                    "source_unchanged": source_unchanged,
+                },
+            )
+            session.refresh(run)
+            return run
+
+    def interrupt_expired_leases(self, *, now: datetime | None = None) -> list[UUID]:
+        reference = now or _now()
+        with self._sessions.begin() as session:
+            expired_ids = list(
+                session.scalars(
+                    select(Run.id).where(
+                        Run.status == RunStatus.RUNNING.value,
+                        Run.lease_expires_at.is_not(None),
+                        Run.lease_expires_at < reference,
+                    )
+                )
+            )
+            interrupted: list[UUID] = []
+            for run_id in expired_ids:
+                run = session.get(Run, run_id)
+                if run is None:
+                    continue
+                previous_worker = run.worker_id
+                result = session.execute(
+                    update(Run)
+                    .where(
+                        Run.id == run_id,
+                        Run.status == RunStatus.RUNNING.value,
+                        Run.lease_expires_at < reference,
+                    )
+                    .values(
+                        status=RunStatus.INTERRUPTED.value,
+                        worker_id=None,
+                        lease_expires_at=None,
+                        stop_reason="lease_expired",
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                if result.rowcount != 1:
+                    continue
+                self._set_task_status(
+                    session,
+                    run.task_id,
+                    TaskStatus.INTERRUPTED,
+                    expected={TaskStatus.RUNNING.value},
+                )
+                self._append_event(
+                    session,
+                    run.task_id,
+                    run.id,
+                    "lease_expired",
+                    {"worker_id": previous_worker},
+                )
+                interrupted.append(run_id)
+            return interrupted
+
+    def cancel_task(self, task_id: UUID | str) -> bool:
+        identifier = _uuid(task_id)
+        now = _now()
+        try:
+            with self._sessions.begin() as session:
+                task = session.get(Task, identifier)
+                if task is None:
+                    raise NotFoundError(f"task not found: {identifier}")
+                if is_terminal(task.status):
+                    return False
+                run = session.scalar(
+                    select(Run)
+                    .where(
+                        Run.task_id == identifier,
+                        Run.status.in_(ACTIVE_RUN_STATUSES | {RunStatus.INTERRUPTED.value}),
+                    )
+                    .order_by(Run.attempt.desc())
+                    .limit(1)
+                )
+                if run is not None:
+                    result = session.execute(
+                        update(Run)
+                        .where(
+                            Run.id == run.id,
+                            Run.status == run.status,
+                        )
+                        .values(
+                            status=RunStatus.CANCELLED.value,
+                            finished_at=now,
+                            stop_reason="cancelled",
+                            worker_id=None,
+                            lease_expires_at=None,
+                        )
+                        .execution_options(synchronize_session=False)
+                    )
+                    if result.rowcount != 1:
+                        return False
+                    self._append_event(
+                        session,
+                        identifier,
+                        run.id,
+                        "run_cancelled",
+                        {"previous_status": run.status},
+                    )
+                self._set_task_status(
+                    session,
+                    identifier,
+                    TaskStatus.CANCELLED,
+                    expected={task.status},
+                )
+                self._append_event(
+                    session,
+                    identifier,
+                    run.id if run is not None else None,
+                    "task_cancelled",
+                    {},
+                )
+                return True
+        except ConflictError:
+            # The run update and run_cancelled event must roll back with the task update.
+            return False
+
+    # ----------------------------------------------------------------- events
+
+    def append_event(
+        self,
+        task_id: UUID | str,
+        event_type: str,
+        payload: Mapping[str, Any] | None = None,
+        *,
+        run_id: UUID | str | None = None,
+    ) -> int:
+        with self._sessions.begin() as session:
+            event = self._append_event(
+                session,
+                _uuid(task_id),
+                _uuid(run_id) if run_id is not None else None,
+                event_type,
+                dict(payload or {}),
+            )
+            return event.id
+
+    def list_events(
+        self,
+        *,
+        task_id: UUID | str | None = None,
+        run_id: UUID | str | None = None,
+        after_id: int = 0,
+        limit: int = 200,
+    ) -> list[Event]:
+        with self._sessions() as session:
+            statement = select(Event)
+            if task_id is not None:
+                statement = statement.where(Event.task_id == _uuid(task_id))
+            if run_id is not None:
+                statement = statement.where(Event.run_id == _uuid(run_id))
+            if after_id > 0:
+                statement = statement.where(Event.id > after_id)
+            statement = statement.order_by(Event.id).limit(max(1, min(limit, 1000)))
+            return list(session.scalars(statement))
+
+    # -------------------------------------------------------------- artifacts
+
+    def record_artifact(
+        self,
+        run_id: UUID | str,
+        *,
+        kind: str,
+        relative_path: str,
+        sha256: str,
+        byte_count: int,
+    ) -> Artifact:
+        identifier = _uuid(run_id)
+        try:
+            with self._sessions.begin() as session:
+                run = session.get(Run, identifier)
+                if run is None:
+                    raise NotFoundError(f"run not found: {identifier}")
+                artifact = Artifact(
+                    run_id=identifier,
+                    kind=kind,
+                    relative_path=relative_path,
+                    sha256=sha256,
+                    byte_count=byte_count,
+                )
+                session.add(artifact)
+                session.flush()
+                self._append_event(
+                    session,
+                    run.task_id,
+                    identifier,
+                    "artifact_recorded",
+                    {"kind": kind, "path": relative_path, "sha256": sha256},
+                )
+                return artifact
+        except IntegrityError as error:
+            raise ConflictError(
+                "artifact already recorded for this run, kind and path",
+                code="artifact_exists",
+            ) from error
+
+    def list_artifacts(self, run_id: UUID | str) -> list[Artifact]:
+        with self._sessions() as session:
+            statement = (
+                select(Artifact)
+                .where(Artifact.run_id == _uuid(run_id))
+                .order_by(Artifact.created_at, Artifact.id)
+            )
+            return list(session.scalars(statement))
+
+    # --------------------------------------------------------------- helpers
+
+    @staticmethod
+    def _append_event(
+        session: Session,
+        task_id: UUID,
+        run_id: UUID | None,
+        event_type: str,
+        payload: Mapping[str, Any] | None,
+    ) -> Event:
+        event = Event(
+            task_id=task_id,
+            run_id=run_id,
+            type=event_type,
+            payload=dict(payload or {}),
+        )
+        session.add(event)
+        session.flush()
+        return event
+
+    @staticmethod
+    def _set_task_status(
+        session: Session,
+        task_id: UUID,
+        target: TaskStatus,
+        *,
+        expected: set[str] | frozenset[str],
+    ) -> None:
+        result = session.execute(
+            update(Task)
+            .where(
+                Task.id == task_id,
+                Task.status.in_(expected),
+            )
+            .values(status=target.value, updated_at=_now())
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount != 1:
+            raise ConflictError(
+                f"task {task_id} status changed concurrently",
+                code="task_status_conflict",
+            )

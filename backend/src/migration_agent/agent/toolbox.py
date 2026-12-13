@@ -54,6 +54,7 @@ def _bounded_tool_text(
         content = data["content"]
         data["content"] = content[:budget]
         data["content_truncated"] = len(content) > budget
+        data["content_bytes"] = len(data["content"].encode(str(data.get("encoding", "utf-8"))))
         offset = int(data.get("content_offset", 0))
         total = int(data.get("total_chars", len(content) + offset))
         next_offset = offset + len(data["content"])
@@ -151,8 +152,10 @@ SUBMIT_PLAN_SCHEMA = _function(
 READ_FILE_SCHEMA = _function(
     "read_file",
     (
-        "Read a UTF-8 text file inside the task repository. The returned content may be "
-        "truncated to the tool-result budget; use offset=next_offset to continue."
+        "Read a UTF-8 text file inside the task repository. The returned content is "
+        "limited to max_bytes (default 200000) and may be truncated further to the "
+        "tool-result budget; use offset=next_offset to continue. offset is a character "
+        "offset in the decoded file."
     ),
     {
         "type": "object",

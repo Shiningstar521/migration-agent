@@ -48,7 +48,9 @@ def test_read_and_search_are_bounded_and_path_safe(tmp_path: Path):
     read = _data(read_file(tmp_path, "app.py", max_bytes=100))
     assert read["content"] == "class User:\n    pass\n"
     assert read["sha256"] == hashlib.sha256(b"class User:\n    pass\n").hexdigest()
-    assert read_file(tmp_path, "app.py", max_bytes=2).error.code == "byte_limit"
+    prefix = _data(read_file(tmp_path, "app.py", max_bytes=2))
+    assert prefix["content"] == "cl"
+    assert prefix["next_offset"] == 2
     assert read_file(tmp_path, "../outside.py").error.code == "path_escape"
 
     search = _data(search_text(tmp_path, "User", max_matches=1))
@@ -175,9 +177,56 @@ def test_read_file_supports_offset(tmp_path: Path):
     assert data["next_offset"] is None
 
 
+def test_read_file_pages_files_larger_than_max_bytes(tmp_path: Path):
+    (tmp_path / "large.txt").write_text("a" * 500_000, encoding="utf-8")
+
+    first = _data(read_file(tmp_path, "large.txt", max_bytes=1_000))
+    assert first["content"] == "a" * 1_000
+    assert first["content_bytes"] == 1_000
+    assert first["content_offset"] == 0
+    assert first["total_chars"] == 500_000
+    assert first["next_offset"] == 1_000
+
+    last = _data(read_file(tmp_path, "large.txt", max_bytes=1_000, offset=499_000))
+    assert last["content"] == "a" * 1_000
+    assert last["next_offset"] is None
+
+
+def test_read_file_does_not_split_multibyte_characters(tmp_path: Path):
+    (tmp_path / "unicode.txt").write_text("你好世界", encoding="utf-8")
+
+    first = _data(read_file(tmp_path, "unicode.txt", max_bytes=7))
+    assert first["content"] == "你好"
+    assert first["content_bytes"] == 6
+    assert first["next_offset"] == 2
+
+    second = _data(read_file(tmp_path, "unicode.txt", max_bytes=7, offset=2))
+    assert second["content"] == "世界"
+    assert second["next_offset"] is None
+
+
+def test_read_file_rejects_byte_budget_smaller_than_next_character(tmp_path: Path):
+    (tmp_path / "unicode.txt").write_text("你", encoding="utf-8")
+
+    result = read_file(tmp_path, "unicode.txt", max_bytes=1)
+    assert result.ok is False
+    assert result.error.code == "byte_limit"
+
+
+def test_read_file_rejects_file_over_internal_cap(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("migration_agent.tools.MAX_INTERNAL_FILE_BYTES", 5)
+    (tmp_path / "large.txt").write_text("0123456789", encoding="utf-8")
+
+    result = read_file(tmp_path, "large.txt", max_bytes=2)
+    assert result.ok is False
+    assert result.error.code == "byte_limit"
+
+
 def test_run_validation_strips_sensitive_environment(tmp_path: Path, monkeypatch):
     _mark_managed_task(tmp_path)
     monkeypatch.setenv("REVIEW_SECRET_TOKEN", "secret-value")
+    monkeypatch.setenv("MIGRATION_AGENT_DATABASE_URL", "database-url-secret")
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "stripe-secret-value")
     monkeypatch.setenv("ORDINARY_VALUE", "ordinary-value")
 
     result = _data(
@@ -186,7 +235,10 @@ def test_run_validation_strips_sensitive_environment(tmp_path: Path, monkeypatch
             [
                 sys.executable,
                 "-c",
-                "import os; print(os.environ.get('REVIEW_SECRET_TOKEN')); "
+                "import os; "
+                "print(os.environ.get('REVIEW_SECRET_TOKEN')); "
+                "print(os.environ.get('MIGRATION_AGENT_DATABASE_URL')); "
+                "print(os.environ.get('STRIPE_SECRET_KEY')); "
                 "print(os.environ.get('ORDINARY_VALUE'))",
             ],
             env={"PYTHONPATH": None},
@@ -195,6 +247,8 @@ def test_run_validation_strips_sensitive_environment(tmp_path: Path, monkeypatch
 
     assert result["passed"] is True
     assert "secret-value" not in result["stdout"]
+    assert "database-url-secret" not in result["stdout"]
+    assert "stripe-secret-value" not in result["stdout"]
     assert "ordinary-value" in result["stdout"]
 
 

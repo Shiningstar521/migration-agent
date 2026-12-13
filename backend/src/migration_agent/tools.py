@@ -80,14 +80,17 @@ PROTECTED_TEST_INFRASTRUCTURE = {
 }
 SENSITIVE_ENV_SUFFIXES = (
     "_API_KEY",
-    "_TOKEN",
-    "_SECRET",
+    "_ACCESS_KEY",
+    "_CREDENTIALS",
+    "_KEY",
     "_PASSWORD",
     "_PASSWD",
-    "_CREDENTIALS",
-    "_ACCESS_KEY",
+    "_SECRET",
+    "_TOKEN",
 )
-SENSITIVE_ENV_PREFIXES = ("DEEPSEEK_",)
+# This is a fast denylist for validation subprocesses. New callers should prefer an
+# allowlist; until then, project-specific credentials must be covered here.
+SENSITIVE_ENV_PREFIXES = ("DEEPSEEK_", "MIGRATION_AGENT_")
 
 
 def _is_sensitive_env_name(name: str) -> bool:
@@ -158,6 +161,40 @@ def _read_bytes(path: Path, max_bytes: int) -> bytes:
     return payload
 
 
+def _read_source_bytes(path: Path) -> bytes:
+    """Read a source file for paginated reads, bounded by the internal file cap."""
+
+    try:
+        size = path.stat().st_size
+    except OSError as error:
+        raise ToolError("read_error", f"Could not read {path.name}: {error}") from error
+    if size > MAX_INTERNAL_FILE_BYTES:
+        raise ToolError(
+            "byte_limit",
+            f"File exceeds the {MAX_INTERNAL_FILE_BYTES}-byte read limit.",
+            details={"required_bytes_at_least": size},
+        )
+    try:
+        return path.read_bytes()
+    except OSError as error:
+        raise ToolError("read_error", f"Could not read {path.name}: {error}") from error
+
+
+def _truncate_encoded(text: str, encoding: str, max_bytes: int) -> tuple[str, int]:
+    """Return a prefix whose encoded size does not exceed max_bytes."""
+
+    encoded = text.encode(encoding)
+    if len(encoded) <= max_bytes:
+        return text, len(encoded)
+    encoded = encoded[:max_bytes]
+    while encoded:
+        try:
+            return encoded.decode(encoding), len(encoded)
+        except UnicodeDecodeError:
+            encoded = encoded[:-1]
+    return "", 0
+
+
 def _decode(payload: bytes) -> tuple[str, str]:
     try:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(payload).readline)
@@ -174,7 +211,7 @@ def read_file(
     offset: int = 0,
     allow_outside_scope: bool = False,
 ) -> ToolResult:
-    """Read one file from a character offset without crossing root or scope."""
+    """Read one file from a character offset with an encoded-content budget."""
 
     try:
         resolved_root = _root(root)
@@ -193,10 +230,17 @@ def read_file(
             )
         if not target.is_file():
             raise ToolError("not_file", f"Path is not a regular file: {relative}")
-        payload = _read_bytes(target, max_bytes)
+        payload = _read_source_bytes(target)
         text, encoding = _decode(payload)
         total_chars = len(text)
         content = text[offset:] if offset < total_chars else ""
+        content, content_bytes = _truncate_encoded(content, encoding, max_bytes)
+        if not content and offset < total_chars:
+            raise ToolError(
+                "byte_limit",
+                f"max_bytes={max_bytes} is too small for the next character.",
+                details={"required_bytes_at_least": len(text[offset].encode(encoding))},
+            )
         next_offset = offset + len(content)
         return _success(
             "read_file",
@@ -204,6 +248,7 @@ def read_file(
             content=content,
             encoding=encoding,
             byte_count=len(payload),
+            content_bytes=content_bytes,
             sha256=hashlib.sha256(payload).hexdigest(),
             content_offset=offset,
             total_chars=total_chars,
@@ -897,7 +942,8 @@ def run_validation(
                 process.kill()
             process.wait()
         for reader in readers:
-            reader.join()
+            # A descendant process can keep the pipe open after the direct child exits.
+            reader.join(timeout=10)
         stdout = bytes(stdout_buffer)
         stderr = bytes(stderr_buffer)
         out_text, out_truncated = _truncate(stdout, max_output_bytes)

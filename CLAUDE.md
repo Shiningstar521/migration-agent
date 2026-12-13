@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 面向 Python 仓库的依赖升级与迁移 Agent 平台，第一项任务是 Pydantic V1 → V2。项目包含只读静态分析、按预算和范围选择上下文、有界文件/补丁/验证工具、独立验收隔离，以及 DeepSeek + LangGraph 的单任务 Agent。
 
-八个阶段的计划和当前范围以 `docs/阶段计划与待确认事项.md` 为准；不要在本文推断阶段完成状态。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，Docker 模式回放也已在 Ubuntu worker 上通过；下一步进入阶段 6（持久化、interrupt、后台调度）。
+八个阶段的计划和当前范围以 `docs/阶段计划与待确认事项.md` 为准；不要在本文推断阶段完成状态。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，Docker 模式回放也已在 Ubuntu worker 上通过；阶段 6 正在进行（持久化与任务模型、interrupt、后台调度），完成状态以阶段文档为准。
 
 ## 常用命令
 
@@ -18,9 +18,14 @@ uv run --locked migration-agent --help
 uv run --locked pytest
 uv run --locked pytest tests/test_agent.py -q
 uv run --locked pytest tests/test_agent.py::test_agent_plans_patches_and_verifies -q
-uv run --locked ruff check src tests scripts
-uv run --locked ruff format --check src tests scripts
+uv run --locked ruff check src tests scripts migrations
+uv run --locked ruff format --check src tests scripts migrations
+uv run --locked --env-file .env alembic upgrade head
+uv run --locked --env-file .env alembic current
+uv run --locked --env-file .env alembic check
 ```
+
+数据库命令需要 `MIGRATION_AGENT_DATABASE_URL`；本机从被 Git 忽略的 `backend/.env` 加载，模板为 `backend/.env.example`。PostgreSQL 集成测试使用 `MIGRATION_AGENT_TEST_DATABASE_URL`，未设置时跳过。
 
 CLI 入口和常用流程：
 
@@ -65,7 +70,20 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 - `scope.py` 定义 `TaskScope`；`read_file`、`search_text`、`list_files`、`apply_patch`、`replace_text` 读取 `task.json` 的 scope。写入越界直接拒绝；读取/search 默认也限制在 scope 内。
 - `apply_patch` 使用统一 diff，先验证所有文件再原子写入；`replace_text` 做精确文本替换，默认要求唯一匹配，支持 `replace_all`，原子写入并保留文件模式。
 - 测试基础设施路径（`conftest.py`、`pytest.ini`、`pytest.py`、`tox.ini`、`setup.cfg`、`sitecustomize.py`、`usercustomize.py`）既不能补丁也不能文本替换。
-- `run_validation` 用参数数组启动命令；`run_docker_validation` 增加网络禁用、只读挂载、内存/CPU/pids 限制、非 root 和容器清理。
+- `read_file` 以字符 `offset` 分页，`max_bytes` 是本次返回内容的编码字节预算；单文件读取上限 20,000,000 字节，多字节字符不会被截断。
+- `run_validation` 用参数数组启动命令，并在 host 子进程中剥离 `DEEPSEEK_`、`MIGRATION_AGENT_` 前缀和常见密钥后缀；reader join 有 10 秒超时。`run_docker_validation` 增加网络禁用、只读挂载、内存/CPU/pids 限制、非 root 和容器清理。
+
+### 持久化与任务状态
+
+`storage/` 是阶段 6 的任务事实来源，当前只提供数据层，尚未与 LangGraph 图连接：
+
+- `state.py`：`TaskStatus`、`RunStatus`、合法迁移表、活动 run 状态和终态判断；非法迁移抛 `InvalidTransitionError`。
+- `models.py`：`tasks`、`runs`、`events`、`artifacts` 四张表；活动 run 由部分唯一索引 `uq_runs_active_task` 约束，PostgreSQL 使用 JSONB，SQLite 使用 JSON。
+- `database.py`：只接受 `postgresql+psycopg://` 和 SQLite URL；从 `MIGRATION_AGENT_DATABASE_URL` 读取，SQLite 自动启用外键。
+- `repository.py`：`TaskRepository` 用比较并交换（CAS）更新 run 状态，并在同一事务内更新 task 状态和追加事件；包含认领租约、心跳、确认后重排队、租约过期中断、取消和产物登记。`cancel_task` 的 task 状态 CAS 失败会抛 `ConflictError`，整体回滚 run 更新和事件，不留下部分提交。
+- `migrations/` 与 `alembic.ini`：Alembic 管理业务表结构；不要在应用启动时自动建表。
+
+修改 storage 错误码（如 `active_run_exists`、`invalid_transition`、`task_status_conflict`）、状态迁移或表字段时，同步更新 `tests/test_storage.py`、`tests/test_storage_postgres.py` 和 `docs/阶段6/持久化与任务模型.md`。
 
 ### 独立验收
 
@@ -106,12 +124,14 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 - 验收契约独立于被验收代码；不要简化隔离包装器、`-c`/`--confcutdir` 或 conftest 剥离逻辑。
 - 修改 `ToolResult` 错误码、`task.json` 字段、Agent 停止原因时同步更新测试和阶段文档。
 - `source_unchanged` 哈希源目录所有常规文件（排除 `.git`、虚拟环境、缓存、`work`、`artifacts` 等）；不可读文件会记录并使结果保守为 false。
+- 数据库凭据只通过 `MIGRATION_AGENT_DATABASE_URL` 注入；`backend/.env` 已被忽略，`backend/.env.example` 只保留占位符。业务表结构由 Alembic 管理，不在应用启动时自动执行迁移。host 验证子进程会剥离 `MIGRATION_AGENT_` 前缀，数据库连接串不得传给被验证仓库的测试进程。
 - 不在仓库、文档或提交信息中写入密钥；`.env*`、`work/`、`artifacts/`、缓存和虚拟环境已忽略。
 - 当前 `uv.lock` 由本机 `UV_DEFAULT_INDEX` 解析为清华镜像；公开 GitHub 前按 `docs/环境与模型配置记录.md` 的清单用公网 PyPI 重新锁定。
 
 ## 文档入口
 
 - `docs/阶段计划与待确认事项.md`：阶段范围、验收和学习检查的权威来源。
+- `docs/阶段6/持久化与任务模型.md`：任务/运行/事件/产物表、状态机、CAS 事务、租约、Alembic 迁移和验收结果。
 - `docs/阶段5/单任务Agent完整流程.md`：Agent 设计、真实运行、验收隔离、范围、工具和已知局限。
 - `docs/阶段5/阶段5第一步验收结果.json`：确定性回放、DeepSeek 运行、人工接管、预算和真实仓库诊断。
 - `docs/阶段4/`：工具接口、任务副本、Docker 验收和部署记录。
