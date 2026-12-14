@@ -12,6 +12,7 @@ from sqlalchemy import create_engine, inspect, text
 from migration_agent.storage.database import create_database_engine
 
 POSTGRES_URL = os.environ.get("MIGRATION_AGENT_TEST_DATABASE_URL")
+HEAD_REVISION = "0002_run_config"
 
 
 def _config(url: str) -> Config:
@@ -38,11 +39,12 @@ def test_sqlite_upgrade_creates_schema_and_downgrade_removes_it(tmp_path):
             "tasks",
         }
         assert "uq_runs_active_task" in {index["name"] for index in inspector.get_indexes("runs")}
+        assert "run_config" in {column["name"] for column in inspector.get_columns("tasks")}
         with engine.connect() as connection:
             revision = connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
-        assert revision == "0001_initial"
+        assert revision == HEAD_REVISION
     finally:
         engine.dispose()
 
@@ -65,10 +67,11 @@ def test_postgres_schema_is_at_head():
         for required in ("tasks", "runs", "events", "artifacts", "alembic_version"):
             assert required in tables
         assert "uq_runs_active_task" in {index["name"] for index in inspector.get_indexes("runs")}
+        assert "run_config" in {column["name"] for column in inspector.get_columns("tasks")}
         with engine.connect() as connection:
             revision = connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
-        assert revision == "0001_initial"
+        assert revision == HEAD_REVISION
     finally:
         engine.dispose()

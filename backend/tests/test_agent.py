@@ -24,11 +24,12 @@ from migration_agent.agent.runner import (
     _source_fingerprint,
     _source_hashes,
     run_agent,
+    run_config_payload,
 )
 from migration_agent.agent.toolbox import Toolbox, _bounded_tool_text
 from migration_agent.agent.trace import TraceRecorder
 from migration_agent.agent.validation import ValidationConfig, ValidationOutcome
-from migration_agent.tools import ToolError, capture_snapshot
+from migration_agent.tools import ToolError, capture_snapshot, load_snapshot
 
 PATCH = """--- a/app.py
 +++ b/app.py
@@ -152,6 +153,32 @@ def _config(tmp_path: Path, source: Path, contract: Path, **kwargs) -> AgentRunC
 def test_system_prompt_forbids_debug_scaffolding():
     assert "Do not add debug code" in SYSTEM_PROMPT
     assert "acceptance contract is the definition of done" in SYSTEM_PROMPT
+
+
+def test_run_config_payload_excludes_secrets(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    config = _config(
+        tmp_path,
+        source,
+        contract,
+        model_name="deepseek-flash",
+        base_url="https://api.deepseek.com",
+        timeout_seconds=42.0,
+        max_context_files=3,
+        max_context_bytes=1_000,
+    )
+
+    payload = run_config_payload(config)
+
+    assert payload == {
+        "schema_version": 1,
+        "timeout_seconds": 42.0,
+        "max_context_files": 3,
+        "max_context_bytes": 1_000,
+        "model_name": "deepseek-flash",
+        "base_url": "https://api.deepseek.com",
+    }
+    assert "api_key" not in json.dumps(payload).lower()
 
 
 def test_agent_plans_patches_and_verifies(tmp_path: Path):
@@ -468,8 +495,12 @@ def test_agent_pauses_at_confirmation_interrupt(tmp_path: Path):
     assert result["plan"] is not None
     assert result["thread_id"]
     assert validation.calls == 0
+    assert result["start_checkpoint"]
     repository = Path(result["repository"])
     assert (repository / "app.py").read_text(encoding="utf-8") == "value = 1\n"
+    snapshot_path = Path(result["task_directory"]) / "artifacts" / "initial-snapshot.json"
+    assert snapshot_path.is_file()
+    assert load_snapshot(snapshot_path).contents["app.py"] == b"value = 1\n"
 
 
 def test_agent_stops_before_model_call_when_budget_is_exhausted(tmp_path: Path):

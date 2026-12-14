@@ -44,6 +44,7 @@ from migration_agent.tools import (
     capture_snapshot,
     create_task_workspace,
     generate_diff,
+    save_snapshot,
 )
 
 
@@ -217,6 +218,19 @@ def _initial_messages(
     ]
 
 
+def run_config_payload(config: AgentRunConfig) -> dict[str, Any]:
+    """Return the non-secret run configuration persisted with a task."""
+
+    return {
+        "schema_version": 1,
+        "timeout_seconds": config.timeout_seconds,
+        "max_context_files": config.max_context_files,
+        "max_context_bytes": config.max_context_bytes,
+        "model_name": config.model_name,
+        "base_url": config.base_url,
+    }
+
+
 def _validation_display(config: AgentRunConfig) -> str:
     contract = config.acceptance.name
     if config.validation_mode == "docker":
@@ -306,6 +320,7 @@ def run_agent(
     artifacts_dir = task_directory / "artifacts"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     run_thread_id = thread_id or f"{task_directory.name}:1"
+    initial_checkpoint = str(created.data.get("initial_checkpoint") or "") or None
     trace = TraceRecorder()
     patch: str | None = None
     summary: dict[str, Any]
@@ -328,6 +343,14 @@ def run_agent(
             encoding="utf-8",
         )
         snapshot = capture_snapshot(repository)
+        snapshot_path = artifacts_dir / "initial-snapshot.json"
+        save_snapshot(snapshot_path, snapshot)
+        trace.record(
+            "snapshot",
+            path=str(snapshot_path),
+            files=len(snapshot.files),
+            bytes=sum(len(payload) for payload in snapshot.contents.values()),
+        )
         validation_config = ValidationConfig(
             mode=config.validation_mode,
             contract=config.acceptance.expanduser().resolve(),
@@ -378,6 +401,7 @@ def run_agent(
             core_files=list(config.core_files),
             model_retries=getattr(model, "max_retries", None),
             thread_id=run_thread_id,
+            start_checkpoint=initial_checkpoint,
         )
         trace.record(
             "analysis",
@@ -491,6 +515,7 @@ def run_agent(
             "status": final.get("status", "unknown"),
             "stop_reason": final.get("stop_reason"),
             "thread_id": run_thread_id,
+            "start_checkpoint": initial_checkpoint,
             "task_directory": str(task_directory),
             "repository": str(repository),
             "source": str(source),
@@ -517,6 +542,8 @@ def run_agent(
             "schema_version": 1,
             "status": "model_error",
             "stop_reason": "model_error",
+            "thread_id": run_thread_id,
+            "start_checkpoint": initial_checkpoint,
             "task_directory": str(task_directory),
             "repository": str(repository),
             "source": str(source),
@@ -534,6 +561,8 @@ def run_agent(
         summary = {
             "schema_version": 1,
             "status": "workflow_error",
+            "thread_id": run_thread_id,
+            "start_checkpoint": initial_checkpoint,
             "task_directory": str(task_directory),
             "repository": str(repository),
             "source": str(source),
@@ -552,6 +581,8 @@ def run_agent(
             "schema_version": 1,
             "status": "internal_error",
             "stop_reason": "internal_error",
+            "thread_id": run_thread_id,
+            "start_checkpoint": initial_checkpoint,
             "task_directory": str(task_directory),
             "repository": str(repository),
             "source": str(source),

@@ -72,6 +72,7 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 - `apply_patch` 使用统一 diff，先验证所有文件再原子写入；`replace_text` 做精确文本替换，默认要求唯一匹配，支持 `replace_all`，原子写入并保留文件模式。
 - 测试基础设施路径（`conftest.py`、`pytest.ini`、`pytest.py`、`tox.ini`、`setup.cfg`、`sitecustomize.py`、`usercustomize.py`）既不能补丁也不能文本替换。
 - `read_file` 以字符 `offset` 分页，`max_bytes` 是本次返回内容的编码字节预算；单文件读取上限 20,000,000 字节，多字节字符不会被截断。
+- `FileSnapshot` 支持 `to_dict`/`from_dict`、`save_snapshot`/`load_snapshot`：base64 内容、SHA-256 校验、路径逃逸和大小限制；`run_agent` 会写入 `artifacts/initial-snapshot.json`。
 - `run_validation` 用参数数组启动命令，并在 host 子进程中剥离 `DEEPSEEK_`、`MIGRATION_AGENT_` 前缀和常见密钥后缀；reader join 有 10 秒超时。`run_docker_validation` 增加网络禁用、只读挂载、内存/CPU/pids 限制、非 root 和容器清理。
 
 ### 持久化与任务状态
@@ -79,9 +80,10 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 `storage/` 是阶段 6 的任务事实来源，当前只提供数据层，尚未与 LangGraph 图连接：
 
 - `state.py`：`TaskStatus`、`RunStatus`、合法迁移表、活动 run 状态和终态判断；非法迁移抛 `InvalidTransitionError`。
-- `models.py`：`tasks`、`runs`、`events`、`artifacts` 四张表；活动 run 由部分唯一索引 `uq_runs_active_task` 约束，PostgreSQL 使用 JSONB，SQLite 使用 JSON。
+- `models.py`：`tasks`、`runs`、`events`、`artifacts` 四张表；`tasks.run_config` 保存非密钥运行配置；活动 run 由部分唯一索引 `uq_runs_active_task` 约束，PostgreSQL 使用 JSONB，SQLite 使用 JSON。
 - `database.py`：只接受 `postgresql+psycopg://` 和 SQLite URL；从 `MIGRATION_AGENT_DATABASE_URL` 读取，SQLite 自动启用外键。
-- `repository.py`：`TaskRepository` 用比较并交换（CAS）更新 run 状态，并在同一事务内更新 task 状态和追加事件；包含认领租约、心跳、确认后重排队、租约过期中断、取消和产物登记。`cancel_task` 的 task 状态 CAS 失败会抛 `ConflictError`，整体回滚 run 更新和事件，不留下部分提交。
+- `repository.py`：`TaskRepository` 用比较并交换（CAS）更新 run 状态，并在同一事务内更新 task 状态和追加事件；包含认领租约、心跳、确认后重排队、租约过期中断、取消、产物登记和 `record_artifact_file()`。`create_run` 可保存 `start_checkpoint`；`cancel_task` 的 task 状态 CAS 失败会抛 `ConflictError`，整体回滚 run 更新和事件，不留下部分提交。
+- `migrations/versions/0002_run_config.py`：给 `tasks` 增加 `run_config` JSON 列；SQLite 升降级已通过，PostgreSQL 待补。
 - `migrations/` 与 `alembic.ini`：Alembic 管理业务表结构；不要在应用启动时自动建表。
 
 修改 storage 错误码（如 `active_run_exists`、`invalid_transition`、`task_status_conflict`）、状态迁移或表字段时，同步更新 `tests/test_storage.py`、`tests/test_storage_postgres.py` 和 `docs/阶段6/持久化与任务模型.md`。
@@ -101,12 +103,12 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 `agent/` 目录：
 
 - `model.py`：DeepSeek OpenAI 兼容客户端，返回内容、tool calls、usage 和 `finish_reason`；SDK 默认 3 次重试，可由 `DEEPSEEK_MAX_RETRIES` 覆盖。
-- `budget.py`：模型/工具调用、修复轮数、token、时间、执行轮数、计划尝试、工具失败和上下文字符上限；停止原因稳定。
-- `trace.py`：事件轨迹，导出 `agent-trace.json`。
+- `budget.py`：模型/工具调用、修复轮数、token、时间、执行轮数、计划尝试、工具失败和上下文字符上限；`BudgetTracker.from_snapshot` 可恢复中断前的计数、token 和已用时间；停止原因稳定。
+- `trace.py`：事件轨迹，导出 `agent-trace.json`；`TraceRecorder.load` 恢复已有 trace，写入使用临时文件原子替换。
 - `toolbox.py`：模型工具 JSON Schema 和分派（`list_files`、`read_file`、`search_text`、`replace_text`、`apply_patch`、`run_tests`、`generate_diff`、`create_checkpoint`）。
 - `graph.py`：LangGraph `plan → confirm → execute → verify → finalize`；`confirm` 节点使用 `interrupt()`；`build_graph` 可注入 checkpointer，未注入时使用 `InMemorySaver`；计划阶段只提供 `submit_plan`，执行阶段才提供编辑工具；验收失败可在修复轮内回到 `execute`；`finish_reason=length` 会为每个 `tool_call_id` 回 `output_truncated` 工具消息而不执行调用。
 - `checkpointer.py`：`postgres_dsn()`、`open_postgres_checkpointer()` 和 `setup_postgres_checkpointer()`；连接生命周期覆盖整个 `graph.invoke`，表由 `PostgresSaver.setup()` 管理。
-- `runner.py`：创建任务、分析上下文、构造 prompt、注入模型/验收、保存 `agent-result.json`、`agent.diff` 和轨迹；`run_agent` 在 `__interrupt__` 时默认用 `confirm` 回调自动 resume，`stop_at_confirmation=True` 时返回 `awaiting_confirmation` 而不 resume；任务范围、核心文件和 source commit 也写入 `task.json`。
+- `runner.py`：创建任务、分析上下文、构造 prompt、注入模型/验收、保存 `agent-result.json`、`agent.diff`、轨迹和初始 snapshot；`run_config_payload()` 生成不含密钥的持久化配置；`run_agent` 在 `__interrupt__` 时默认用 `confirm` 回调自动 resume，`stop_at_confirmation=True` 时返回 `awaiting_confirmation` 而不 resume；结果包含 `thread_id` 和 `start_checkpoint`；任务范围、核心文件和 source commit 也写入 `task.json`。
 - `cli.py`：`migration-agent agent run` 和 `task`/`tool` 命令。
 
 系统提示要求：小改动优先 `replace_text`，多 hunk 才用 `apply_patch`；不要重复读取已提供的文件；不得向源码添加调试代码、打印语句、自检或临时测试脚手架；验收契约就是完成标准。

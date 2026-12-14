@@ -2,7 +2,7 @@
 
 Python 后端、Agent 核心与相关工具放在 `src/migration_agent/`，自动化测试放在 `tests/`。
 
-当前实现了仓库检查、迁移基线驱动器、只读 Pydantic 影响分析、阶段 4 的文件工具与隔离验证、阶段 5 的 DeepSeek 客户端、工具协议和 LangGraph 单任务流程、阶段 6 第一步的任务/运行/事件/产物持久化与 Alembic 迁移，以及第二步 2A 的 LangGraph interrupt、PostgreSQL checkpointer 工厂和自动 resume 适配器；`deepseek-flash` 固定样例已通过真实运行。项目使用 Python 3.12.15，通过 uv 管理依赖与虚拟环境。
+当前实现了仓库检查、迁移基线驱动器、只读 Pydantic 影响分析、阶段 4 的文件工具与隔离验证、阶段 5 的 DeepSeek 客户端、工具协议和 LangGraph 单任务流程、阶段 6 第一步的任务/运行/事件/产物持久化与 Alembic 迁移、第二步 2A 的 LangGraph interrupt、PostgreSQL checkpointer 工厂和自动 resume 适配器，以及 2B 的 `run_config`、初始 snapshot、budget/trace 恢复和产物登记接口；`deepseek-flash` 固定样例已通过真实运行。项目使用 Python 3.12.15，通过 uv 管理依赖与虚拟环境。
 
 ## 安装和检查
 
@@ -56,7 +56,7 @@ uv run --locked python scripts/run_agent_sample.py --yes
 - [阶段 4 工具接口与任务隔离](../docs/阶段4/工具接口与任务隔离.md)提供工具命令、任务副本和检查点说明，并记录尚未实现的操作系统沙箱边界。
 - [阶段 4 第二步容器执行与样例流程](../docs/阶段4/阶段4第二步执行与验收.md)说明 Docker worker 准备、容器限制、完整迁移流程和真实容器验收结果。
 - [阶段 5 单任务 Agent](../docs/阶段5/单任务Agent完整流程.md)说明模型客户端、工具协议、LangGraph 图、预算、轨迹和确定性回放。
-- [阶段 6 持久化、任务模型与 interrupt](../docs/阶段6/持久化与任务模型.md)说明任务、运行、事件、产物表、状态机、租约、PostgreSQL 迁移、LangGraph interrupt 和 checkpointer。
+- [阶段 6 持久化、任务模型与 interrupt](../docs/阶段6/持久化与任务模型.md)说明任务、运行、事件、产物表、状态机、租约、PostgreSQL 迁移、LangGraph interrupt、checkpointer，以及 2B 的配置/snapshot/budget/trace 恢复。
 - `src/migration_agent/storage/` 包含状态机、SQLAlchemy 模型、数据库配置和事务性仓储。
 - `src/migration_agent/agent/checkpointer.py` 提供 PostgreSQL saver 的 DSN 转换、连接生命周期和显式 setup。
 - `src/migration_agent/agent/` 包含模型、工具分派、图、预算、验收和任务编排模块。

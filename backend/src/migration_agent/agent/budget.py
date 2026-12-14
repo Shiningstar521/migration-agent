@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -49,6 +50,34 @@ class BudgetTracker:
     model_calls: int = 0
     tool_calls: int = 0
     usage: TokenUsage = field(default_factory=TokenUsage)
+
+    @classmethod
+    def from_snapshot(
+        cls,
+        budget: AgentBudget,
+        snapshot: Mapping[str, Any],
+    ) -> BudgetTracker:
+        def count(name: str) -> int:
+            value = snapshot.get(name, 0)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer.")
+            return value
+
+        elapsed = snapshot.get("elapsed_seconds", 0.0)
+        if not isinstance(elapsed, (int, float)) or isinstance(elapsed, bool) or elapsed < 0:
+            raise ValueError("elapsed_seconds must be a non-negative number.")
+
+        return cls(
+            budget=budget,
+            started_at=time.monotonic() - float(elapsed),
+            model_calls=count("model_calls"),
+            tool_calls=count("tool_calls"),
+            usage=TokenUsage(
+                prompt_tokens=count("prompt_tokens"),
+                completion_tokens=count("completion_tokens"),
+                total_tokens=count("total_tokens"),
+            ),
+        )
 
     def check_model_call(self) -> str | None:
         if self.model_calls >= self.budget.max_model_calls:

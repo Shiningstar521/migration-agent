@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -82,6 +83,36 @@ def test_create_task_records_pending_state_and_event(repository):
     assert [event.type for event in events] == ["task_created"]
     assert events[0].payload["source_path"] == "/sources/pagination"
     assert repository.list_runs(task.id) == []
+
+
+def test_task_persists_run_config(repository):
+    run_config = {
+        "schema_version": 1,
+        "timeout_seconds": 42.0,
+        "max_context_files": 3,
+        "max_context_bytes": 1_000,
+        "model_name": "deepseek-flash",
+        "base_url": "https://api.deepseek.com",
+    }
+    task = repository.create_task(
+        source_path="/sources/pagination",
+        acceptance_path="/acceptance/test_pagination_contract.py",
+        workspace_root="/work/agent-tasks",
+        run_config=run_config,
+    )
+
+    assert repository.get_task(task.id).run_config == run_config
+
+
+def test_create_run_persists_start_checkpoint(repository):
+    task = _task(repository)
+    run = repository.create_run(
+        task.id,
+        workspace_path="/work/agent-tasks/task",
+        start_checkpoint="abc1234",
+    )
+
+    assert repository.get_run(run.id).start_checkpoint == "abc1234"
 
 
 def test_claim_run_sets_worker_lease_and_task_status(repository):
@@ -366,6 +397,33 @@ def test_artifacts_are_unique_per_run_kind_and_path(repository):
         )
     assert captured.value.code == "artifact_exists"
     assert len(repository.list_artifacts(run.id)) == 1
+
+
+def test_record_artifact_file_hashes_and_rejects_escape(repository, tmp_path):
+    _task_row, run = _queued_run(repository)
+    (tmp_path / "artifacts").mkdir()
+    path = tmp_path / "artifacts" / "agent.diff"
+    path.write_bytes(b"diff\n")
+
+    artifact = repository.record_artifact_file(
+        run.id,
+        kind="patch",
+        path=path,
+        root=tmp_path,
+    )
+
+    assert artifact.relative_path == "artifacts/agent.diff"
+    assert artifact.sha256 == hashlib.sha256(b"diff\n").hexdigest()
+    assert artifact.byte_count == 5
+
+    with pytest.raises(StorageError) as captured:
+        repository.record_artifact_file(
+            run.id,
+            kind="patch",
+            path=tmp_path.parent / "outside.txt",
+            root=tmp_path,
+        )
+    assert captured.value.code == "artifact_path_escape"
 
 
 def test_missing_records_raise_not_found(repository):

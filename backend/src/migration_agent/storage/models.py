@@ -81,6 +81,7 @@ class Task(Base):
     scope_exclude: Mapped[list[str]] = mapped_column(JSON_TYPE, nullable=False, default=list)
     core_files: Mapped[list[str]] = mapped_column(JSON_TYPE, nullable=False, default=list)
     budget: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, nullable=False, default=dict)
+    run_config: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now
     )

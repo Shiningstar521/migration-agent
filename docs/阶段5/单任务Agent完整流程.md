@@ -395,4 +395,4 @@ uv run --locked pytest
 
 1. 阶段 5 验收完成：host 样例、真实 fastapi-pagination 和 Docker 回放均已通过；
 2. 根据真实 trace 评估执行轮数、分批执行、上下文裁剪和默认预算；
-3. 阶段 6 正在进行：持久化与 interrupt 已完成到 2A，下一步 2B 恢复所需持久化和 2C 跨进程接线。
+3. 阶段 6 正在进行：持久化与 interrupt 已完成到 2A，2B 的配置/snapshot/budget/trace 恢复已在 SQLite 验证；下一步补跑 PostgreSQL 0002 并进入 2C 跨进程接线。

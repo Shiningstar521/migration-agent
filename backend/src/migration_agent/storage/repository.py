@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -58,6 +60,7 @@ class TaskRepository:
         scope_exclude: Sequence[str] = (),
         core_files: Sequence[str] = (),
         budget: Mapping[str, Any] | None = None,
+        run_config: Mapping[str, Any] | None = None,
     ) -> Task:
         with self._sessions.begin() as session:
             task = Task(
@@ -73,6 +76,7 @@ class TaskRepository:
                 scope_exclude=list(scope_exclude),
                 core_files=list(core_files),
                 budget=dict(budget or {}),
+                run_config=dict(run_config or {}),
             )
             session.add(task)
             session.flush()
@@ -111,6 +115,7 @@ class TaskRepository:
         workspace_path: str,
         source_commit: str | None = None,
         thread_id: str | None = None,
+        start_checkpoint: str | None = None,
     ) -> Run:
         identifier = _uuid(task_id)
         try:
@@ -144,6 +149,7 @@ class TaskRepository:
                     thread_id=thread_id or f"{identifier}:{attempt}",
                     workspace_path=workspace_path,
                     source_commit=source_commit,
+                    start_checkpoint=start_checkpoint,
                 )
                 session.add(run)
                 session.flush()
@@ -686,6 +692,36 @@ class TaskRepository:
                 "artifact already recorded for this run, kind and path",
                 code="artifact_exists",
             ) from error
+
+    def record_artifact_file(
+        self,
+        run_id: UUID | str,
+        *,
+        kind: str,
+        path: Path,
+        root: Path,
+    ) -> Artifact:
+        resolved_root = root.expanduser().resolve()
+        resolved_path = path.expanduser().resolve()
+        if not resolved_path.is_relative_to(resolved_root):
+            raise StorageError(
+                "artifact path must stay inside the task root",
+                code="artifact_path_escape",
+            )
+        try:
+            payload = resolved_path.read_bytes()
+        except OSError as error:
+            raise StorageError(
+                f"could not read artifact {resolved_path}: {error}",
+                code="artifact_read_error",
+            ) from error
+        return self.record_artifact(
+            run_id,
+            kind=kind,
+            relative_path=resolved_path.relative_to(resolved_root).as_posix(),
+            sha256=hashlib.sha256(payload).hexdigest(),
+            byte_count=len(payload),
+        )
 
     def list_artifacts(self, run_id: UUID | str) -> list[Artifact]:
         with self._sessions() as session:

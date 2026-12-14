@@ -7,6 +7,8 @@ can call them without receiving an unstructured shell transcript.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import difflib
 import hashlib
 import io
@@ -1139,6 +1141,70 @@ def run_docker_validation(
 class FileSnapshot:
     files: dict[str, str]
     contents: dict[str, bytes] = field(repr=False)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": 1,
+            "files": dict(self.files),
+            "contents": {
+                name: base64.b64encode(payload).decode("ascii")
+                for name, payload in self.contents.items()
+            },
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, object]) -> FileSnapshot:
+        if not isinstance(data, dict) or data.get("schema_version") != 1:
+            raise ToolError("invalid_snapshot", "Unsupported snapshot schema.")
+        files = data.get("files")
+        contents = data.get("contents")
+        if not isinstance(files, dict) or not isinstance(contents, dict):
+            raise ToolError("invalid_snapshot", "Snapshot files and contents must be objects.")
+        if set(files) != set(contents):
+            raise ToolError("invalid_snapshot", "Snapshot file index does not match contents.")
+
+        decoded: dict[str, bytes] = {}
+        for name, encoded in contents.items():
+            if not isinstance(name, str) or not isinstance(encoded, str):
+                raise ToolError("invalid_snapshot", "Snapshot entries must be strings.")
+            candidate = PurePosixPath(name)
+            if candidate.is_absolute() or ".." in candidate.parts:
+                raise ToolError("invalid_snapshot", f"Unsafe snapshot path: {name}")
+            if not isinstance(files.get(name), str):
+                raise ToolError("invalid_snapshot", f"Missing snapshot hash for {name}")
+            try:
+                payload = base64.b64decode(encoded, validate=True)
+            except (ValueError, binascii.Error) as error:
+                raise ToolError(
+                    "invalid_snapshot", f"Invalid snapshot content for {name}"
+                ) from error
+            if hashlib.sha256(payload).hexdigest() != files[name]:
+                raise ToolError("invalid_snapshot", f"Snapshot hash mismatch for {name}")
+            decoded[name] = payload
+
+        if len(decoded) > MAX_TASK_FILES:
+            raise ToolError("invalid_snapshot", "Snapshot exceeds the file limit.")
+        if sum(len(payload) for payload in decoded.values()) > MAX_INTERNAL_FILE_BYTES:
+            raise ToolError("invalid_snapshot", "Snapshot exceeds the byte limit.")
+        return cls(files=dict(files), contents=decoded)
+
+
+def save_snapshot(path: Path, snapshot: FileSnapshot) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(
+        json.dumps(snapshot.to_dict(), ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    temporary.replace(path)
+
+
+def load_snapshot(path: Path) -> FileSnapshot:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ToolError("invalid_snapshot", f"Could not load snapshot {path}: {error}") from error
+    return FileSnapshot.from_dict(data)
 
 
 def capture_snapshot(

@@ -1,5 +1,6 @@
 """Safety and behavior tests for the bounded migration tools."""
 
+import base64
 import hashlib
 import io
 import json
@@ -13,6 +14,7 @@ import pytest
 
 from migration_agent.cli import main
 from migration_agent.tools import (
+    FileSnapshot,
     ToolError,
     ToolResult,
     apply_patch,
@@ -21,11 +23,13 @@ from migration_agent.tools import (
     create_checkpoint,
     create_task_workspace,
     generate_diff,
+    load_snapshot,
     read_file,
     replace_text,
     restore_checkpoint,
     run_docker_validation,
     run_validation,
+    save_snapshot,
     search_text,
 )
 
@@ -220,6 +224,25 @@ def test_read_file_rejects_file_over_internal_cap(tmp_path: Path, monkeypatch):
     result = read_file(tmp_path, "large.txt", max_bytes=2)
     assert result.ok is False
     assert result.error.code == "byte_limit"
+
+
+def test_snapshot_round_trip_and_hash_validation(tmp_path: Path):
+    payload = "hello 你好".encode()
+    snapshot = FileSnapshot(
+        files={"a.txt": hashlib.sha256(payload).hexdigest()},
+        contents={"a.txt": payload},
+    )
+    path = tmp_path / "snapshot.json"
+    save_snapshot(path, snapshot)
+
+    assert load_snapshot(path) == snapshot
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["contents"]["a.txt"] = base64.b64encode(b"tampered").decode("ascii")
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ToolError) as captured:
+        load_snapshot(path)
+    assert captured.value.code == "invalid_snapshot"
 
 
 def test_run_validation_strips_sensitive_environment(tmp_path: Path, monkeypatch):
