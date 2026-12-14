@@ -189,6 +189,10 @@ def test_service_pauses_and_resumes_in_new_instance(service, tmp_path: Path):
         (task_directory / "artifacts" / "agent-trace.json").read_text(encoding="utf-8")
     )
     assert trace_data["events"][-1]["event"] == "run_end"
+    final_status = service2.status(first["run_id"], include_preflight=True)
+    assert final_status["run"]["source_unchanged"] is True
+    assert final_status["preflight"]["required_action"] == "none"
+    assert final_status["preflight"]["resumable"] is False
     database2.engine.dispose()
 
 

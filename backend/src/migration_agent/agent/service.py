@@ -696,6 +696,7 @@ class AgentService:
                 "confirmation": run.confirmation,
                 "confirmed_at": self._iso(run.confirmed_at),
                 "usage": run.usage,
+                "source_unchanged": run.source_unchanged,
                 "error_code": run.error_code,
                 "error_message": run.error_message,
                 "created_at": self._iso(run.created_at),
