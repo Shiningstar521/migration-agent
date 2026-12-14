@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
 
 from migration_agent.agent.budget import BudgetTracker
 from migration_agent.agent.model import ChatModel, ModelError, ModelReply
@@ -61,7 +64,6 @@ class AgentDependencies:
     model: ChatModel
     toolbox: Toolbox
     validate: ValidationRunner
-    confirm: Callable[[dict[str, Any]], bool]
     budget: BudgetTracker
     trace: TraceRecorder
     artifacts_dir: Path
@@ -213,7 +215,11 @@ def _model_trace(reply: ModelReply) -> dict[str, Any]:
     }
 
 
-def build_graph(deps: AgentDependencies):
+def build_graph(
+    deps: AgentDependencies,
+    *,
+    checkpointer: BaseCheckpointSaver | None = None,
+):
     def plan_node(state: AgentState) -> AgentState:
         messages = list(state.get("messages", []))
         for attempt in range(1, deps.budget.budget.max_plan_attempts + 1):
@@ -341,19 +347,15 @@ def build_graph(deps: AgentDependencies):
 
     def confirm_node(state: AgentState) -> AgentState:
         plan = state.get("plan") or {}
-        try:
-            approved = bool(deps.confirm(plan))
-        except Exception as error:
-            deps.trace.record(
-                "confirmation",
-                approved=False,
-                error=f"{type(error).__name__}: {error}",
-            )
+        decision = interrupt({"type": "plan_confirmation", "plan": plan})
+        approved = decision.get("approved") if isinstance(decision, dict) else decision
+        if not isinstance(approved, bool):
+            deps.trace.record("confirmation", approved=False, error="invalid decision")
             return {
                 "confirmed": False,
                 "status": "plan_rejected",
                 "stop_reason": "confirmation_error",
-                "error": str(error),
+                "error": "confirmation decision must contain a boolean approved value",
             }
         deps.trace.record("confirmation", approved=approved)
         messages = list(state.get("messages", []))
@@ -665,4 +667,6 @@ def build_graph(deps: AgentDependencies):
         {"execute": "execute", "finalize": "finalize"},
     )
     builder.add_edge("finalize", END)
-    return builder.compile()
+    if checkpointer is None:
+        checkpointer = InMemorySaver()
+    return builder.compile(checkpointer=checkpointer)

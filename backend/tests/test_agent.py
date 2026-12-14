@@ -450,6 +450,28 @@ def test_agent_stops_when_plan_is_rejected(tmp_path: Path):
     assert (repository / "app.py").read_text(encoding="utf-8") == "value = 1\n"
 
 
+def test_agent_pauses_at_confirmation_interrupt(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    validation = ScriptedValidation([])
+    model = ScriptedModel([_plan_reply()])
+
+    result = run_agent(
+        _config(tmp_path, source, contract),
+        model=model,
+        validation_runner=validation,
+        stop_at_confirmation=True,
+    )
+
+    assert result["status"] == "awaiting_confirmation"
+    assert result["stop_reason"] == "awaiting_confirmation"
+    assert result["confirmed"] is False
+    assert result["plan"] is not None
+    assert result["thread_id"]
+    assert validation.calls == 0
+    repository = Path(result["repository"])
+    assert (repository / "app.py").read_text(encoding="utf-8") == "value = 1\n"
+
+
 def test_agent_stops_before_model_call_when_budget_is_exhausted(tmp_path: Path):
     source, contract = _setup(tmp_path)
     model = ScriptedModel([])

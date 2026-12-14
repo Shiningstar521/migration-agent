@@ -12,6 +12,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.types import Command
+
 from migration_agent.agent.budget import AgentBudget, BudgetTracker
 from migration_agent.agent.graph import (
     SYSTEM_PROMPT,
@@ -260,8 +263,16 @@ def run_agent(
     model: ChatModel | None = None,
     confirm: ConfirmPlan | None = None,
     validation_runner: ValidationRunner | None = None,
+    checkpointer: BaseCheckpointSaver | None = None,
+    stop_at_confirmation: bool = False,
+    thread_id: str | None = None,
 ) -> dict[str, Any]:
-    """Create a task copy, run the graph, and persist a bounded result."""
+    """Create a task copy, run the graph, and persist a bounded result.
+
+    The graph always stops at the confirmation interrupt. By default this function
+    auto-resumes with the injected ``confirm`` callback for CLI/test compatibility;
+    ``stop_at_confirmation`` leaves the graph paused for a service-level resume.
+    """
 
     source = config.source.expanduser().resolve()
     original_hashes, original_errors = _source_fingerprint(source)
@@ -294,6 +305,7 @@ def run_agent(
     repository = Path(str(created.data["repository"]))
     artifacts_dir = task_directory / "artifacts"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
+    run_thread_id = thread_id or f"{task_directory.name}:1"
     trace = TraceRecorder()
     patch: str | None = None
     summary: dict[str, Any]
@@ -365,6 +377,7 @@ def run_agent(
             scope=scope.to_dict() if scope is not None else None,
             core_files=list(config.core_files),
             model_retries=getattr(model, "max_retries", None),
+            thread_id=run_thread_id,
         )
         trace.record(
             "analysis",
@@ -386,13 +399,77 @@ def run_agent(
             model=model,
             toolbox=toolbox,
             validate=validate,
-            confirm=confirm_fn,
             budget=budget,
             trace=trace,
             artifacts_dir=artifacts_dir,
         )
-        graph = build_graph(deps)
-        final = graph.invoke(initial_state(_initial_messages(report, bundle, repository, scope)))
+        graph = build_graph(deps, checkpointer=checkpointer)
+        graph_config = {"configurable": {"thread_id": run_thread_id}}
+        final = graph.invoke(
+            initial_state(_initial_messages(report, bundle, repository, scope)),
+            config=graph_config,
+        )
+        if "__interrupt__" in final:
+            plan = final.get("plan") or {}
+            trace.record("interrupt", node="confirm", plan=plan)
+            if stop_at_confirmation:
+                final = dict(final)
+                final.update(
+                    {
+                        "confirmed": False,
+                        "status": "awaiting_confirmation",
+                        "stop_reason": "awaiting_confirmation",
+                    }
+                )
+                trace.record("run_paused", node="confirm", thread_id=run_thread_id)
+            else:
+                try:
+                    approved = bool(confirm_fn(plan))
+                except Exception as error:
+                    trace.record(
+                        "confirmation",
+                        approved=False,
+                        error=f"{type(error).__name__}: {error}",
+                    )
+                    final = dict(final)
+                    final.update(
+                        {
+                            "confirmed": False,
+                            "status": "plan_rejected",
+                            "stop_reason": "confirmation_error",
+                            "error": str(error),
+                        }
+                    )
+                else:
+                    if approved:
+                        resumed = graph.invoke(
+                            Command(resume={"approved": True}),
+                            config=graph_config,
+                        )
+                        if "__interrupt__" in resumed:
+                            final = dict(resumed)
+                            final.update(
+                                {
+                                    "confirmed": False,
+                                    "status": "plan_rejected",
+                                    "stop_reason": "confirmation_error",
+                                    "error": (
+                                        "the graph interrupted again during confirmation resume"
+                                    ),
+                                }
+                            )
+                        else:
+                            final = resumed
+                    else:
+                        trace.record("confirmation", approved=False)
+                        final = dict(final)
+                        final.update(
+                            {
+                                "confirmed": False,
+                                "status": "plan_rejected",
+                                "stop_reason": "plan_rejected",
+                            }
+                        )
         diff_result = generate_diff(repository, snapshot)
         changed_files: list[str] = []
         if diff_result.ok and diff_result.data is not None:
@@ -407,11 +484,13 @@ def run_agent(
             stop_reason=final.get("stop_reason"),
             source_unchanged=source_unchanged,
             usage=budget.snapshot(),
+            thread_id=run_thread_id,
         )
         summary = {
             "schema_version": 1,
             "status": final.get("status", "unknown"),
             "stop_reason": final.get("stop_reason"),
+            "thread_id": run_thread_id,
             "task_directory": str(task_directory),
             "repository": str(repository),
             "source": str(source),

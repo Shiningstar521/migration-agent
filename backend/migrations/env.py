@@ -16,6 +16,25 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
+# LangGraph owns these tables through PostgresSaver.setup(); Alembic must not
+# create, compare or drop them when checking the business schema.
+CHECKPOINTER_TABLES = {
+    "checkpoint_blobs",
+    "checkpoint_migrations",
+    "checkpoint_writes",
+    "checkpoints",
+}
+
+
+def _include_object(object_, name, type_, reflected, compare_to) -> bool:
+    if type_ == "table" and name in CHECKPOINTER_TABLES:
+        return False
+    if type_ == "index":
+        table = getattr(object_, "table", None)
+        if getattr(table, "name", None) in CHECKPOINTER_TABLES:
+            return False
+    return True
+
 
 def _database_url() -> str:
     configured = config.get_main_option("sqlalchemy.url")
@@ -31,6 +50,7 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
+        include_object=_include_object,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -44,6 +64,7 @@ def run_migrations_online() -> None:
             target_metadata=target_metadata,
             compare_type=True,
             render_as_batch=connection.dialect.name == "sqlite",
+            include_object=_include_object,
         )
         with context.begin_transaction():
             context.run_migrations()

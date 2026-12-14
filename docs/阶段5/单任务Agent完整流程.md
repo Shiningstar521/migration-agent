@@ -31,7 +31,7 @@ plan       模型只能调用 submit_plan，提交迁移计划
   │
   ├─ 无效/预算耗尽 ──────────────────────────────► finalize
   ▼
-confirm    CLI 展示计划，用户确认或拒绝
+confirm    LangGraph interrupt；CLI 兼容模式自动展示并 resume
   │
   ├─ 拒绝 ─────────────────────────────────────► finalize
   ▼
@@ -350,7 +350,7 @@ uv run --locked python scripts/run_agent_replay.py --mode docker
 
 ## 当前局限
 
-- 人工确认目前是 CLI `input()`，不是 LangGraph interrupt；图状态也还未持久化，这两项属于阶段 6。
+- 人工确认已改为 LangGraph interrupt；`run_agent` 为兼容 CLI/测试会自动 resume，真正的跨进程恢复和 `PostgresSaver` 接线属于阶段 6 第二步 2C。
 - `deepseek-flash` 的真实工具调用、样例迁移和 fastapi-pagination 真实仓库迁移均已验证；计划质量目前来自一个样例和一个真实仓库。
 - 加固后的样例重跑已成功：11/12 模型调用、10/10 执行轮、98,753 tokens；模型调用上限接近用满，更大任务应显式提高 `--max-model-calls` 或 `--max-execute-turns`。
 - fastapi-pagination 第三次真实运行和 P0/P1/P2 后的第四次复跑均端到端成功：8/8 契约、无调试代码、无需人工清理；两次都用满 25 个执行轮，靠独立验收收尾。真实仓库仍只有一个，跨仓库泛化未验证。
@@ -367,6 +367,7 @@ uv run --locked python scripts/run_agent_replay.py --mode docker
 - 多字节字符按编码边界截断，不会返回半个字符；如果 `max_bytes` 小于下一个字符的编码长度，返回 `byte_limit` 而不是原地循环。
 - host 验证子进程会剥离 `MIGRATION_AGENT_` 前缀和 `_KEY` 后缀；`MIGRATION_AGENT_DATABASE_URL` 等数据库连接串不再进入被验证仓库的测试进程。`run_validation` 的 reader `join` 增加 10 秒超时，与 Docker 路径一致。
 - 新增测试覆盖 500KB 文件分页、UTF-8 多字节边界、过小字节预算、内部文件上限和敏感环境变量剥离。
+- 2026-12-14：`confirm` 节点改为 LangGraph interrupt；新增 PostgreSQL checkpointer 工厂、`stop_at_confirmation` 暂停路径和自动 resume 适配器，现有 CLI/测试行为保持不变。
 
 ## 公开仓库前
 
@@ -394,4 +395,4 @@ uv run --locked pytest
 
 1. 阶段 5 验收完成：host 样例、真实 fastapi-pagination 和 Docker 回放均已通过；
 2. 根据真实 trace 评估执行轮数、分批执行、上下文裁剪和默认预算；
-3. 进入阶段 6，加入持久化、LangGraph interrupt 恢复和后台调度。
+3. 阶段 6 正在进行：持久化与 interrupt 已完成到 2A，下一步 2B 恢复所需持久化和 2C 跨进程接线。
