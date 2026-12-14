@@ -83,7 +83,7 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 - `models.py`：`tasks`、`runs`、`events`、`artifacts` 四张表；`tasks.run_config` 保存非密钥运行配置；活动 run 由部分唯一索引 `uq_runs_active_task` 约束，PostgreSQL 使用 JSONB，SQLite 使用 JSON。
 - `database.py`：只接受 `postgresql+psycopg://` 和 SQLite URL；从 `MIGRATION_AGENT_DATABASE_URL` 读取，SQLite 自动启用外键。
 - `repository.py`：`TaskRepository` 用比较并交换（CAS）更新 run 状态，并在同一事务内更新 task 状态和追加事件；包含认领租约、心跳、确认后重排队、租约过期中断、取消、产物登记和 `record_artifact_file()`。`create_run` 可保存 `start_checkpoint`；`cancel_task` 的 task 状态 CAS 失败会抛 `ConflictError`，整体回滚 run 更新和事件，不留下部分提交。
-- `migrations/versions/0002_run_config.py`：给 `tasks` 增加 `run_config` JSON 列；SQLite 升降级已通过，PostgreSQL 待补。
+- `migrations/versions/0002_run_config.py`：给 `tasks` 增加 `run_config` JSON 列；SQLite 升降级与 PostgreSQL 应用均已通过。
 - `migrations/` 与 `alembic.ini`：Alembic 管理业务表结构；不要在应用启动时自动建表。
 
 修改 storage 错误码（如 `active_run_exists`、`invalid_transition`、`task_status_conflict`）、状态迁移或表字段时，同步更新 `tests/test_storage.py`、`tests/test_storage_postgres.py` 和 `docs/阶段6/持久化与任务模型.md`。
