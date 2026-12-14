@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -61,9 +61,11 @@ class TaskRepository:
         core_files: Sequence[str] = (),
         budget: Mapping[str, Any] | None = None,
         run_config: Mapping[str, Any] | None = None,
+        task_id: UUID | str | None = None,
     ) -> Task:
         with self._sessions.begin() as session:
             task = Task(
+                id=_uuid(task_id) if task_id is not None else uuid4(),
                 status=TaskStatus.PENDING.value,
                 source_path=source_path,
                 source_commit=source_commit,
@@ -273,9 +275,19 @@ class TaskRepository:
         run_id: UUID | str,
         *,
         plan: Mapping[str, Any],
+        usage: Mapping[str, Any] | None = None,
     ) -> Run:
         identifier = _uuid(run_id)
         now = _now()
+        values: dict[str, Any] = {
+            "status": RunStatus.AWAITING_CONFIRMATION.value,
+            "plan": dict(plan),
+            "worker_id": None,
+            "lease_expires_at": None,
+            "heartbeat_at": now,
+        }
+        if usage is not None:
+            values["usage"] = dict(usage)
         with self._sessions.begin() as session:
             run = session.get(Run, identifier)
             if run is None:
@@ -288,13 +300,7 @@ class TaskRepository:
                     Run.id == identifier,
                     Run.status == RunStatus.RUNNING.value,
                 )
-                .values(
-                    status=RunStatus.AWAITING_CONFIRMATION.value,
-                    plan=dict(plan),
-                    worker_id=None,
-                    lease_expires_at=None,
-                    heartbeat_at=now,
-                )
+                .values(**values)
                 .execution_options(synchronize_session=False)
             )
             if result.rowcount != 1:
@@ -693,14 +699,8 @@ class TaskRepository:
                 code="artifact_exists",
             ) from error
 
-    def record_artifact_file(
-        self,
-        run_id: UUID | str,
-        *,
-        kind: str,
-        path: Path,
-        root: Path,
-    ) -> Artifact:
+    @staticmethod
+    def _artifact_file_metadata(path: Path, root: Path) -> tuple[str, str, int]:
         resolved_root = root.expanduser().resolve()
         resolved_path = path.expanduser().resolve()
         if not resolved_path.is_relative_to(resolved_root):
@@ -715,13 +715,74 @@ class TaskRepository:
                 f"could not read artifact {resolved_path}: {error}",
                 code="artifact_read_error",
             ) from error
+        return (
+            resolved_path.relative_to(resolved_root).as_posix(),
+            hashlib.sha256(payload).hexdigest(),
+            len(payload),
+        )
+
+    def record_artifact_file(
+        self,
+        run_id: UUID | str,
+        *,
+        kind: str,
+        path: Path,
+        root: Path,
+    ) -> Artifact:
+        relative_path, sha256, byte_count = self._artifact_file_metadata(path, root)
         return self.record_artifact(
             run_id,
             kind=kind,
-            relative_path=resolved_path.relative_to(resolved_root).as_posix(),
-            sha256=hashlib.sha256(payload).hexdigest(),
-            byte_count=len(payload),
+            relative_path=relative_path,
+            sha256=sha256,
+            byte_count=byte_count,
         )
+
+    def upsert_artifact_file(
+        self,
+        run_id: UUID | str,
+        *,
+        kind: str,
+        path: Path,
+        root: Path,
+    ) -> Artifact:
+        identifier = _uuid(run_id)
+        relative_path, sha256, byte_count = self._artifact_file_metadata(path, root)
+        with self._sessions.begin() as session:
+            run = session.get(Run, identifier)
+            if run is None:
+                raise NotFoundError(f"run not found: {identifier}")
+            artifact = session.scalar(
+                select(Artifact).where(
+                    Artifact.run_id == identifier,
+                    Artifact.kind == kind,
+                    Artifact.relative_path == relative_path,
+                )
+            )
+            if artifact is None:
+                artifact = Artifact(
+                    run_id=identifier,
+                    kind=kind,
+                    relative_path=relative_path,
+                    sha256=sha256,
+                    byte_count=byte_count,
+                )
+                session.add(artifact)
+                event_type = "artifact_recorded"
+            else:
+                artifact.sha256 = sha256
+                artifact.byte_count = byte_count
+                artifact.created_at = _now()
+                event_type = "artifact_updated"
+            session.flush()
+            self._append_event(
+                session,
+                run.task_id,
+                identifier,
+                event_type,
+                {"kind": kind, "path": relative_path, "sha256": sha256},
+            )
+            return artifact
 
     def list_artifacts(self, run_id: UUID | str) -> list[Artifact]:
         with self._sessions() as session:

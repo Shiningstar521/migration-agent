@@ -426,6 +426,33 @@ def test_record_artifact_file_hashes_and_rejects_escape(repository, tmp_path):
     assert captured.value.code == "artifact_path_escape"
 
 
+def test_upsert_artifact_file_updates_existing_row(repository, tmp_path):
+    _task_row, run = _queued_run(repository)
+    path = tmp_path / "agent-trace.json"
+    path.write_bytes(b"one")
+    first = repository.upsert_artifact_file(
+        run.id,
+        kind="trace",
+        path=path,
+        root=tmp_path,
+    )
+    path.write_bytes(b"two")
+    second = repository.upsert_artifact_file(
+        run.id,
+        kind="trace",
+        path=path,
+        root=tmp_path,
+    )
+
+    assert first.id == second.id
+    assert len(repository.list_artifacts(run.id)) == 1
+    assert second.sha256 == hashlib.sha256(b"two").hexdigest()
+    assert _event_types(repository, run_id=run.id)[-2:] == [
+        "artifact_recorded",
+        "artifact_updated",
+    ]
+
+
 def test_missing_records_raise_not_found(repository):
     missing = uuid4()
     with pytest.raises(NotFoundError):

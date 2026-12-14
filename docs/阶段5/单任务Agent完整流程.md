@@ -350,7 +350,7 @@ uv run --locked python scripts/run_agent_replay.py --mode docker
 
 ## 当前局限
 
-- 人工确认已改为 LangGraph interrupt；`run_agent` 为兼容 CLI/测试会自动 resume，真正的跨进程恢复和 `PostgresSaver` 接线属于阶段 6 第二步 2C。
+- 人工确认已改为 LangGraph interrupt；`run_agent` 为兼容 CLI/测试会自动 resume，阶段 6 第二步 2C 已通过 `AgentService`/CLI 完成跨进程恢复和 `PostgresSaver` 接线。
 - `deepseek-flash` 的真实工具调用、样例迁移和 fastapi-pagination 真实仓库迁移均已验证；计划质量目前来自一个样例和一个真实仓库。
 - 加固后的样例重跑已成功：11/12 模型调用、10/10 执行轮、98,753 tokens；模型调用上限接近用满，更大任务应显式提高 `--max-model-calls` 或 `--max-execute-turns`。
 - fastapi-pagination 第三次真实运行和 P0/P1/P2 后的第四次复跑均端到端成功：8/8 契约、无调试代码、无需人工清理；两次都用满 25 个执行轮，靠独立验收收尾。真实仓库仍只有一个，跨仓库泛化未验证。
@@ -395,4 +395,4 @@ uv run --locked pytest
 
 1. 阶段 5 验收完成：host 样例、真实 fastapi-pagination 和 Docker 回放均已通过；
 2. 根据真实 trace 评估执行轮数、分批执行、上下文裁剪和默认预算；
-3. 阶段 6 正在进行：持久化与 interrupt 已完成到 2A，2B 的配置/snapshot/budget/trace 恢复已在 SQLite 验证；下一步补跑 PostgreSQL 0002 并进入 2C 跨进程接线。
+3. 阶段 6 正在进行：2A/2B/2C 已完成 interrupt、checkpointer、恢复持久化和跨进程 AgentService/CLI；下一步 2D 对账与故障注入。

@@ -1330,6 +1330,16 @@ def _normalize_core_files(
     return tuple(normalized)
 
 
+def _task_directory_name(value: str | None) -> str:
+    if value is None:
+        return uuid.uuid4().hex
+    try:
+        uuid.UUID(value)
+    except (AttributeError, ValueError) as error:
+        raise ToolError("invalid_task_id", "task_id must be a UUID string.") from error
+    return value
+
+
 def create_task_workspace(
     source: Path,
     workspace_root: Path,
@@ -1337,6 +1347,7 @@ def create_task_workspace(
     scope: TaskScope | None = None,
     source_commit: str | None = None,
     core_files: Sequence[str] | None = None,
+    task_id: str | None = None,
 ) -> ToolResult:
     """Copy a repository into a managed task directory and create its baseline commit."""
 
@@ -1350,7 +1361,7 @@ def create_task_workspace(
                 "unsafe_workspace", "Task workspaces must be outside the source repository."
             )
         tasks_root.mkdir(parents=True, exist_ok=True)
-        task_id = uuid.uuid4().hex
+        task_id = _task_directory_name(task_id)
         task_dir = tasks_root / task_id
         repository = task_dir / "repo"
         repository.mkdir(parents=True)

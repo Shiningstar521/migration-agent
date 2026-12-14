@@ -35,8 +35,14 @@ uv run --locked migration-agent analyze-pydantic <source>
 uv run --locked migration-agent select-context <source> --scope "pkg/**" --max-files 20 --max-bytes 80000
 uv run --locked migration-agent tool list <task-root>
 uv run --locked migration-agent task create <source> <workspace> --scope-include "pkg/**" --core-file "pkg/api.py"
-uv run --locked migration-agent agent run <source> --acceptance <contract> --target-project <target> --yes
+uv run --locked --env-file .env migration-agent agent run <source> --acceptance <contract> --target-project <target>
+uv run --locked --env-file .env migration-agent agent status <run_id>
+uv run --locked --env-file .env migration-agent agent confirm <run_id>
+uv run --locked --env-file .env migration-agent agent confirm <run_id> --reject
+uv run --locked --env-file .env migration-agent agent resume <run_id>
 ```
+
+`agent run` 默认停在 `awaiting_confirmation`（退出码 3），`--yes` 在同一进程内自动批准并 resume；批准/恢复需要 `DEEPSEEK_API_KEY`，`--reject` 和 `status` 不需要。
 
 脚本：
 
@@ -108,8 +114,9 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 - `toolbox.py`：模型工具 JSON Schema 和分派（`list_files`、`read_file`、`search_text`、`replace_text`、`apply_patch`、`run_tests`、`generate_diff`、`create_checkpoint`）。
 - `graph.py`：LangGraph `plan → confirm → execute → verify → finalize`；`confirm` 节点使用 `interrupt()`；`build_graph` 可注入 checkpointer，未注入时使用 `InMemorySaver`；计划阶段只提供 `submit_plan`，执行阶段才提供编辑工具；验收失败可在修复轮内回到 `execute`；`finish_reason=length` 会为每个 `tool_call_id` 回 `output_truncated` 工具消息而不执行调用。
 - `checkpointer.py`：`postgres_dsn()`、`open_postgres_checkpointer()` 和 `setup_postgres_checkpointer()`；连接生命周期覆盖整个 `graph.invoke`，表由 `PostgresSaver.setup()` 管理。
-- `runner.py`：创建任务、分析上下文、构造 prompt、注入模型/验收、保存 `agent-result.json`、`agent.diff`、轨迹和初始 snapshot；`run_config_payload()` 生成不含密钥的持久化配置；`run_agent` 在 `__interrupt__` 时默认用 `confirm` 回调自动 resume，`stop_at_confirmation=True` 时返回 `awaiting_confirmation` 而不 resume；结果包含 `thread_id` 和 `start_checkpoint`；任务范围、核心文件和 source commit 也写入 `task.json`。
-- `cli.py`：`migration-agent agent run` 和 `task`/`tool` 命令。
+- `service.py`：`AgentService.start/confirm/resume/status`；创建 DB task/run、claim、写到 `awaiting_confirmation`，confirm 后从 `run_config`、初始 snapshot、trace、budget 和 `start_checkpoint` 重建依赖，用同一 `thread_id` 执行 `Command(resume=...)`；**resume 不得重新 `create_task_workspace`**。
+- `runner.py`：保留进程内 `run_agent` 入口，供脚本和回归测试使用；创建任务、分析上下文、构造 prompt、注入模型/验收、保存 `agent-result.json`、`agent.diff`、轨迹和初始 snapshot；`run_config_payload()` 生成不含密钥的持久化配置；`run_agent` 在 `__interrupt__` 时默认用 `confirm` 回调自动 resume，`stop_at_confirmation=True` 时返回 `awaiting_confirmation` 而不 resume；结果包含 `thread_id` 和 `start_checkpoint`；任务范围、核心文件和 source commit 也写入 `task.json`。
+- `cli.py`：`migration-agent agent run/confirm/resume/status` 和 `task`/`tool` 命令；`agent run` 使用 DB-backed `AgentService`。
 
 系统提示要求：小改动优先 `replace_text`，多 hunk 才用 `apply_patch`；不要重复读取已提供的文件；不得向源码添加调试代码、打印语句、自检或临时测试脚手架；验收契约就是完成标准。
 
@@ -129,13 +136,14 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 - 修改 `ToolResult` 错误码、`task.json` 字段、Agent 停止原因时同步更新测试和阶段文档。
 - `source_unchanged` 哈希源目录所有常规文件（排除 `.git`、虚拟环境、缓存、`work`、`artifacts` 等）；不可读文件会记录并使结果保守为 false。
 - 数据库凭据只通过 `MIGRATION_AGENT_DATABASE_URL` 注入；`backend/.env` 已被忽略，`backend/.env.example` 只保留占位符。业务表结构由 Alembic 管理，不在应用启动时自动执行迁移；LangGraph checkpointer 表由 `PostgresSaver.setup()` 管理，`migrations/env.py` 必须继续排除这些表。host 验证子进程会剥离 `MIGRATION_AGENT_` 前缀，数据库连接串不得传给被验证仓库的测试进程。
+- `AgentService.resume` 必须以 DB run/`thread_id`、初始 snapshot、trace、budget 和同一工作区恢复，不能重新创建任务副本；拒绝计划后图停在 interrupt，数据库 run 状态是权威，2D 对账前不能把图快照停在 `confirm` 当作可恢复信号。
 - 不在仓库、文档或提交信息中写入密钥；`.env*`、`work/`、`artifacts/`、缓存和虚拟环境已忽略。
 - 当前 `uv.lock` 由本机 `UV_DEFAULT_INDEX` 解析为清华镜像；公开 GitHub 前按 `docs/环境与模型配置记录.md` 的清单用公网 PyPI 重新锁定。
 
 ## 文档入口
 
 - `docs/阶段计划与待确认事项.md`：阶段范围、验收和学习检查的权威来源。
-- `docs/阶段6/持久化与任务模型.md`：任务/运行/事件/产物表、状态机、CAS 事务、租约、Alembic 迁移和验收结果。
+- `docs/阶段6/持久化与任务模型.md`：任务/运行/事件/产物表、状态机、CAS 事务、租约、Alembic 迁移、LangGraph interrupt/checkpointer、2B 恢复持久化和 2C 跨进程 AgentService/CLI。
 - `docs/阶段5/单任务Agent完整流程.md`：Agent 设计、真实运行、验收隔离、范围、工具和已知局限。
 - `docs/阶段5/阶段5第一步验收结果.json`：确定性回放、DeepSeek 运行、人工接管、预算和真实仓库诊断。
 - `docs/阶段4/`：工具接口、任务副本、Docker 验收和部署记录。

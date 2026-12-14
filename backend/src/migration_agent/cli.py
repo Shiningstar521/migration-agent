@@ -29,6 +29,15 @@ from migration_agent.tools import (
 )
 
 
+def _agent_exit_code(result: dict) -> int:
+    status = result.get("status")
+    if status in {"success", "plan_rejected"}:
+        return 0
+    if status == "awaiting_confirmation":
+        return 3
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="migration-agent",
@@ -134,55 +143,125 @@ def main(argv: list[str] | None = None) -> int:
     agent_run.add_argument("--scope-exclude", action="append", default=[])
     agent_run.add_argument("--core-file", action="append", default=[])
     agent_run.add_argument("--source-commit", default=None)
+    agent_confirm = agent_commands.add_parser(
+        "confirm",
+        help="Approve or reject a paused run and resume it when approved.",
+    )
+    agent_confirm.add_argument("run_id")
+    agent_confirm.add_argument(
+        "--reject",
+        action="store_true",
+        help="Reject the plan instead of approving it.",
+    )
+    agent_resume = agent_commands.add_parser(
+        "resume",
+        help="Resume an already approved queued run.",
+    )
+    agent_resume.add_argument("run_id")
+    agent_status = agent_commands.add_parser(
+        "status",
+        help="Show the persisted task, run, events and artifacts.",
+    )
+    agent_status.add_argument("run_id")
     args = parser.parse_args(argv)
 
     try:
         if args.command == "agent":
-            if not os.environ.get("DEEPSEEK_API_KEY", "").strip():
+            from migration_agent.agent.budget import AgentBudget
+            from migration_agent.agent.runner import AgentRunConfig
+            from migration_agent.agent.service import AgentService, ServiceError
+            from migration_agent.storage import (
+                StorageError,
+                TaskRepository,
+                open_database,
+            )
+            from migration_agent.storage.database import DatabaseConfigError
+
+            def require_api_key() -> bool:
+                if os.environ.get("DEEPSEEK_API_KEY", "").strip():
+                    return True
                 print(
                     "error: DEEPSEEK_API_KEY is not set; configure it in the environment.",
                     file=sys.stderr,
                 )
-                return 2
-            from migration_agent.agent.budget import AgentBudget
-            from migration_agent.agent.runner import AgentRunConfig, run_agent
+                return False
 
             try:
-                config = AgentRunConfig(
-                    source=args.source,
-                    workspace_root=args.workspace,
-                    acceptance=args.acceptance,
-                    validation_mode=args.validation_mode,
-                    target_project=args.target_project,
-                    image=args.image,
-                    timeout_seconds=args.timeout,
-                    budget=AgentBudget(
-                        max_model_calls=args.max_model_calls,
-                        max_tool_calls=args.max_tool_calls,
-                        max_repair_rounds=args.max_repair_rounds,
-                        max_tokens=args.max_tokens,
-                        max_seconds=args.max_seconds,
-                        max_execute_turns=args.max_execute_turns,
-                        max_plan_attempts=args.max_plan_attempts,
-                        max_tool_failures=args.max_tool_failures,
-                        max_context_chars=args.max_context_chars,
-                    ),
-                    max_context_files=args.max_context_files,
-                    max_context_bytes=args.max_context_bytes,
-                    auto_confirm=args.yes,
-                    model_name=args.model,
-                    base_url=args.base_url,
-                    scope_include=tuple(args.scope_include),
-                    scope_exclude=tuple(args.scope_exclude),
-                    core_files=tuple(args.core_file),
-                    source_commit=args.source_commit,
-                )
-            except ValueError as error:
+                database = open_database()
+            except DatabaseConfigError as error:
                 print(f"error: {error}", file=sys.stderr)
                 return 2
-            result = run_agent(config)
-            print(json.dumps(result, ensure_ascii=False, indent=2))
-            return 0 if result["status"] == "success" and result["source_unchanged"] else 1
+            service = AgentService(TaskRepository(database.sessions))
+            try:
+                if args.agent_command == "run":
+                    if not require_api_key():
+                        return 2
+                    try:
+                        config = AgentRunConfig(
+                            source=args.source,
+                            workspace_root=args.workspace,
+                            acceptance=args.acceptance,
+                            validation_mode=args.validation_mode,
+                            target_project=args.target_project,
+                            image=args.image,
+                            timeout_seconds=args.timeout,
+                            budget=AgentBudget(
+                                max_model_calls=args.max_model_calls,
+                                max_tool_calls=args.max_tool_calls,
+                                max_repair_rounds=args.max_repair_rounds,
+                                max_tokens=args.max_tokens,
+                                max_seconds=args.max_seconds,
+                                max_execute_turns=args.max_execute_turns,
+                                max_plan_attempts=args.max_plan_attempts,
+                                max_tool_failures=args.max_tool_failures,
+                                max_context_chars=args.max_context_chars,
+                            ),
+                            max_context_files=args.max_context_files,
+                            max_context_bytes=args.max_context_bytes,
+                            model_name=args.model,
+                            base_url=args.base_url,
+                            scope_include=tuple(args.scope_include),
+                            scope_exclude=tuple(args.scope_exclude),
+                            core_files=tuple(args.core_file),
+                            source_commit=args.source_commit,
+                        )
+                    except ValueError as error:
+                        print(f"error: {error}", file=sys.stderr)
+                        return 2
+                    result = service.start(config)
+                    if args.yes and result.get("status") == "awaiting_confirmation":
+                        result = service.confirm(result["run_id"], approved=True)
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
+                    return _agent_exit_code(result)
+                if args.agent_command == "confirm":
+                    approved = not args.reject
+                    if approved and not require_api_key():
+                        return 2
+                    result = service.confirm(args.run_id, approved=approved)
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
+                    return _agent_exit_code(result)
+                if args.agent_command == "resume":
+                    if not require_api_key():
+                        return 2
+                    result = service.resume(args.run_id)
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
+                    return _agent_exit_code(result)
+                if args.agent_command == "status":
+                    print(
+                        json.dumps(
+                            service.status(args.run_id),
+                            ensure_ascii=False,
+                            indent=2,
+                        )
+                    )
+                    return 0
+                print(f"error: unknown agent command: {args.agent_command}", file=sys.stderr)
+                return 2
+            except (ServiceError, StorageError, ValueError, OSError) as error:
+                print(f"error: {type(error).__name__}: {error}", file=sys.stderr)
+                return 2
+            finally:
+                database.engine.dispose()
         if args.command == "analyze-pydantic":
             report = analyze_directory(args.path)
             print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))

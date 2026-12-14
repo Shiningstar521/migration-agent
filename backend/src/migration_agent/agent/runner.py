@@ -206,7 +206,7 @@ def _context_prompt(
     return "\n".join(lines)
 
 
-def _initial_messages(
+def initial_messages(
     report: AnalysisReport,
     bundle: ContextBundle,
     repository: Path,
@@ -253,7 +253,7 @@ def _cli_confirm(plan: dict[str, Any], validation_display: str) -> bool:
     return answer in {"y", "yes"}
 
 
-def _save_result(
+def save_result(
     artifacts_dir: Path,
     trace: TraceRecorder,
     summary: dict[str, Any],
@@ -430,7 +430,7 @@ def run_agent(
         graph = build_graph(deps, checkpointer=checkpointer)
         graph_config = {"configurable": {"thread_id": run_thread_id}}
         final = graph.invoke(
-            initial_state(_initial_messages(report, bundle, repository, scope)),
+            initial_state(initial_messages(report, bundle, repository, scope)),
             config=graph_config,
         )
         if "__interrupt__" in final:
@@ -590,7 +590,7 @@ def run_agent(
             "source_unchanged": source_is_unchanged(),
             "finished_at": datetime.now(UTC).isoformat(),
         }
-    trace_path, result_path = _save_result(artifacts_dir, trace, summary, patch)
+    trace_path, result_path = save_result(artifacts_dir, trace, summary, patch)
     summary["trace"] = str(trace_path)
     summary["result"] = str(result_path)
     result_path.write_text(
