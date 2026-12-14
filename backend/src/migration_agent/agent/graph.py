@@ -12,6 +12,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
+from pydantic import BaseModel, ConfigDict
 
 from migration_agent.agent.budget import BudgetTracker
 from migration_agent.agent.model import ChatModel, ModelError, ModelReply
@@ -57,6 +58,14 @@ PLAN_INSTRUCTION = """Submit your migration plan now using the submit_plan tool.
 Describe the files you will change, the concrete migration steps, the validation command,
 and the main risks. The selected files are already in context; inspect only missing files.
 Do not edit any file yet."""
+
+
+class ConfirmationDecision(BaseModel):
+    """Strict schema for the human confirmation resume value."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    approved: bool
 
 
 @dataclass
@@ -347,8 +356,16 @@ def build_graph(
 
     def confirm_node(state: AgentState) -> AgentState:
         plan = state.get("plan") or {}
-        decision = interrupt({"type": "plan_confirmation", "plan": plan})
-        approved = decision.get("approved") if isinstance(decision, dict) else decision
+        decision = interrupt(
+            {"type": "plan_confirmation", "plan": plan},
+            response_schema=ConfirmationDecision,
+        )
+        if isinstance(decision, ConfirmationDecision):
+            approved = decision.approved
+        elif isinstance(decision, dict):
+            approved = decision.get("approved")
+        else:
+            approved = None
         if not isinstance(approved, bool):
             deps.trace.record("confirmation", approved=False, error="invalid decision")
             return {

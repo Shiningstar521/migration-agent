@@ -112,11 +112,11 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 - `budget.py`：模型/工具调用、修复轮数、token、时间、执行轮数、计划尝试、工具失败和上下文字符上限；`BudgetTracker.from_snapshot` 可恢复中断前的计数、token 和已用时间；停止原因稳定。
 - `trace.py`：事件轨迹，导出 `agent-trace.json`；`TraceRecorder.load` 恢复已有 trace，写入使用临时文件原子替换。
 - `toolbox.py`：模型工具 JSON Schema 和分派（`list_files`、`read_file`、`search_text`、`replace_text`、`apply_patch`、`run_tests`、`generate_diff`、`create_checkpoint`）。
-- `graph.py`：LangGraph `plan → confirm → execute → verify → finalize`；`confirm` 节点使用 `interrupt()`；`build_graph` 可注入 checkpointer，未注入时使用 `InMemorySaver`；计划阶段只提供 `submit_plan`，执行阶段才提供编辑工具；验收失败可在修复轮内回到 `execute`；`finish_reason=length` 会为每个 `tool_call_id` 回 `output_truncated` 工具消息而不执行调用。
+- `graph.py`：LangGraph `plan → confirm → execute → verify → finalize`；`confirm` 节点使用 `interrupt(..., response_schema=ConfirmationDecision)`，`ConfirmationDecision` 是严格 Pydantic 模型（`approved: bool`、额外字段拒绝），schema 会出现在 `Interrupt.response_schema` 和 preflight/status 的 `graph.response_schema`；`build_graph` 可注入 checkpointer，未注入时使用 `InMemorySaver`；计划阶段只提供 `submit_plan`，执行阶段才提供编辑工具；验收失败可在修复轮内回到 `execute`；`finish_reason=length` 会为每个 `tool_call_id` 回 `output_truncated` 工具消息而不执行调用。
 - `checkpointer.py`：`postgres_dsn()`、`open_postgres_checkpointer()` 和 `setup_postgres_checkpointer()`；连接生命周期覆盖整个 `graph.invoke`，表由 `PostgresSaver.setup()` 管理。
 - `service.py`：`AgentService.start/confirm/resume/status/preflight_resume/reconcile_expired_leases`；创建 DB task/run、claim、写到 `awaiting_confirmation`，confirm 后从 `run_config`、初始 snapshot、trace、budget 和 `start_checkpoint` 重建依赖，用同一 `thread_id` 执行 `Command(resume=...)`；**resume 不得重新 `create_task_workspace`**。`preflight_resume` 只读检查 DB 终态、图 `next`/interrupt、workspace/start checkpoint、初始 artifacts 和 plan；`confirm`/`resume` 在状态迁移前强制预检，DB plan 缺失时用 `set_run_plan` 回填。`reconcile_expired_leases` 只标记 `interrupted`，不自动 requeue。
 - `runner.py`：保留进程内 `run_agent` 入口，供脚本和回归测试使用；创建任务、分析上下文、构造 prompt、注入模型/验收、保存 `agent-result.json`、`agent.diff`、轨迹和初始 snapshot；`run_config_payload()` 生成不含密钥的持久化配置；`run_agent` 在 `__interrupt__` 时默认用 `confirm` 回调自动 resume，`stop_at_confirmation=True` 时返回 `awaiting_confirmation` 而不 resume；结果包含 `thread_id` 和 `start_checkpoint`；任务范围、核心文件和 source commit 也写入 `task.json`。
-- `cli.py`：`migration-agent agent run/confirm/resume/status` 和 `task`/`tool` 命令；`agent run` 使用 DB-backed `AgentService`，`agent status --preflight` 输出只读对账摘要。
+- `cli.py`：`migration-agent agent run/confirm/resume/status` 和 `task`/`tool` 命令；`agent run` 使用 DB-backed `AgentService`，`agent status --preflight` 输出只读对账摘要。`--preflight` 会新建 saver 连接并编译图，是诊断路径，不适合轮询。
 
 系统提示要求：小改动优先 `replace_text`，多 hunk 才用 `apply_patch`；不要重复读取已提供的文件；不得向源码添加调试代码、打印语句、自检或临时测试脚手架；验收契约就是完成标准。
 

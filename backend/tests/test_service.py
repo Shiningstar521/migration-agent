@@ -258,6 +258,10 @@ def test_preflight_accepts_paused_and_queued_run(service, tmp_path: Path):
     assert paused["graph"]["next"] == ["confirm"]
     assert paused["graph"]["interrupts"] > 0
     assert paused["graph"]["plan"] == service_object.repository.get_run(first["run_id"]).plan
+    schema = paused["graph"]["response_schema"]
+    assert schema["additionalProperties"] is False
+    assert schema["properties"]["approved"]["type"] == "boolean"
+    assert schema["required"] == ["approved"]
     assert {
         "db_status",
         "workspace",

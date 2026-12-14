@@ -31,7 +31,7 @@ plan       模型只能调用 submit_plan，提交迁移计划
   │
   ├─ 无效/预算耗尽 ──────────────────────────────► finalize
   ▼
-confirm    LangGraph interrupt；CLI 兼容模式自动展示并 resume
+confirm    LangGraph interrupt（严格 ConfirmationDecision schema）；CLI 兼容模式自动展示并 resume
   │
   ├─ 拒绝 ─────────────────────────────────────► finalize
   ▼
@@ -368,6 +368,7 @@ uv run --locked python scripts/run_agent_replay.py --mode docker
 - host 验证子进程会剥离 `MIGRATION_AGENT_` 前缀和 `_KEY` 后缀；`MIGRATION_AGENT_DATABASE_URL` 等数据库连接串不再进入被验证仓库的测试进程。`run_validation` 的 reader `join` 增加 10 秒超时，与 Docker 路径一致。
 - 新增测试覆盖 500KB 文件分页、UTF-8 多字节边界、过小字节预算、内部文件上限和敏感环境变量剥离。
 - 2026-12-14：`confirm` 节点改为 LangGraph interrupt；新增 PostgreSQL checkpointer 工厂、`stop_at_confirmation` 暂停路径和自动 resume 适配器，现有 CLI/测试行为保持不变。
+- 2026-12-14：confirm interrupt 增加严格 `ConfirmationDecision` response schema（`approved: bool`、额外字段拒绝），schema 暴露给 preflight/status，非法 resume 作为 `ValidationError` 失败。
 
 ## 公开仓库前
 

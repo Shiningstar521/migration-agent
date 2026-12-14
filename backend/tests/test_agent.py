@@ -4,11 +4,13 @@ import json
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from migration_agent.agent.budget import AgentBudget
 from migration_agent.agent.graph import (
     OMITTED_TOOL_RESULT,
     SYSTEM_PROMPT,
+    ConfirmationDecision,
     _shrink_messages,
 )
 from migration_agent.agent.model import (
@@ -153,6 +155,17 @@ def _config(tmp_path: Path, source: Path, contract: Path, **kwargs) -> AgentRunC
 def test_system_prompt_forbids_debug_scaffolding():
     assert "Do not add debug code" in SYSTEM_PROMPT
     assert "acceptance contract is the definition of done" in SYSTEM_PROMPT
+
+
+def test_confirmation_decision_is_strict():
+    assert ConfirmationDecision(approved=True).approved is True
+    for invalid in (
+        {"approved": "yes"},
+        {},
+        {"approved": True, "extra": 1},
+    ):
+        with pytest.raises(ValidationError):
+            ConfirmationDecision.model_validate(invalid)
 
 
 def test_run_config_payload_excludes_secrets(tmp_path: Path):

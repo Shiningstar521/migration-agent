@@ -107,6 +107,7 @@ dependencies = [
     { name = "langgraph-checkpoint-postgres" },
     { name = "openai" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "pydantic" },
     { name = "sqlalchemy" },
 ]
 
@@ -123,6 +124,7 @@ requires-dist = [
     { name = "langgraph-checkpoint-postgres", specifier = ">=3.3,<4" },
     { name = "openai", specifier = ">=3.66.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
+    { name = "pydantic", specifier = ">=2,<3" },
     { name = "sqlalchemy", specifier = ">=2.0.36,<2.1" },
 ]
 

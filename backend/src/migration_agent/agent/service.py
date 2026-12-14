@@ -598,11 +598,14 @@ class AgentService:
 
         configurable = (snapshot.config or {}).get("configurable", {})
         values = snapshot.values if isinstance(snapshot.values, dict) else {}
+        interrupts = tuple(getattr(snapshot, "interrupts", ()) or ())
+        response_schema = getattr(interrupts[0], "response_schema", None) if interrupts else None
         return {
             "thread_id": run.thread_id,
             "has_checkpoint": bool(configurable.get("checkpoint_id")),
             "next": list(snapshot.next or ()),
-            "interrupts": len(getattr(snapshot, "interrupts", ()) or ()),
+            "interrupts": len(interrupts),
+            "response_schema": response_schema,
             "plan": values.get("plan"),
         }, None
 

@@ -166,7 +166,10 @@ def main(argv: list[str] | None = None) -> int:
     agent_status.add_argument(
         "--preflight",
         action="store_true",
-        help="Also inspect graph state and resume preconditions.",
+        help=(
+            "Diagnostic: compile the graph and inspect resume preconditions. "
+            "Opens a checkpointer connection; avoid polling with this flag."
+        ),
     )
     args = parser.parse_args(argv)
 
