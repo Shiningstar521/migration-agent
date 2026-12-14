@@ -5,11 +5,12 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import subprocess
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from langgraph.types import Command
 
@@ -287,6 +288,10 @@ class AgentService:
                 f"run {run.id} is {run.status}, expected awaiting_confirmation",
                 code="run_not_awaiting_confirmation",
             )
+        if approved:
+            preflight = self.preflight_resume(run.id)
+            self._require_preflight(preflight, "confirm")
+            self._apply_preflight_repairs(run.id, preflight)
         updated = self.repository.record_confirmation(run.id, approved=approved)
         if approved:
             return self.resume(
@@ -309,6 +314,9 @@ class AgentService:
                 f"run {run.id} is {run.status}, expected queued",
                 code="run_not_queued",
             )
+        preflight = self.preflight_resume(run.id)
+        self._require_preflight(preflight, "resume")
+        self._apply_preflight_repairs(run.id, preflight)
         task = self.repository.get_task(run.task_id)
         claimed = self.repository.claim_run(
             run.id,
@@ -406,14 +414,272 @@ class AgentService:
         self._record_artifacts(run, task_directory, artifacts_dir, trace_path, result_path)
         return summary
 
+    # ---------------------------------------------------------------- preflight
+
+    def preflight_resume(self, run_id, *, check_graph: bool = True) -> dict[str, Any]:
+        """Inspect DB, graph and workspace without changing any state."""
+
+        run = self.repository.get_run(run_id)
+        checks: list[dict[str, Any]] = []
+        errors: list[str] = []
+        repairs: list[str] = []
+
+        def record(name: str, ok: bool, detail: Any) -> None:
+            checks.append({"name": name, "ok": bool(ok), "detail": detail})
+            if not ok:
+                errors.append(name)
+
+        terminal = run.status in {
+            RunStatus.SUCCEEDED.value,
+            RunStatus.FAILED.value,
+            RunStatus.CANCELLED.value,
+        }
+        record("db_status", not terminal, {"status": run.status, "terminal": terminal})
+        if terminal:
+            return self._preflight_result(
+                run,
+                checks,
+                errors,
+                repairs,
+                required_action="none",
+                graph=None,
+            )
+
+        if run.status == RunStatus.RUNNING.value:
+            lease = run.lease_expires_at
+            if lease is not None and lease.tzinfo is None:
+                lease = lease.replace(tzinfo=UTC)
+            expired = lease is not None and lease < datetime.now(UTC)
+            record(
+                "lease",
+                not expired,
+                {
+                    "expires_at": self._iso(run.lease_expires_at),
+                    "expired": expired,
+                },
+            )
+            required_action = "reconcile" if expired else "wait"
+        elif run.status == RunStatus.AWAITING_CONFIRMATION.value:
+            required_action = "confirm"
+        elif run.status == RunStatus.QUEUED.value:
+            required_action = "resume"
+        elif run.status == RunStatus.INTERRUPTED.value:
+            required_action = "requeue"
+        else:
+            record("db_status_action", False, {"status": run.status})
+            required_action = "none"
+
+        workspace = Path(run.workspace_path).expanduser().resolve()
+        task_directory = workspace.parent
+        workspace_ok = (
+            workspace.is_dir()
+            and (workspace / ".git").exists()
+            and (task_directory / "task.json").is_file()
+        )
+        record("workspace", workspace_ok, {"path": str(workspace)})
+
+        snapshot_path = task_directory / "artifacts" / "initial-snapshot.json"
+        source_path = task_directory / "artifacts" / "source-fingerprint.json"
+        record("initial_snapshot", snapshot_path.is_file(), {"path": str(snapshot_path)})
+        record(
+            "source_fingerprint",
+            source_path.is_file(),
+            {"path": str(source_path)},
+        )
+
+        if run.start_checkpoint:
+            start_ok, start_detail = self._check_start_checkpoint(
+                workspace,
+                run.start_checkpoint,
+            )
+        else:
+            start_ok, start_detail = False, {"reason": "missing_start_checkpoint"}
+        record("start_checkpoint", start_ok, start_detail)
+
+        graph_info: dict[str, Any] | None = None
+        if check_graph:
+            graph_info, graph_error = self._inspect_graph(run, task_directory)
+            if graph_error:
+                record("graph", False, {"error": graph_error})
+            else:
+                assert graph_info is not None
+                record(
+                    "graph_thread",
+                    graph_info["has_checkpoint"],
+                    {
+                        "thread_id": run.thread_id,
+                        "next": graph_info["next"],
+                    },
+                )
+                if required_action in {"confirm", "resume"}:
+                    record(
+                        "graph_interrupt",
+                        graph_info["next"] == ["confirm"] and graph_info["interrupts"] > 0,
+                        {
+                            "next": graph_info["next"],
+                            "interrupts": graph_info["interrupts"],
+                        },
+                    )
+                if graph_info["has_checkpoint"]:
+                    plan_ok, plan_detail, repair = self._check_plan(
+                        run.plan,
+                        graph_info.get("plan"),
+                    )
+                    record("plan", plan_ok, plan_detail)
+                    if repair:
+                        repairs.append(repair)
+                else:
+                    record("plan", False, {"reason": "graph_checkpoint_missing"})
+        else:
+            checks.append(
+                {
+                    "name": "graph_check",
+                    "ok": True,
+                    "detail": {"skipped": True},
+                }
+            )
+
+        return self._preflight_result(
+            run,
+            checks,
+            errors,
+            repairs,
+            required_action=required_action,
+            graph=graph_info,
+        )
+
+    def reconcile_expired_leases(self) -> list[str]:
+        """Mark expired active runs as interrupted and return their ids."""
+
+        return [str(run_id) for run_id in self.repository.interrupt_expired_leases()]
+
+    def _preflight_result(
+        self,
+        run,
+        checks: list[dict[str, Any]],
+        errors: list[str],
+        repairs: list[str],
+        *,
+        required_action: str,
+        graph: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "run_id": str(run.id),
+            "task_id": str(run.task_id),
+            "status": run.status,
+            "resumable": not errors and required_action in {"confirm", "resume"},
+            "required_action": required_action,
+            "checks": checks,
+            "errors": errors,
+            "repair_actions": repairs,
+            "graph": graph,
+        }
+
+    def _inspect_graph(
+        self,
+        run,
+        task_directory: Path,
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        deps = AgentDependencies(
+            model=cast(Any, _NoopModel()),
+            toolbox=cast(Any, _NoopToolbox()),
+            validate=_noop_validate,
+            budget=BudgetTracker(AgentBudget()),
+            trace=TraceRecorder(),
+            artifacts_dir=task_directory / "artifacts",
+        )
+        try:
+            with open_postgres_checkpointer(self.checkpointer_url) as saver:
+                graph = build_graph(deps, checkpointer=saver)
+                snapshot = graph.get_state({"configurable": {"thread_id": run.thread_id}})
+        except Exception as error:
+            return None, f"{type(error).__name__}: {error}"
+
+        configurable = (snapshot.config or {}).get("configurable", {})
+        values = snapshot.values if isinstance(snapshot.values, dict) else {}
+        return {
+            "thread_id": run.thread_id,
+            "has_checkpoint": bool(configurable.get("checkpoint_id")),
+            "next": list(snapshot.next or ()),
+            "interrupts": len(getattr(snapshot, "interrupts", ()) or ()),
+            "plan": values.get("plan"),
+        }, None
+
+    @staticmethod
+    def _check_start_checkpoint(
+        workspace: Path,
+        checkpoint: str,
+    ) -> tuple[bool, dict[str, Any]]:
+        if not workspace.is_dir() or not (workspace / ".git").exists():
+            return False, {"reason": "workspace_missing"}
+        try:
+            result = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(workspace),
+                    "merge-base",
+                    "--is-ancestor",
+                    checkpoint,
+                    "HEAD",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return False, {"error": str(error)}
+        return result.returncode == 0, {
+            "returncode": result.returncode,
+            "stderr": result.stderr[:200],
+        }
+
+    @staticmethod
+    def _check_plan(
+        db_plan: Any,
+        graph_plan: Any,
+    ) -> tuple[bool, dict[str, Any], str | None]:
+        if db_plan is None and isinstance(graph_plan, dict):
+            return True, {"repair": "backfill_plan"}, "backfill_plan"
+        if db_plan is None and graph_plan is None:
+            return False, {"reason": "plan_missing"}, None
+        if isinstance(db_plan, dict) and isinstance(graph_plan, dict):
+            if db_plan == graph_plan:
+                return True, {"match": True}, None
+            return False, {"reason": "plan_mismatch"}, None
+        return False, {"reason": "plan_invalid"}, None
+
+    @staticmethod
+    def _require_preflight(preflight: Mapping[str, Any], action: str) -> None:
+        if not preflight.get("resumable") or preflight.get("required_action") != action:
+            raise ServiceError(
+                f"preflight failed for {action}: {preflight.get('errors', [])}",
+                code="preflight_failed",
+            )
+
+    def _apply_preflight_repairs(self, run_id, preflight: Mapping[str, Any]) -> None:
+        if "backfill_plan" not in preflight.get("repair_actions", ()):
+            return
+        graph_info = preflight.get("graph")
+        plan = graph_info.get("plan") if isinstance(graph_info, dict) else None
+        if isinstance(plan, dict):
+            self.repository.set_run_plan(run_id, plan=plan)
+
     # ------------------------------------------------------------------ status
 
-    def status(self, run_id) -> dict[str, Any]:
+    def status(
+        self,
+        run_id,
+        *,
+        include_preflight: bool = False,
+    ) -> dict[str, Any]:
         run = self.repository.get_run(run_id)
         task = self.repository.get_task(run.task_id)
         events = self.repository.list_events(task_id=task.id, limit=1_000)
         artifacts = self.repository.list_artifacts(run.id)
-        return {
+        payload = {
             "run": {
                 "id": str(run.id),
                 "task_id": str(run.task_id),
@@ -458,6 +724,9 @@ class AgentService:
                 for artifact in artifacts
             ],
         }
+        if include_preflight:
+            payload["preflight"] = self.preflight_resume(run_id)
+        return payload
 
     # ------------------------------------------------------------------ helpers
 
@@ -835,3 +1104,20 @@ class AgentService:
     @staticmethod
     def _iso(value: datetime | None) -> str | None:
         return value.isoformat() if value is not None else None
+
+
+class _NoopModel:
+    def complete(self, messages, tools=None):
+        raise RuntimeError("preflight must not call the model")
+
+
+class _NoopToolbox:
+    def schemas(self):
+        return []
+
+    def execute(self, name, arguments):
+        raise RuntimeError("preflight must not call tools")
+
+
+def _noop_validate(repository, artifacts_dir):
+    raise RuntimeError("preflight must not run validation")

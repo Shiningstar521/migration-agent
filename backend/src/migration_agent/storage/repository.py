@@ -386,6 +386,31 @@ class TaskRepository:
             session.refresh(run)
             return run
 
+    def set_run_plan(self, run_id: UUID | str, *, plan: Mapping[str, Any]) -> Run:
+        identifier = _uuid(run_id)
+        allowed = {
+            RunStatus.AWAITING_CONFIRMATION.value,
+            RunStatus.QUEUED.value,
+        }
+        with self._sessions.begin() as session:
+            run = session.get(Run, identifier, with_for_update=True)
+            if run is None:
+                raise NotFoundError(f"run not found: {identifier}")
+            if run.status not in allowed:
+                raise InvalidTransitionError(
+                    f"run {identifier} is {run.status}, expected awaiting_confirmation or queued"
+                )
+            run.plan = dict(plan)
+            session.flush()
+            self._append_event(
+                session,
+                run.task_id,
+                run.id,
+                "plan_reconciled",
+                {"plan": dict(plan)},
+            )
+            return run
+
     def requeue_run(self, run_id: UUID | str) -> Run:
         identifier = _uuid(run_id)
         with self._sessions.begin() as session:

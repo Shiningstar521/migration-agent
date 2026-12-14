@@ -163,6 +163,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Show the persisted task, run, events and artifacts.",
     )
     agent_status.add_argument("run_id")
+    agent_status.add_argument(
+        "--preflight",
+        action="store_true",
+        help="Also inspect graph state and resume preconditions.",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -249,7 +254,10 @@ def main(argv: list[str] | None = None) -> int:
                 if args.agent_command == "status":
                     print(
                         json.dumps(
-                            service.status(args.run_id),
+                            service.status(
+                                args.run_id,
+                                include_preflight=args.preflight,
+                            ),
                             ensure_ascii=False,
                             indent=2,
                         )

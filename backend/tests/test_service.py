@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 
 from migration_agent.agent.budget import AgentBudget
 from migration_agent.agent.checkpointer import (
@@ -24,7 +25,7 @@ from migration_agent.storage import (
     TaskRepository,
     open_database,
 )
-from migration_agent.storage.models import Task
+from migration_agent.storage.models import Run, Task
 
 POSTGRES_URL = os.environ.get("MIGRATION_AGENT_TEST_DATABASE_URL")
 
@@ -226,10 +227,188 @@ def test_service_status_reports_paused_run(service, tmp_path: Path):
     created_tasks.append(first["task_id"])
     thread_ids.append(first["thread_id"])
 
-    status = service_object.status(first["run_id"])
+    status = service_object.status(first["run_id"], include_preflight=True)
 
     assert status["run"]["status"] == "awaiting_confirmation"
     assert status["run"]["thread_id"] == first["thread_id"]
     assert status["run"]["plan"]["summary"] == "Change the value assignment."
     assert any(event["type"] == "plan_ready" for event in status["events"])
     assert any(artifact["kind"] == "initial_snapshot" for artifact in status["artifacts"])
+    assert status["preflight"]["required_action"] == "confirm"
+    assert status["preflight"]["resumable"] is True
+
+
+def test_preflight_accepts_paused_and_queued_run(service, tmp_path: Path):
+    service_object, _database, created_tasks, thread_ids = service
+    source, contract, target = _setup(tmp_path)
+    config = _config(tmp_path, source, contract, target)
+    first = service_object.start(
+        config,
+        model=ScriptedModel([_plan_reply()]),
+        validation_runner=ScriptedValidation(),
+    )
+    created_tasks.append(first["task_id"])
+    thread_ids.append(first["thread_id"])
+
+    paused = service_object.preflight_resume(first["run_id"])
+    assert paused["status"] == "awaiting_confirmation"
+    assert paused["resumable"] is True
+    assert paused["required_action"] == "confirm"
+    assert paused["errors"] == []
+    assert paused["graph"]["next"] == ["confirm"]
+    assert paused["graph"]["interrupts"] > 0
+    assert paused["graph"]["plan"] == service_object.repository.get_run(first["run_id"]).plan
+    assert {
+        "db_status",
+        "workspace",
+        "initial_snapshot",
+        "source_fingerprint",
+        "start_checkpoint",
+        "graph_thread",
+        "graph_interrupt",
+        "plan",
+    } <= {check["name"] for check in paused["checks"]}
+
+    service_object.repository.record_confirmation(first["run_id"], approved=True)
+    queued = service_object.preflight_resume(first["run_id"])
+    assert queued["status"] == "queued"
+    assert queued["resumable"] is True
+    assert queued["required_action"] == "resume"
+    assert queued["graph"]["next"] == ["confirm"]
+
+
+def test_preflight_treats_cancelled_run_as_terminal(service, tmp_path: Path):
+    service_object, _database, created_tasks, thread_ids = service
+    source, contract, target = _setup(tmp_path)
+    config = _config(tmp_path, source, contract, target)
+    first = service_object.start(
+        config,
+        model=ScriptedModel([_plan_reply()]),
+        validation_runner=ScriptedValidation(),
+    )
+    created_tasks.append(first["task_id"])
+    thread_ids.append(first["thread_id"])
+    service_object.confirm(first["run_id"], approved=False)
+
+    preflight = service_object.preflight_resume(first["run_id"])
+
+    assert preflight["status"] == "cancelled"
+    assert preflight["resumable"] is False
+    assert preflight["required_action"] == "none"
+    assert preflight["graph"] is None
+    db_check = next(check for check in preflight["checks"] if check["name"] == "db_status")
+    assert db_check["ok"] is False
+
+
+def test_preflight_detects_missing_workspace(service, tmp_path: Path):
+    service_object, _database, created_tasks, thread_ids = service
+    source, contract, target = _setup(tmp_path)
+    config = _config(tmp_path, source, contract, target)
+    first = service_object.start(
+        config,
+        model=ScriptedModel([_plan_reply()]),
+        validation_runner=ScriptedValidation(),
+    )
+    created_tasks.append(first["task_id"])
+    thread_ids.append(first["thread_id"])
+    workspace = Path(first["repository"])
+    workspace.rename(workspace.with_name("repo-missing"))
+
+    preflight = service_object.preflight_resume(first["run_id"])
+
+    assert preflight["resumable"] is False
+    workspace = next(check for check in preflight["checks"] if check["name"] == "workspace")
+    assert workspace["ok"] is False
+
+
+def test_preflight_detects_plan_mismatch(service, tmp_path: Path):
+    service_object, _database, created_tasks, thread_ids = service
+    source, contract, target = _setup(tmp_path)
+    config = _config(tmp_path, source, contract, target)
+    first = service_object.start(
+        config,
+        model=ScriptedModel([_plan_reply()]),
+        validation_runner=ScriptedValidation(),
+    )
+    created_tasks.append(first["task_id"])
+    thread_ids.append(first["thread_id"])
+    service_object.repository.set_run_plan(
+        first["run_id"],
+        plan={"summary": "different plan"},
+    )
+
+    preflight = service_object.preflight_resume(first["run_id"])
+
+    assert preflight["resumable"] is False
+    plan_check = next(check for check in preflight["checks"] if check["name"] == "plan")
+    assert plan_check["ok"] is False
+    assert plan_check["detail"]["reason"] == "plan_mismatch"
+
+
+def test_preflight_backfills_missing_db_plan(service, tmp_path: Path):
+    service_object, database, created_tasks, thread_ids = service
+    source, contract, target = _setup(tmp_path)
+    config = _config(tmp_path, source, contract, target)
+    first = service_object.start(
+        config,
+        model=ScriptedModel([_plan_reply()]),
+        validation_runner=ScriptedValidation(),
+    )
+    created_tasks.append(first["task_id"])
+    thread_ids.append(first["thread_id"])
+    with database.sessions.begin() as session:
+        session.execute(update(Run).where(Run.id == UUID(first["run_id"])).values(plan=None))
+
+    preflight = service_object.preflight_resume(first["run_id"])
+    assert preflight["resumable"] is True
+    assert "backfill_plan" in preflight["repair_actions"]
+
+    result = service_object.confirm(
+        first["run_id"],
+        approved=True,
+        model=ScriptedModel([_patch_reply(), _done_reply()]),
+        validation_runner=ScriptedValidation(),
+    )
+    assert result["status"] == "success"
+    assert service_object.repository.get_run(first["run_id"]).plan == (preflight["graph"]["plan"])
+
+
+def test_preflight_reports_expired_lease_and_reconciles(service, tmp_path: Path):
+    service_object, database, created_tasks, thread_ids = service
+    source, contract, target = _setup(tmp_path)
+    config = _config(tmp_path, source, contract, target)
+    first = service_object.start(
+        config,
+        model=ScriptedModel([_plan_reply()]),
+        validation_runner=ScriptedValidation(),
+    )
+    created_tasks.append(first["task_id"])
+    thread_ids.append(first["thread_id"])
+    with database.sessions.begin() as session:
+        session.execute(
+            update(Run)
+            .where(Run.id == UUID(first["run_id"]))
+            .values(
+                status="running",
+                worker_id="stale-worker",
+                lease_expires_at=datetime.now(UTC) - timedelta(seconds=5),
+            )
+        )
+        session.execute(
+            update(Task).where(Task.id == UUID(first["task_id"])).values(status="running")
+        )
+
+    before = service_object.preflight_resume(first["run_id"])
+    assert before["resumable"] is False
+    assert before["required_action"] == "reconcile"
+    lease_check = next(check for check in before["checks"] if check["name"] == "lease")
+    assert lease_check["ok"] is False
+
+    interrupted = service_object.reconcile_expired_leases()
+    assert first["run_id"] in interrupted
+    after = service_object.preflight_resume(first["run_id"])
+    assert after["resumable"] is False
+    assert after["required_action"] == "requeue"
+    assert service_object.repository.get_run(first["run_id"]).status == (
+        RunStatus.INTERRUPTED.value
+    )

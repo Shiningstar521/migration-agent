@@ -1,12 +1,12 @@
 # 面向 Python 仓库的依赖升级与迁移 Agent 平台
 
-当前已完成阶段 2 的可复现基线、阶段 3 的静态分析与上下文选择、阶段 4 的工具接口与 Docker 隔离执行、阶段 5 的模型客户端、工具协议、LangGraph 单任务流程和验收（真实成功、人工拒绝、预算耗尽、工具失败），以及阶段 6 第一步的任务/运行/事件/产物持久化、状态机与 Alembic 迁移；阶段 6 第二步 2A 已完成 LangGraph interrupt、PostgreSQL checkpointer 工厂和自动 resume 适配，2B 已完成 `run_config`、初始 snapshot、budget/trace 恢复、start/result checkpoint 和产物登记接口；2C 已完成 `AgentService`/CLI 的跨进程 run → `awaiting_confirmation` → confirm/resume；PostgreSQL 0002 已应用，完整测试 150 passed, 1 skipped。fastapi-pagination 真实仓库的 8 项契约已通过 Agent 端到端迁移，更新日期为 2026-12-14。
+当前已完成阶段 2 的可复现基线、阶段 3 的静态分析与上下文选择、阶段 4 的工具接口与 Docker 隔离执行、阶段 5 的模型客户端、工具协议、LangGraph 单任务流程和验收（真实成功、人工拒绝、预算耗尽、工具失败），以及阶段 6 第一步的任务/运行/事件/产物持久化、状态机与 Alembic 迁移；阶段 6 第二步 2A 已完成 LangGraph interrupt、PostgreSQL checkpointer 工厂和自动 resume 适配，2B 已完成 `run_config`、初始 snapshot、budget/trace 恢复、start/result checkpoint 和产物登记接口；2C 已完成 `AgentService`/CLI 的跨进程 run → `awaiting_confirmation` → confirm/resume；2D 已完成只读 `preflight_resume` 的 DB/图/workspace/plan 对账和过期租约标记；PostgreSQL 0002 已应用，完整测试 158 passed, 1 skipped。fastapi-pagination 真实仓库的 8 项契约已通过 Agent 端到端迁移，更新日期为 2026-12-14。
 
 本项目目标是交付一个具备完整使用流程、可验证工程能力和可复现实验结果的应用。
 
 ## 文档入口
 
-- [阶段 6 持久化、任务模型与 interrupt](docs/阶段6/持久化与任务模型.md)记录任务、运行、事件和产物表、状态机、事务性仓储、租约、Alembic 迁移、LangGraph interrupt、checkpointer、2B 恢复持久化和 2C 跨进程 AgentService/CLI。
+- [阶段 6 持久化、任务模型与 interrupt](docs/阶段6/持久化与任务模型.md)记录任务、运行、事件和产物表、状态机、事务性仓储、租约、Alembic 迁移、LangGraph interrupt、checkpointer、2B 恢复持久化、2C 跨进程 AgentService/CLI 和 2D `preflight_resume` 对账。
 - [阶段 5 单任务 Agent 完整流程](docs/阶段5/单任务Agent完整流程.md)记录模型客户端、工具协议、LangGraph 图、预算、轨迹、确定性回放和真实 DeepSeek 运行。
 - [阶段 5 第一步验收结果](docs/阶段5/阶段5第一步验收结果.json)记录测试、确定性回放、DeepSeek smoke 和固定样例的结构化结果。
 - [阶段 4 工具接口与任务隔离](docs/阶段4/工具接口与任务隔离.md)记录结构化文件工具、补丁、验证、任务副本、检查点和当前隔离边界。
@@ -32,7 +32,7 @@
 
 按真实开发顺序推进需求、实现、测试和交付，由助手持续完成项目。文档记录设计和验证结果，用户在开发过程中自主学习。学习检查作为可选参考。
 
-阶段 1 已形成需求与环境方案。阶段 2 已复跑人工样例和固定历史分页仓库，保留旧环境、直接升级及转换工具结果。阶段 3 已完成本地跨文件引用、规则对应文档章节以及按文件和字节预算读取上下文。阶段 4 已实现可独立调用的迁移工具、目录级任务副本、Docker 执行器和固定样例完整流程，并在 Ubuntu worker 上完成真实容器验收。阶段 5 已完成模型客户端、工具协议、预算与轨迹、LangGraph 的 `计划 → 确认 → 执行 → 验证` 图，并用真实目标环境和独立契约完成无模型回放；`deepseek-flash` 的真实成功、人工拒绝计划、预算耗尽和工具失败场景均已记录，fastapi-pagination 真实仓库的 8 项契约也已通过 Agent 端到端迁移。Docker 模式回放已在 Ubuntu worker 上通过。阶段 6 第一步已实现任务、运行、事件和产物持久化、状态机、worker 租约字段和 Alembic 迁移，PostgreSQL 升降级与并发创建 run 测试通过；第二步 2A 已把人工确认改为 LangGraph interrupt，新增 PostgreSQL checkpointer 工厂、显式 setup 和自动 resume 适配器；2B 已补齐 `run_config`、初始 snapshot、budget/trace 恢复、start/result checkpoint 和产物登记接口；2C 已接入 `AgentService`/CLI 的跨进程 run → 确认 → resume，使用 PostgresSaver 和同一 `thread_id`，不重新创建工作区。PostgreSQL 0002 已应用并完成集成验证，带 `.env` 的完整测试 150 passed / 1 skipped。下一步进入 2D 对账与故障注入。
+阶段 1 已形成需求与环境方案。阶段 2 已复跑人工样例和固定历史分页仓库，保留旧环境、直接升级及转换工具结果。阶段 3 已完成本地跨文件引用、规则对应文档章节以及按文件和字节预算读取上下文。阶段 4 已实现可独立调用的迁移工具、目录级任务副本、Docker 执行器和固定样例完整流程，并在 Ubuntu worker 上完成真实容器验收。阶段 5 已完成模型客户端、工具协议、预算与轨迹、LangGraph 的 `计划 → 确认 → 执行 → 验证` 图，并用真实目标环境和独立契约完成无模型回放；`deepseek-flash` 的真实成功、人工拒绝计划、预算耗尽和工具失败场景均已记录，fastapi-pagination 真实仓库的 8 项契约也已通过 Agent 端到端迁移。Docker 模式回放已在 Ubuntu worker 上通过。阶段 6 第一步已实现任务、运行、事件和产物持久化、状态机、worker 租约字段和 Alembic 迁移，PostgreSQL 升降级与并发创建 run 测试通过；第二步 2A 已把人工确认改为 LangGraph interrupt，新增 PostgreSQL checkpointer 工厂、显式 setup 和自动 resume 适配器；2B 已补齐 `run_config`、初始 snapshot、budget/trace 恢复、start/result checkpoint 和产物登记接口；2C 已接入 `AgentService`/CLI 的跨进程 run → 确认 → resume，使用 PostgresSaver 和同一 `thread_id`，不重新创建工作区；2D 已实现只读 `preflight_resume` 对账、plan 回填和过期租约标记。PostgreSQL 0002 已应用并完成集成验证，带 `.env` 的完整测试 158 passed / 1 skipped。下一步接入 FastAPI、Celery/Redis 和 6.5 故障注入。
 
 后续开发与文档更新均在当前项目目录进行，文档统一放在 `docs/` 下。
 
@@ -86,7 +86,7 @@ Agent 持久化流程（`agent run` 默认停在 `awaiting_confirmation`，退�
 
 ```powershell
 uv run --locked --env-file .env migration-agent agent run <source> --acceptance <contract> --target-project <target>
-uv run --locked --env-file .env migration-agent agent status <run_id>
+uv run --locked --env-file .env migration-agent agent status <run_id> --preflight
 uv run --locked --env-file .env migration-agent agent confirm <run_id>
 uv run --locked --env-file .env migration-agent agent confirm <run_id> --reject
 uv run --locked --env-file .env migration-agent agent resume <run_id>

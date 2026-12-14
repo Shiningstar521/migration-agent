@@ -395,4 +395,4 @@ uv run --locked pytest
 
 1. 阶段 5 验收完成：host 样例、真实 fastapi-pagination 和 Docker 回放均已通过；
 2. 根据真实 trace 评估执行轮数、分批执行、上下文裁剪和默认预算；
-3. 阶段 6 正在进行：2A/2B/2C 已完成 interrupt、checkpointer、恢复持久化和跨进程 AgentService/CLI；下一步 2D 对账与故障注入。
+3. 阶段 6 正在进行：2A/2B/2C/2D 已完成 interrupt、checkpointer、恢复持久化、跨进程 AgentService/CLI 和 `preflight_resume` 对账；下一步 FastAPI、Celery/Redis 与故障注入。

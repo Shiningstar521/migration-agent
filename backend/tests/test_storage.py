@@ -208,6 +208,17 @@ def test_plan_confirmation_releases_worker_and_requeues(repository):
     ]
 
 
+def test_set_run_plan_updates_paused_run(repository):
+    _task_row, run = _running_run(repository)
+    repository.mark_awaiting_confirmation(run.id, plan={"summary": "old"})
+
+    updated = repository.set_run_plan(run.id, plan={"summary": "new"})
+
+    assert updated.plan == {"summary": "new"}
+    assert repository.get_run(run.id).plan == {"summary": "new"}
+    assert _event_types(repository, run_id=run.id)[-1] == "plan_reconciled"
+
+
 def test_rejected_plan_cancels_run_and_task(repository):
     task, run = _running_run(repository)
     repository.mark_awaiting_confirmation(run.id, plan={"summary": "x"})

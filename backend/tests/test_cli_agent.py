@@ -47,6 +47,18 @@ def test_agent_status_reads_persisted_run(tmp_path: Path, monkeypatch, capsys):
     assert any(event["type"] == "plan_ready" for event in payload["events"])
 
 
+def test_agent_status_preflight_includes_summary(tmp_path: Path, monkeypatch, capsys):
+    _repository, _task, run = _sqlite_task(tmp_path, monkeypatch)
+
+    code = main(["agent", "status", str(run.id), "--preflight"])
+
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "preflight" in payload
+    assert payload["preflight"]["required_action"] == "confirm"
+    assert payload["preflight"]["resumable"] is False
+
+
 def test_agent_confirm_reject_does_not_need_model_key(tmp_path: Path, monkeypatch):
     repository, _task, run = _sqlite_task(tmp_path, monkeypatch)
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)

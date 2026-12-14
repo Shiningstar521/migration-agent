@@ -36,7 +36,7 @@ uv run --locked migration-agent select-context <source> --scope "pkg/**" --max-f
 uv run --locked migration-agent tool list <task-root>
 uv run --locked migration-agent task create <source> <workspace> --scope-include "pkg/**" --core-file "pkg/api.py"
 uv run --locked --env-file .env migration-agent agent run <source> --acceptance <contract> --target-project <target>
-uv run --locked --env-file .env migration-agent agent status <run_id>
+uv run --locked --env-file .env migration-agent agent status <run_id> --preflight
 uv run --locked --env-file .env migration-agent agent confirm <run_id>
 uv run --locked --env-file .env migration-agent agent confirm <run_id> --reject
 uv run --locked --env-file .env migration-agent agent resume <run_id>
@@ -114,9 +114,9 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 - `toolbox.py`：模型工具 JSON Schema 和分派（`list_files`、`read_file`、`search_text`、`replace_text`、`apply_patch`、`run_tests`、`generate_diff`、`create_checkpoint`）。
 - `graph.py`：LangGraph `plan → confirm → execute → verify → finalize`；`confirm` 节点使用 `interrupt()`；`build_graph` 可注入 checkpointer，未注入时使用 `InMemorySaver`；计划阶段只提供 `submit_plan`，执行阶段才提供编辑工具；验收失败可在修复轮内回到 `execute`；`finish_reason=length` 会为每个 `tool_call_id` 回 `output_truncated` 工具消息而不执行调用。
 - `checkpointer.py`：`postgres_dsn()`、`open_postgres_checkpointer()` 和 `setup_postgres_checkpointer()`；连接生命周期覆盖整个 `graph.invoke`，表由 `PostgresSaver.setup()` 管理。
-- `service.py`：`AgentService.start/confirm/resume/status`；创建 DB task/run、claim、写到 `awaiting_confirmation`，confirm 后从 `run_config`、初始 snapshot、trace、budget 和 `start_checkpoint` 重建依赖，用同一 `thread_id` 执行 `Command(resume=...)`；**resume 不得重新 `create_task_workspace`**。
+- `service.py`：`AgentService.start/confirm/resume/status/preflight_resume/reconcile_expired_leases`；创建 DB task/run、claim、写到 `awaiting_confirmation`，confirm 后从 `run_config`、初始 snapshot、trace、budget 和 `start_checkpoint` 重建依赖，用同一 `thread_id` 执行 `Command(resume=...)`；**resume 不得重新 `create_task_workspace`**。`preflight_resume` 只读检查 DB 终态、图 `next`/interrupt、workspace/start checkpoint、初始 artifacts 和 plan；`confirm`/`resume` 在状态迁移前强制预检，DB plan 缺失时用 `set_run_plan` 回填。`reconcile_expired_leases` 只标记 `interrupted`，不自动 requeue。
 - `runner.py`：保留进程内 `run_agent` 入口，供脚本和回归测试使用；创建任务、分析上下文、构造 prompt、注入模型/验收、保存 `agent-result.json`、`agent.diff`、轨迹和初始 snapshot；`run_config_payload()` 生成不含密钥的持久化配置；`run_agent` 在 `__interrupt__` 时默认用 `confirm` 回调自动 resume，`stop_at_confirmation=True` 时返回 `awaiting_confirmation` 而不 resume；结果包含 `thread_id` 和 `start_checkpoint`；任务范围、核心文件和 source commit 也写入 `task.json`。
-- `cli.py`：`migration-agent agent run/confirm/resume/status` 和 `task`/`tool` 命令；`agent run` 使用 DB-backed `AgentService`。
+- `cli.py`：`migration-agent agent run/confirm/resume/status` 和 `task`/`tool` 命令；`agent run` 使用 DB-backed `AgentService`，`agent status --preflight` 输出只读对账摘要。
 
 系统提示要求：小改动优先 `replace_text`，多 hunk 才用 `apply_patch`；不要重复读取已提供的文件；不得向源码添加调试代码、打印语句、自检或临时测试脚手架；验收契约就是完成标准。
 
@@ -136,7 +136,8 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 - 修改 `ToolResult` 错误码、`task.json` 字段、Agent 停止原因时同步更新测试和阶段文档。
 - `source_unchanged` 哈希源目录所有常规文件（排除 `.git`、虚拟环境、缓存、`work`、`artifacts` 等）；不可读文件会记录并使结果保守为 false。
 - 数据库凭据只通过 `MIGRATION_AGENT_DATABASE_URL` 注入；`backend/.env` 已被忽略，`backend/.env.example` 只保留占位符。业务表结构由 Alembic 管理，不在应用启动时自动执行迁移；LangGraph checkpointer 表由 `PostgresSaver.setup()` 管理，`migrations/env.py` 必须继续排除这些表。host 验证子进程会剥离 `MIGRATION_AGENT_` 前缀，数据库连接串不得传给被验证仓库的测试进程。
-- `AgentService.resume` 必须以 DB run/`thread_id`、初始 snapshot、trace、budget 和同一工作区恢复，不能重新创建任务副本；拒绝计划后图停在 interrupt，数据库 run 状态是权威，2D 对账前不能把图快照停在 `confirm` 当作可恢复信号。
+- `AgentService.resume` 必须以 DB run/`thread_id`、初始 snapshot、trace、budget 和同一工作区恢复，不能重新创建任务副本；拒绝计划后图停在 interrupt，数据库 run 状态是权威，不能把图快照停在 `confirm` 当作可恢复信号。
+- `preflight_resume` 必须保持只读：先对 DB 终态短路，再检查图/工作区/plan；过期租约只由 `reconcile_expired_leases` 标记 `interrupted`，不自动 requeue，也不在 preflight 中 claim 或改 plan。
 - 不在仓库、文档或提交信息中写入密钥；`.env*`、`work/`、`artifacts/`、缓存和虚拟环境已忽略。
 - 当前 `uv.lock` 由本机 `UV_DEFAULT_INDEX` 解析为清华镜像；公开 GitHub 前按 `docs/环境与模型配置记录.md` 的清单用公网 PyPI 重新锁定。
 
