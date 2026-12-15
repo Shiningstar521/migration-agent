@@ -9,6 +9,7 @@ export type BusyAction = "approve" | "reject" | "cancel" | "resume";
 
 const ACTIVE_STATUSES = new Set(["queued", "running", "awaiting_confirmation"]);
 const POLLING_STATUSES = new Set([...ACTIVE_STATUSES, "interrupted"]);
+const TERMINAL_STATUSES = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 
 function messageOf(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
@@ -59,6 +60,18 @@ export function useTaskDetail(taskId: string, runQuery: string | null) {
       }
       setRun(status.run);
       setArtifacts(status.artifacts);
+      if (TERMINAL_STATUSES.has(status.run.status)) {
+        try {
+          const history = await listEvents(targetRunId, 0, 1000);
+          if (activeRunIdRef.current === targetRunId) {
+            const ordered = sortUnique(history.events);
+            setEvents(ordered);
+            setCursor(latestId(ordered));
+          }
+        } catch {
+          // Keep the status update even if final event backfill fails.
+        }
+      }
     } catch (error) {
       if (activeRunIdRef.current === targetRunId) {
         setActionError(messageOf(error, "刷新运行状态失败"));
@@ -150,8 +163,12 @@ export function useTaskDetail(taskId: string, runQuery: string | null) {
     active: streamActive,
     onEvent: handleEvent,
     onRun: (nextRun) => {
-      if (nextRun.id === activeRunIdRef.current) {
-        setRun(nextRun);
+      if (nextRun.id !== activeRunIdRef.current) {
+        return;
+      }
+      setRun(nextRun);
+      if (TERMINAL_STATUSES.has(nextRun.status)) {
+        void refreshRun(nextRun.id);
       }
     },
     getRunStatus: async () => {

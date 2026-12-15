@@ -17,6 +17,8 @@ test("create, confirm, execute, review and export a migration", async ({ page })
   await page.getByRole("link", { name: /结果审查/ }).click();
   await expect(page.getByText("sample_app/models.py")).toBeVisible();
   await expect(page.locator(".monaco-diff-editor")).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "展开全部区域" }).click();
+  await expect(page.getByRole("button", { name: "折叠未更改区域" })).toBeVisible();
   await expect(page.getByTestId("validation-panel")).toContainText("通过");
 
   const downloadPromise = page.waitForEvent("download");
@@ -25,5 +27,5 @@ test("create, confirm, execute, review and export a migration", async ({ page })
   expect(download.suggestedFilename()).toBe("agent.diff");
 
   await page.goto("/tasks");
-  await expect(page.getByText(paths.source)).toBeVisible();
+  await expect(page.getByText(paths.source).first()).toBeVisible();
 });
