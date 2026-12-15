@@ -29,6 +29,9 @@ from migration_agent.storage.state import (
     is_terminal,
 )
 
+TASK_LIST_DEFAULT_LIMIT = 50
+TASK_LIST_MAX_LIMIT = 200
+
 
 def _now() -> datetime:
     return datetime.now(UTC)
@@ -102,13 +105,13 @@ class TaskRepository:
                 raise NotFoundError(f"task not found: {task_id}")
             return task
 
-    def list_tasks(self, *, limit: int = 50, offset: int = 0) -> list[Task]:
+    def list_tasks(self, *, limit: int = TASK_LIST_DEFAULT_LIMIT, offset: int = 0) -> list[Task]:
         with self._sessions() as session:
             statement = (
                 select(Task)
                 .order_by(Task.created_at.desc(), Task.id)
                 .offset(max(offset, 0))
-                .limit(max(1, min(limit, 200)))
+                .limit(max(1, min(limit, TASK_LIST_MAX_LIMIT)))
             )
             return list(session.scalars(statement))
 

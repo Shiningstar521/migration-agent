@@ -1193,3 +1193,38 @@ def test_task_request_rejects_base_url(api_factory) -> None:
     )
 
     assert response.status_code == 422
+
+
+def test_list_tasks_returns_latest_run_and_paginates(api_factory) -> None:
+    harness = api_factory([_plan_reply(), _plan_reply(), _plan_reply()])
+    first = harness.start()
+    second = harness.start()
+    harness.execute_start(first["run_id"])
+    expected = [str(task.id) for task in harness.repository.list_tasks(limit=50, offset=0)]
+
+    response = harness.client.get("/tasks")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [item["id"] for item in body["items"]] == expected
+    assert body["limit"] == 50 and body["offset"] == 0
+    match = next(item for item in body["items"] if item["id"] == first["task_id"])
+    assert match["latest_run"]["id"] == first["run_id"]
+    assert match["latest_run"]["status"] == "awaiting_confirmation"
+    assert any(item["id"] == second["task_id"] for item in body["items"])
+
+    page = harness.client.get("/tasks", params={"limit": 1, "offset": 1})
+    assert page.status_code == 200
+    assert len(page.json()["items"]) == 1
+    assert harness.client.get("/tasks", params={"limit": 0}).status_code == 422
+    assert harness.client.get("/tasks", params={"limit": 201}).status_code == 422
+
+
+def test_list_tasks_requires_token_when_configured(api_factory, monkeypatch) -> None:
+    monkeypatch.setenv("MIGRATION_AGENT_API_TOKEN", "secret-token")
+    harness = api_factory([])
+
+    assert harness.client.get("/tasks").status_code == 401
+    authorized = harness.client.get("/tasks", headers={"Authorization": "Bearer secret-token"})
+    assert authorized.status_code == 200
+    assert authorized.json()["items"] == []

@@ -227,6 +227,27 @@ class RunListItem(BaseModel):
     finished_at: str | None = None
 
 
+class TaskListItem(BaseModel):
+    """One task summary for the task list endpoint."""
+
+    id: str
+    status: str
+    source_path: str
+    acceptance_path: str
+    validation_mode: str
+    created_at: str | None = None
+    updated_at: str | None = None
+    latest_run: RunListItem | None = None
+
+
+class TaskListResponse(BaseModel):
+    """Paginated task list ordered newest first."""
+
+    items: list[TaskListItem] = Field(default_factory=list)
+    limit: int
+    offset: int
+
+
 class TaskResponse(BaseModel):
     """Task and all of its runs."""
 

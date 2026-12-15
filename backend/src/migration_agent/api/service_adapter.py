@@ -41,9 +41,12 @@ from migration_agent.api.schemas import (
     StatusResponse,
     TaskCreateRequest,
     TaskDetail,
+    TaskListItem,
+    TaskListResponse,
     TaskResponse,
     artifact_model,
     event_model,
+    iso,
     run_list_item,
     task_model,
 )
@@ -202,6 +205,31 @@ def task_detail(service: AgentService, task_id: UUID) -> TaskResponse:
         task=task_model(task),
         runs=[run_list_item(run) for run in runs],
     )
+
+
+def list_tasks(
+    service: AgentService,
+    *,
+    limit: int,
+    offset: int,
+) -> TaskListResponse:
+    tasks = service.repository.list_tasks(limit=limit, offset=offset)
+    items: list[TaskListItem] = []
+    for task in tasks:
+        runs = service.repository.list_runs(task.id)
+        items.append(
+            TaskListItem(
+                id=str(task.id),
+                status=task.status,
+                source_path=task.source_path,
+                acceptance_path=task.acceptance_path,
+                validation_mode=task.validation_mode,
+                created_at=iso(task.created_at),
+                updated_at=iso(task.updated_at),
+                latest_run=run_list_item(runs[-1]) if runs else None,
+            )
+        )
+    return TaskListResponse(items=items, limit=limit, offset=offset)
 
 
 def run_status(

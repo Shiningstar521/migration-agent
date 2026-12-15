@@ -29,9 +29,11 @@ from migration_agent.api.schemas import (
     RunResultResponse,
     StatusResponse,
     TaskCreateRequest,
+    TaskListResponse,
     TaskResponse,
 )
 from migration_agent.api.security import require_auth
+from migration_agent.storage.repository import TASK_LIST_DEFAULT_LIMIT, TASK_LIST_MAX_LIMIT
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -49,6 +51,19 @@ def create_task(
     """
 
     return adapter.start_task(service, request, dispatcher)
+
+
+@router.get("/tasks", response_model=TaskListResponse)
+def list_tasks(
+    service: ServiceDep,
+    limit: int = Query(
+        default=TASK_LIST_DEFAULT_LIMIT,
+        ge=1,
+        le=TASK_LIST_MAX_LIMIT,
+    ),
+    offset: int = Query(default=0, ge=0),
+) -> TaskListResponse:
+    return adapter.list_tasks(service, limit=limit, offset=offset)
 
 
 @router.get("/tasks/{task_id}", response_model=TaskResponse)
