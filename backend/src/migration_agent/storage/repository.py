@@ -34,6 +34,10 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
+
+
 def _uuid(value: UUID | str) -> UUID:
     return value if isinstance(value, UUID) else UUID(str(value))
 
@@ -196,6 +200,25 @@ class TaskRepository:
             statement = select(Run).where(Run.task_id == _uuid(task_id)).order_by(Run.attempt)
             return list(session.scalars(statement))
 
+    def list_runs_by_status(
+        self,
+        status: RunStatus | str,
+        *,
+        limit: int = 100,
+    ) -> list[Run]:
+        try:
+            target = RunStatus(status)
+        except ValueError as error:
+            raise InvalidTransitionError(f"unknown run status: {status!r}") from error
+        with self._sessions() as session:
+            statement = (
+                select(Run)
+                .where(Run.status == target.value)
+                .order_by(Run.created_at, Run.id)
+                .limit(max(1, min(limit, 1_000)))
+            )
+            return list(session.scalars(statement))
+
     def claim_run(
         self,
         run_id: UUID | str,
@@ -270,12 +293,107 @@ class TaskRepository:
             )
             return result.rowcount == 1
 
+    def set_run_start_checkpoint(
+        self,
+        run_id: UUID | str,
+        *,
+        checkpoint: str,
+        worker_id: str | None = None,
+    ) -> Run:
+        identifier = _uuid(run_id)
+        now = _now()
+        with self._sessions.begin() as session:
+            run = session.get(Run, identifier)
+            if run is None:
+                raise NotFoundError(f"run not found: {identifier}")
+            if run.status != RunStatus.RUNNING.value:
+                raise InvalidTransitionError(f"run {identifier} is {run.status}, expected running")
+            conditions = [
+                Run.id == identifier,
+                Run.status == RunStatus.RUNNING.value,
+            ]
+            if worker_id is not None:
+                self._ensure_worker_owns_run(run, worker_id=worker_id, now=now)
+                conditions.append(Run.worker_id == worker_id)
+            result = session.execute(
+                update(Run)
+                .where(*conditions)
+                .values(start_checkpoint=checkpoint)
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                raise ConflictError(
+                    "run state changed while recording start checkpoint",
+                    code="run_state_conflict",
+                )
+            self._append_event(
+                session,
+                run.task_id,
+                run.id,
+                "start_checkpoint_recorded",
+                {"checkpoint": checkpoint},
+            )
+            session.refresh(run)
+            return run
+
+    def release_run(
+        self,
+        run_id: UUID | str,
+        *,
+        worker_id: str,
+        stop_reason: str | None = None,
+    ) -> Run | None:
+        """Return a running run to the queue when its current worker releases it."""
+
+        if not worker_id.strip():
+            raise StorageError("worker_id must not be empty", code="invalid_worker")
+        identifier = _uuid(run_id)
+        with self._sessions.begin() as session:
+            run = session.get(Run, identifier)
+            if run is None:
+                raise NotFoundError(f"run not found: {identifier}")
+            if run.status != RunStatus.RUNNING.value or run.worker_id != worker_id:
+                return None
+            result = session.execute(
+                update(Run)
+                .where(
+                    Run.id == identifier,
+                    Run.status == RunStatus.RUNNING.value,
+                    Run.worker_id == worker_id,
+                )
+                .values(
+                    status=RunStatus.QUEUED.value,
+                    worker_id=None,
+                    lease_expires_at=None,
+                    stop_reason=None,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                return None
+            self._set_task_status(
+                session,
+                run.task_id,
+                TaskStatus.QUEUED,
+                expected={TaskStatus.RUNNING.value},
+            )
+            self._append_event(
+                session,
+                run.task_id,
+                run.id,
+                "run_released",
+                {"worker_id": worker_id, "reason": stop_reason},
+            )
+            session.refresh(run)
+            return run
+
     def mark_awaiting_confirmation(
         self,
         run_id: UUID | str,
         *,
         plan: Mapping[str, Any],
         usage: Mapping[str, Any] | None = None,
+        worker_id: str | None = None,
     ) -> Run:
         identifier = _uuid(run_id)
         now = _now()
@@ -294,12 +412,16 @@ class TaskRepository:
                 raise NotFoundError(f"run not found: {identifier}")
             if run.status != RunStatus.RUNNING.value:
                 raise InvalidTransitionError(f"run {identifier} is {run.status}, expected running")
+            conditions = [
+                Run.id == identifier,
+                Run.status == RunStatus.RUNNING.value,
+            ]
+            if worker_id is not None:
+                self._ensure_worker_owns_run(run, worker_id=worker_id, now=now)
+                conditions.append(Run.worker_id == worker_id)
             result = session.execute(
                 update(Run)
-                .where(
-                    Run.id == identifier,
-                    Run.status == RunStatus.RUNNING.value,
-                )
+                .where(*conditions)
                 .values(**values)
                 .execution_options(synchronize_session=False)
             )
@@ -411,8 +533,16 @@ class TaskRepository:
             )
             return run
 
-    def requeue_run(self, run_id: UUID | str) -> Run:
+    def requeue_run(
+        self,
+        run_id: UUID | str,
+        *,
+        recovery_backoff_seconds: float = 0.0,
+    ) -> Run:
+        if recovery_backoff_seconds < 0:
+            raise StorageError("recovery_backoff_seconds cannot be negative", code="invalid_lease")
         identifier = _uuid(run_id)
+        now = _now()
         with self._sessions.begin() as session:
             run = session.get(Run, identifier, with_for_update=True)
             if run is None:
@@ -424,6 +554,9 @@ class TaskRepository:
                     f"run {identifier} is {run.status}, expected interrupted"
                 )
             ensure_run_transition(run.status, RunStatus.QUEUED)
+            attempts = (run.recovery_attempts or 0) + 1
+            delay = recovery_backoff_seconds * (2 ** (attempts - 1))
+            not_before = now + timedelta(seconds=delay) if delay > 0 else None
             result = session.execute(
                 update(Run)
                 .where(
@@ -435,6 +568,8 @@ class TaskRepository:
                     worker_id=None,
                     lease_expires_at=None,
                     stop_reason=None,
+                    recovery_attempts=attempts,
+                    recovery_not_before=not_before,
                 )
                 .execution_options(synchronize_session=False)
             )
@@ -454,7 +589,63 @@ class TaskRepository:
                 run.task_id,
                 run.id,
                 "run_requeued",
-                {},
+                {
+                    "recovery_attempts": attempts,
+                    "not_before": not_before.isoformat() if not_before else None,
+                },
+            )
+            session.refresh(run)
+            return run
+
+    def fail_interrupted_run(
+        self,
+        run_id: UUID | str,
+        *,
+        stop_reason: str = "recovery_exhausted",
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ) -> Run | None:
+        """Mark an interrupted run failed when it can no longer be recovered."""
+
+        identifier = _uuid(run_id)
+        now = _now()
+        with self._sessions.begin() as session:
+            run = session.get(Run, identifier)
+            if run is None:
+                raise NotFoundError(f"run not found: {identifier}")
+            if run.status != RunStatus.INTERRUPTED.value:
+                return None
+            result = session.execute(
+                update(Run)
+                .where(
+                    Run.id == identifier,
+                    Run.status == RunStatus.INTERRUPTED.value,
+                )
+                .values(
+                    status=RunStatus.FAILED.value,
+                    stop_reason=stop_reason,
+                    error_code=error_code or stop_reason,
+                    error_message=error_message,
+                    finished_at=now,
+                    worker_id=None,
+                    lease_expires_at=None,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                return None
+            self._set_task_status(
+                session,
+                run.task_id,
+                TaskStatus.FAILED,
+                expected={TaskStatus.INTERRUPTED.value},
+            )
+            self._append_event(
+                session,
+                run.task_id,
+                run.id,
+                "recovery_failed",
+                {"reason": stop_reason, "error": error_message},
             )
             session.refresh(run)
             return run
@@ -470,6 +661,7 @@ class TaskRepository:
         usage: Mapping[str, Any] | None = None,
         source_unchanged: bool | None = None,
         result_checkpoint: str | None = None,
+        worker_id: str | None = None,
     ) -> Run:
         try:
             target = RunStatus(status)
@@ -486,13 +678,17 @@ class TaskRepository:
                 raise NotFoundError(f"run not found: {identifier}")
             if run.status != RunStatus.RUNNING.value:
                 raise InvalidTransitionError(f"run {identifier} is {run.status}, expected running")
+            conditions = [
+                Run.id == identifier,
+                Run.status == RunStatus.RUNNING.value,
+            ]
+            if worker_id is not None:
+                self._ensure_worker_owns_run(run, worker_id=worker_id, now=now)
+                conditions.append(Run.worker_id == worker_id)
             ensure_run_transition(run.status, target)
             result = session.execute(
                 update(Run)
-                .where(
-                    Run.id == identifier,
-                    Run.status == RunStatus.RUNNING.value,
-                )
+                .where(*conditions)
                 .values(
                     status=target.value,
                     stop_reason=stop_reason,
@@ -665,6 +861,66 @@ class TaskRepository:
             )
             return event.id
 
+    def list_trace_events(self, run_id: UUID | str) -> list[Event]:
+        with self._sessions() as session:
+            statement = (
+                select(Event)
+                .where(
+                    Event.run_id == _uuid(run_id),
+                    Event.dedup_key.is_not(None),
+                )
+                .order_by(Event.id)
+            )
+            return list(session.scalars(statement))
+
+    def append_trace_event(
+        self,
+        run_id: UUID | str,
+        *,
+        trace_seq: int,
+        event: str,
+        payload: Mapping[str, Any],
+    ) -> int | None:
+        """Project one trace event into ``events`` at most once per sequence."""
+
+        if trace_seq < 1:
+            raise StorageError("trace_seq must be positive", code="invalid_trace_seq")
+        identifier = _uuid(run_id)
+        dedup_key = f"trace:{trace_seq}"
+        payload_dict = dict(payload)
+        payload_dict["trace_seq"] = trace_seq
+        try:
+            with self._sessions.begin() as session:
+                run = session.get(Run, identifier)
+                if run is None:
+                    raise NotFoundError(f"run not found: {identifier}")
+                existing = session.scalar(
+                    select(Event.id).where(
+                        Event.run_id == identifier,
+                        Event.dedup_key == dedup_key,
+                    )
+                )
+                if existing is not None:
+                    return existing
+                event_row = Event(
+                    task_id=run.task_id,
+                    run_id=identifier,
+                    type=event,
+                    payload=payload_dict,
+                    dedup_key=dedup_key,
+                )
+                session.add(event_row)
+                session.flush()
+                return event_row.id
+        except IntegrityError:
+            with self._sessions() as session:
+                return session.scalar(
+                    select(Event.id).where(
+                        Event.run_id == identifier,
+                        Event.dedup_key == dedup_key,
+                    )
+                )
+
     def list_events(
         self,
         *,
@@ -819,6 +1075,20 @@ class TaskRepository:
             return list(session.scalars(statement))
 
     # --------------------------------------------------------------- helpers
+
+    @staticmethod
+    def _ensure_worker_owns_run(run: Run, *, worker_id: str, now: datetime) -> None:
+        if run.worker_id != worker_id:
+            raise ConflictError(
+                f"run {run.id} is not owned by worker {worker_id}",
+                code="run_not_owned",
+            )
+        lease = run.lease_expires_at
+        if lease is None or _as_utc(lease) <= now:
+            raise ConflictError(
+                f"lease for run {run.id} has expired",
+                code="lease_expired",
+            )
 
     @staticmethod
     def _append_event(

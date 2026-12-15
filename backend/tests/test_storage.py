@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 
 from migration_agent.storage import (
@@ -113,6 +114,27 @@ def test_create_run_persists_start_checkpoint(repository):
     )
 
     assert repository.get_run(run.id).start_checkpoint == "abc1234"
+
+
+def test_set_run_start_checkpoint_requires_running_worker(repository):
+    _task_row, run = _running_run(repository)
+
+    updated = repository.set_run_start_checkpoint(
+        run.id,
+        checkpoint="abc1234",
+        worker_id="worker-1",
+    )
+
+    assert updated.start_checkpoint == "abc1234"
+    assert repository.get_run(run.id).start_checkpoint == "abc1234"
+    assert _event_types(repository, run_id=run.id)[-1] == "start_checkpoint_recorded"
+
+    with pytest.raises(ConflictError):
+        repository.set_run_start_checkpoint(
+            run.id,
+            checkpoint="def5678",
+            worker_id="worker-2",
+        )
 
 
 def test_claim_run_sets_worker_lease_and_task_status(repository):
@@ -493,3 +515,138 @@ def test_repository_rejects_invalid_worker_and_lease(repository):
     with pytest.raises(StorageError) as captured:
         repository.claim_run(run.id, worker_id="worker-1", lease_seconds=0)
     assert captured.value.code == "invalid_lease"
+
+
+def test_release_run_requires_matching_worker_and_requeues(repository):
+    task, run = _running_run(repository)
+
+    assert repository.release_run(run.id, worker_id="worker-2", stop_reason="transient") is None
+    assert repository.get_run(run.id).status == RunStatus.RUNNING.value
+
+    released = repository.release_run(run.id, worker_id="worker-1", stop_reason="transient")
+    assert released is not None
+    assert released.status == RunStatus.QUEUED.value
+    assert released.worker_id is None
+    assert released.lease_expires_at is None
+    assert repository.get_task(task.id).status == TaskStatus.QUEUED.value
+    assert repository.heartbeat(run.id, worker_id="worker-1") is False
+    events = repository.list_events(run_id=run.id)
+    assert events[-1].type == "run_released"
+    assert events[-1].payload["worker_id"] == "worker-1"
+    assert events[-1].payload["reason"] == "transient"
+
+    assert repository.claim_run(run.id, worker_id="worker-2", lease_seconds=60) is not None
+
+
+def test_finish_and_await_reject_stale_worker_and_expired_lease(repository):
+    _task, run = _running_run(repository)
+
+    with pytest.raises(ConflictError) as wrong_worker:
+        repository.finish_run(run.id, RunStatus.SUCCEEDED, worker_id="worker-2")
+    assert wrong_worker.value.code == "run_not_owned"
+    with pytest.raises(ConflictError) as wrong_worker:
+        repository.mark_awaiting_confirmation(
+            run.id,
+            plan={"summary": "x"},
+            worker_id="worker-2",
+        )
+    assert wrong_worker.value.code == "run_not_owned"
+
+    with repository._sessions.begin() as session:
+        session.execute(
+            update(Run)
+            .where(Run.id == run.id)
+            .values(lease_expires_at=datetime.now(UTC) - timedelta(seconds=5))
+        )
+    with pytest.raises(ConflictError) as stale:
+        repository.finish_run(run.id, RunStatus.SUCCEEDED, worker_id="worker-1")
+    assert stale.value.code == "lease_expired"
+    with pytest.raises(ConflictError) as stale:
+        repository.mark_awaiting_confirmation(
+            run.id,
+            plan={"summary": "x"},
+            worker_id="worker-1",
+        )
+    assert stale.value.code == "lease_expired"
+
+    # Repository-level administrative calls remain compatible when no worker is supplied.
+    assert repository.finish_run(run.id, RunStatus.SUCCEEDED).status == RunStatus.SUCCEEDED.value
+
+
+def test_requeue_tracks_recovery_backoff_attempts(repository):
+    _task, run = _running_run(repository)
+    repository.interrupt_expired_leases(now=datetime.now(UTC) + timedelta(seconds=120))
+
+    first = repository.requeue_run(run.id, recovery_backoff_seconds=30)
+    assert first.recovery_attempts == 1
+    assert first.recovery_not_before is not None
+    future = first.recovery_not_before
+    if future.tzinfo is None:
+        future = future.replace(tzinfo=UTC)
+    assert future > datetime.now(UTC)
+
+    repository.claim_run(run.id, worker_id="worker-2", lease_seconds=60)
+    repository.interrupt_expired_leases(now=datetime.now(UTC) + timedelta(seconds=120))
+    second = repository.requeue_run(run.id, recovery_backoff_seconds=30)
+    assert second.recovery_attempts == 2
+
+
+def test_fail_interrupted_run_marks_failed_once(repository):
+    task, run = _running_run(repository)
+    repository.interrupt_expired_leases(now=datetime.now(UTC) + timedelta(seconds=120))
+
+    failed = repository.fail_interrupted_run(
+        run.id,
+        stop_reason="recovery_exhausted",
+        error_message="retry limit reached",
+    )
+    assert failed is not None
+    assert failed.status == RunStatus.FAILED.value
+    assert failed.stop_reason == "recovery_exhausted"
+    assert failed.finished_at is not None
+    assert repository.get_task(task.id).status == TaskStatus.FAILED.value
+    assert _event_types(repository, run_id=run.id)[-1] == "recovery_failed"
+    assert repository.fail_interrupted_run(run.id, stop_reason="again") is None
+
+
+def test_list_runs_by_status_returns_interrupted_runs(repository):
+    _task, run = _running_run(repository)
+    repository.interrupt_expired_leases(now=datetime.now(UTC) + timedelta(seconds=120))
+
+    interrupted = repository.list_runs_by_status(RunStatus.INTERRUPTED)
+    assert [item.id for item in interrupted] == [run.id]
+    assert repository.list_runs_by_status(RunStatus.QUEUED) == []
+
+
+def test_append_trace_event_is_idempotent_by_sequence(repository):
+    _task, run = _running_run(repository)
+    payload = {"at": "2026-12-15T00:00:00+00:00", "node": "plan"}
+
+    first = repository.append_trace_event(
+        run.id,
+        trace_seq=1,
+        event="model_response",
+        payload=payload,
+    )
+    second = repository.append_trace_event(
+        run.id,
+        trace_seq=1,
+        event="model_response",
+        payload=payload,
+    )
+    third = repository.append_trace_event(
+        run.id,
+        trace_seq=2,
+        event="plan",
+        payload={"plan": {"summary": "x"}},
+    )
+
+    assert first is not None
+    assert second in {None, first}
+    assert third is not None and third != first
+    projected = [
+        event
+        for event in repository.list_events(run_id=run.id)
+        if event.type in {"model_response", "plan"}
+    ]
+    assert [event.payload.get("trace_seq") for event in projected] == [1, 2]

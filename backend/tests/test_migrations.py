@@ -12,7 +12,7 @@ from sqlalchemy import create_engine, inspect, text
 from migration_agent.storage.database import create_database_engine
 
 POSTGRES_URL = os.environ.get("MIGRATION_AGENT_TEST_DATABASE_URL")
-HEAD_REVISION = "0002_run_config"
+HEAD_REVISION = "0003_run_recovery"
 
 
 def _config(url: str) -> Config:
@@ -40,6 +40,10 @@ def test_sqlite_upgrade_creates_schema_and_downgrade_removes_it(tmp_path):
         }
         assert "uq_runs_active_task" in {index["name"] for index in inspector.get_indexes("runs")}
         assert "run_config" in {column["name"] for column in inspector.get_columns("tasks")}
+        run_columns = {column["name"] for column in inspector.get_columns("runs")}
+        assert {"recovery_attempts", "recovery_not_before"} <= run_columns
+        assert "dedup_key" in {column["name"] for column in inspector.get_columns("events")}
+        assert "uq_events_run_dedup" in {index["name"] for index in inspector.get_indexes("events")}
         with engine.connect() as connection:
             revision = connection.execute(
                 text("SELECT version_num FROM alembic_version")
@@ -68,6 +72,10 @@ def test_postgres_schema_is_at_head():
             assert required in tables
         assert "uq_runs_active_task" in {index["name"] for index in inspector.get_indexes("runs")}
         assert "run_config" in {column["name"] for column in inspector.get_columns("tasks")}
+        run_columns = {column["name"] for column in inspector.get_columns("runs")}
+        assert {"recovery_attempts", "recovery_not_before"} <= run_columns
+        assert "dedup_key" in {column["name"] for column in inspector.get_columns("events")}
+        assert "uq_events_run_dedup" in {index["name"] for index in inspector.get_indexes("events")}
         with engine.connect() as connection:
             revision = connection.execute(
                 text("SELECT version_num FROM alembic_version")

@@ -121,6 +121,8 @@ class Run(Base):
     source_commit: Mapped[str | None] = mapped_column(String(64))
     start_checkpoint: Mapped[str | None] = mapped_column(String(64))
     result_checkpoint: Mapped[str | None] = mapped_column(String(64))
+    recovery_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    recovery_not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     plan: Mapped[dict[str, Any] | None] = mapped_column(JSON_TYPE)
     confirmation: Mapped[str | None] = mapped_column(String(16))
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -141,6 +143,7 @@ class Event(Base):
     __table_args__ = (
         Index("ix_events_run_id_id", "run_id", "id"),
         Index("ix_events_task_id_id", "task_id", "id"),
+        Index("uq_events_run_dedup", "run_id", "dedup_key", unique=True),
     )
 
     id: Mapped[int] = mapped_column(EVENT_ID_TYPE, primary_key=True, autoincrement=True)
@@ -155,6 +158,7 @@ class Event(Base):
     )
     type: Mapped[str] = mapped_column(String(64), nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, nullable=False, default=dict)
+    dedup_key: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now
     )
