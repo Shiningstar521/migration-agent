@@ -3,6 +3,7 @@ import { RouterProvider } from "react-router/dom";
 
 import { AppLayout } from "./layout/AppLayout";
 import { RoutePlaceholder } from "./pages/RoutePlaceholder";
+import { TaskCreatePage } from "./pages/TaskCreatePage";
 import { TaskListPage } from "./pages/TaskListPage";
 
 const router = createBrowserRouter([
@@ -14,13 +15,7 @@ const router = createBrowserRouter([
       { path: "tasks", element: <TaskListPage /> },
       {
         path: "tasks/new",
-        element: (
-          <RoutePlaceholder
-            index="02"
-            title="新建迁移任务"
-            description="提交仓库来源、独立验收契约与运行预算。"
-          />
-        ),
+        element: <TaskCreatePage />,
       },
       {
         path: "tasks/:taskId",
