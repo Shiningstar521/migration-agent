@@ -499,6 +499,68 @@ class AgentService:
             "status": updated.status,
         }
 
+    def request_resume(self, run_id) -> dict[str, Any]:
+        """Validate and requeue a queued or interrupted run for a worker.
+
+        The caller dispatches the returned ``enqueued`` action (``start`` or
+        ``resume``) and the worker claims the queued run through the normal
+        CAS path.  Terminal, running and awaiting-confirmation runs are
+        rejected; interrupted runs follow the same recovery decision as
+        :meth:`recover_interrupted_runs`.
+        """
+
+        run = self.repository.get_run(run_id)
+        if run.status == RunStatus.QUEUED.value:
+            if run.confirmation == "approved":
+                if not run.start_checkpoint:
+                    raise ServiceError(
+                        f"run {run.id} is approved but has no start checkpoint",
+                        code="preflight_failed",
+                    )
+                preflight = self.preflight_resume(run.id)
+                self._require_preflight(preflight, "resume")
+                self._apply_preflight_repairs(run.id, preflight)
+                action = "resume"
+            else:
+                action = "start"
+        elif run.status == RunStatus.INTERRUPTED.value:
+            attempts = run.recovery_attempts or 0
+            if attempts >= self.recovery_max_attempts:
+                raise ServiceError(
+                    f"run {run.id} exhausted recovery attempts",
+                    code="recovery_exhausted",
+                )
+            decision = self._recovery_decision(run)
+            if decision is None:
+                raise ServiceError(
+                    f"run {run.id} recovery state cannot be inspected",
+                    code="preflight_failed",
+                )
+            if decision == "failed":
+                self.repository.fail_interrupted_run(
+                    run.id,
+                    stop_reason="recovery_unavailable",
+                    error_message="workspace or graph state cannot be recovered",
+                )
+                raise ServiceError(
+                    f"run {run.id} workspace or graph state cannot be recovered",
+                    code="recovery_unavailable",
+                )
+            run = self.repository.requeue_run(run.id, recovery_backoff_seconds=0.0)
+            action = decision
+        else:
+            raise ServiceError(
+                f"run {run.id} is {run.status}; only queued or interrupted runs can be resumed",
+                code="run_not_resumable",
+            )
+        return {
+            "run_id": str(run.id),
+            "task_id": str(run.task_id),
+            "thread_id": run.thread_id,
+            "status": run.status,
+            "enqueued": action,
+        }
+
     def confirm(
         self,
         run_id,
@@ -735,23 +797,36 @@ class AgentService:
                     run_id,
                 )
 
+        projected_available = True
         try:
             projected = self.repository.list_trace_events(run.id)
         except Exception:
             projected = []
+            projected_available = False
         merged: dict[int, dict[str, Any]] = {}
+        trace_seqs: set[int] = set()
         for event in trace.events:
             seq = event.get("trace_seq")
             if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0:
                 merged[seq] = event
+                trace_seqs.add(seq)
+        projected_seqs: set[int] = set()
         for event in projected:
             payload = dict(event.payload or {})
             seq = payload.get("trace_seq")
             if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0:
                 merged.setdefault(seq, payload)
+                projected_seqs.add(seq)
         if merged:
             trace.events = [merged[seq] for seq in sorted(merged)]
             trace.reserve_sequence(max(merged))
+        if projected_available:
+            # Backfill trace events whose earlier projection failed or was lost.
+            for seq in sorted(trace_seqs - projected_seqs):
+                entry = merged[seq]
+                event_name = entry.get("event")
+                if isinstance(event_name, str):
+                    sink(seq, event_name, dict(entry))
         trace.set_sink(sink)
         return trace
 

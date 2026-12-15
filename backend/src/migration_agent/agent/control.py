@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import psycopg
-from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
+from sqlalchemy.exc import InterfaceError, OperationalError
 
 
 class RunStopped(RuntimeError):
@@ -20,7 +20,6 @@ class RunStopped(RuntimeError):
 DB_RETRYABLE_ERRORS = (
     OperationalError,
     InterfaceError,
-    DBAPIError,
     psycopg.OperationalError,
     psycopg.InterfaceError,
 )

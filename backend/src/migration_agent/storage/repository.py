@@ -914,12 +914,15 @@ class TaskRepository:
                 return event_row.id
         except IntegrityError:
             with self._sessions() as session:
-                return session.scalar(
+                existing = session.scalar(
                     select(Event.id).where(
                         Event.run_id == identifier,
                         Event.dedup_key == dedup_key,
                     )
                 )
+            if existing is None:
+                raise
+            return existing
 
     def list_events(
         self,

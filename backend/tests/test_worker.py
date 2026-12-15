@@ -1347,12 +1347,50 @@ def test_lease_heartbeat_stop_has_bounded_join_timeout() -> None:
         stopper.start()
         try:
             assert stopped.wait(1.5), "LeaseHeartbeat.stop blocked on the lease interval"
+            assert guard._thread is not None and guard._thread.is_alive()
         finally:
             release.set()
             stopper.join(timeout=2.0)
     finally:
         release.set()
         guard.stop()
+
+
+def test_worker_and_service_share_retryable_database_errors() -> None:
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+    from sqlalchemy.exc import IntegrityError
+
+    from migration_agent.agent.control import DB_RETRYABLE_ERRORS
+    from migration_agent.worker import tasks
+
+    assert set(tasks.RETRYABLE_ERRORS) == set(DB_RETRYABLE_ERRORS) | {
+        RedisConnectionError,
+        RedisTimeoutError,
+    }
+    assert IntegrityError not in tasks.RETRYABLE_ERRORS
+
+
+def test_dispose_runtime_clears_injected_service_factory(monkeypatch) -> None:
+    class FakeEngine:
+        def dispose(self) -> None:
+            pass
+
+    fake_database = SimpleNamespace(engine=FakeEngine(), sessions=object())
+    monkeypatch.setattr(runtime, "open_database", lambda: fake_database)
+    monkeypatch.setattr(
+        runtime,
+        "AgentService",
+        lambda _repository: SimpleNamespace(name="owned"),
+    )
+    try:
+        runtime.configure_service_factory(lambda: SimpleNamespace(name="injected"))
+        assert runtime.get_service().name == "injected"
+        runtime.dispose_runtime()
+        assert runtime.get_service().name == "owned"
+    finally:
+        runtime.configure_service_factory(None)
+        runtime.dispose_runtime()
 
 
 def test_trace_hydration_handles_projection_gap(tmp_path: Path) -> None:
@@ -1365,7 +1403,7 @@ def test_trace_hydration_handles_projection_gap(tmp_path: Path) -> None:
 
         def list_trace_events(self, _run_id):
             payloads = []
-            for seq in (1, 2, 3, 4, 5, 7):
+            for seq in (1, 2, 3, 5, 7):
                 payloads.append(
                     SimpleNamespace(
                         payload={
@@ -1394,7 +1432,8 @@ def test_trace_hydration_handles_projection_gap(tmp_path: Path) -> None:
     loaded.record("after_gap", value=8)
 
     assert [event["trace_seq"] for event in loaded.events] == [1, 2, 3, 4, 5, 7, 8]
-    assert repository.appended[-1][0] == 8
+    assert [seq for seq, _event, _payload in repository.appended] == [4, 8]
+    assert repository.appended[0][1] == "e4"
     assert repository.appended[-1][1] == "after_gap"
 
 

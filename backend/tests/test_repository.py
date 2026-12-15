@@ -55,6 +55,17 @@ def test_resolves_commit_from_nested_directory_without_changes(repository: Path)
     assert git(repository, "rev-parse", "HEAD") == expected_commit
 
 
+def test_require_root_rejects_nested_directory(repository: Path) -> None:
+    nested = repository / "nested"
+    nested.mkdir()
+
+    with pytest.raises(RepositoryError, match="not its root"):
+        inspect_repository(nested, require_root=True)
+
+    snapshot = inspect_repository(repository, require_root=True)
+    assert Path(snapshot.root) == repository.resolve()
+
+
 @pytest.mark.parametrize("change", ["tracked", "untracked", "staged"])
 def test_detects_changes_without_modifying_them(repository: Path, change: str) -> None:
     target = repository / ("new.py" if change == "untracked" else "models.py")
@@ -103,3 +114,15 @@ def test_cli_returns_machine_readable_snapshot(
     assert report["commit"] == git(repository, "rev-parse", "HEAD")
     assert report["dirty"] is False
     assert captured.err == ""
+
+
+def test_cli_require_root_rejects_nested_directory(
+    repository: Path, capsys: pytest.CaptureFixture
+) -> None:
+    nested = repository / "nested"
+    nested.mkdir()
+
+    assert main(["inspect-repo", str(nested), "--require-root"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "not its root" in captured.err

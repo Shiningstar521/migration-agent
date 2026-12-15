@@ -13,6 +13,8 @@ from migration_agent.api.schemas import TaskCreateRequest
 
 API_TOKEN_ENV = "MIGRATION_AGENT_API_TOKEN"
 ALLOWED_ROOTS_ENV = "MIGRATION_AGENT_ALLOWED_ROOTS"
+ALLOWED_IMAGES_ENV = "MIGRATION_AGENT_ALLOWED_IMAGES"
+CORS_ORIGINS_ENV = "MIGRATION_AGENT_CORS_ORIGINS"
 PATH_FIELDS = ("source", "acceptance", "workspace_root", "target_project")
 PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip")
 LOOPBACK_HOSTS = frozenset(
@@ -97,3 +99,28 @@ def validate_allowed_paths(request: TaskCreateRequest) -> None:
                 "path_not_allowed",
                 f"{field} is outside the allowed roots",
             )
+
+
+def validate_allowed_images(request: TaskCreateRequest) -> None:
+    raw = os.environ.get(ALLOWED_IMAGES_ENV, "").strip()
+    if not raw:
+        return
+    allowed = {part.strip() for part in raw.split(",") if part.strip()}
+    if allowed and request.image not in allowed:
+        raise ApiError(
+            422,
+            "image_not_allowed",
+            "image is not in the allowed list",
+        )
+
+
+def cors_origins_from_env() -> tuple[str, ...]:
+    """Return explicit CORS origins; wildcard and blank entries are rejected."""
+
+    raw = os.environ.get(CORS_ORIGINS_ENV, "").strip()
+    if not raw:
+        return ()
+    origins = tuple(origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip())
+    if any(origin == "*" for origin in origins):
+        raise ValueError(f"{CORS_ORIGINS_ENV} must list explicit origins, not '*'")
+    return origins

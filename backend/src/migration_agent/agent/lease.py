@@ -56,6 +56,13 @@ class LeaseHeartbeat:
         thread = self._thread
         if thread is not None:
             thread.join(timeout=STOP_JOIN_TIMEOUT_SECONDS)
+            if thread.is_alive():
+                logger.warning(
+                    "lease heartbeat for run %s did not stop within %.1fs",
+                    self._run_id,
+                    STOP_JOIN_TIMEOUT_SECONDS,
+                )
+                return
         self._thread = None
 
     def _run(self) -> None:

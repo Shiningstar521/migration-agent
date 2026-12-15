@@ -42,8 +42,13 @@ def _git(directory: Path, *arguments: str) -> str:
     return result.stdout.strip()
 
 
-def inspect_repository(path: Path) -> RepositorySnapshot:
+def inspect_repository(path: Path, *, require_root: bool = False) -> RepositorySnapshot:
     """Resolve the full commit and detect tracked or untracked changes.
+
+    A nested directory resolves to its enclosing repository root by default
+    (matching ``git rev-parse --show-toplevel``).  Callers that use the path as
+    a migration baseline can pass ``require_root=True`` to reject a silently
+    widened scope.
 
     This is a point-in-time inspection. The caller must prevent concurrent
     changes or create a fixed copy before using it as a migration baseline.
@@ -53,6 +58,8 @@ def inspect_repository(path: Path) -> RepositorySnapshot:
         raise RepositoryError(f"Repository directory does not exist: {directory}")
 
     root = Path(_git(directory, "rev-parse", "--show-toplevel")).resolve()
+    if require_root and root != directory:
+        raise RepositoryError(f"Path is inside repository {root} but is not its root: {directory}")
     try:
         commit = _git(root, "rev-parse", "--verify", "HEAD^{commit}")
     except RepositoryError as error:

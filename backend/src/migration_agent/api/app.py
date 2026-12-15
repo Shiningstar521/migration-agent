@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 
 from migration_agent.agent.dispatcher import JobDispatcher
 from migration_agent.agent.service import AgentService, ServiceError
@@ -16,7 +17,7 @@ from migration_agent.api.errors import (
     unhandled_error_handler,
 )
 from migration_agent.api.routes import router
-from migration_agent.api.security import require_auth
+from migration_agent.api.security import cors_origins_from_env, require_auth
 from migration_agent.storage import StorageError
 
 
@@ -55,6 +56,18 @@ def create_app(
         except ApiError as error:
             return error_response(error.status_code, error.code, error.message)
         return await call_next(request)
+
+    origins = cors_origins_from_env()
+    if origins:
+        # Added after the auth middleware so CORS is outermost and can answer
+        # preflight requests and decorate authentication errors.
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(origins),
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type", "Last-Event-ID"],
+        )
 
     app.include_router(router)
     return app

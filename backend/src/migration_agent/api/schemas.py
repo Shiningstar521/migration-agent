@@ -13,15 +13,15 @@ class BudgetRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    max_model_calls: int = 12
-    max_tool_calls: int = 30
-    max_repair_rounds: int = 2
-    max_tokens: int = 200_000
-    max_seconds: float = 600.0
-    max_execute_turns: int = 10
-    max_plan_attempts: int = 2
-    max_tool_failures: int = 4
-    max_context_chars: int = 120_000
+    max_model_calls: int = Field(default=12, ge=0, le=1_000)
+    max_tool_calls: int = Field(default=30, ge=0, le=5_000)
+    max_repair_rounds: int = Field(default=2, ge=0, le=50)
+    max_tokens: int = Field(default=200_000, ge=0, le=20_000_000)
+    max_seconds: float = Field(default=600.0, gt=0, le=7_200)
+    max_execute_turns: int = Field(default=10, ge=1, le=1_000)
+    max_plan_attempts: int = Field(default=2, ge=1, le=100)
+    max_tool_failures: int = Field(default=4, ge=1, le=100)
+    max_context_chars: int = Field(default=120_000, ge=1_000, le=5_000_000)
 
 
 class TaskCreateRequest(BaseModel):
@@ -38,11 +38,16 @@ class TaskCreateRequest(BaseModel):
     workspace_root: str = "work/agent-tasks"
     validation_mode: Literal["host", "docker"] = "host"
     target_project: str | None = None
-    image: str = "migration-agent-runner:py312"
-    timeout_seconds: float = Field(default=300.0, gt=0)
+    image: str = Field(
+        default="migration-agent-runner:py312",
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._/:@-]*$",
+    )
+    timeout_seconds: float = Field(default=300.0, gt=0, le=7_200)
     budget: BudgetRequest = Field(default_factory=BudgetRequest)
-    max_context_files: int = Field(default=12, ge=1)
-    max_context_bytes: int = Field(default=40_000, ge=1)
+    max_context_files: int = Field(default=12, ge=1, le=500)
+    max_context_bytes: int = Field(default=40_000, ge=1, le=5_000_000)
     model_name: str | None = None
     scope_include: list[str] = Field(default_factory=list)
     scope_exclude: list[str] = Field(default_factory=list)

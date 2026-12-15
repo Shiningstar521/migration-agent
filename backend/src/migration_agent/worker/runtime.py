@@ -72,13 +72,20 @@ def get_service() -> AgentService:
         return _state.service
 
 
-def dispose_runtime(*_args, **_kwargs) -> None:
-    """Release the process-local engine; safe to call when nothing was created."""
+def dispose_runtime(*_args, clear_factory: bool = True, **_kwargs) -> None:
+    """Release the process-local engine and clear the injected factory.
 
-    global _state
+    ``worker_process_init`` calls :func:`reset_runtime`, which keeps a test or
+    fault-injection factory alive across the worker boot; final shutdown calls
+    this function with the default so no injected factory leaks to later use.
+    """
+
+    global _service_factory, _state
     with _lock:
         state = _state
         _state = None
+        if clear_factory:
+            _service_factory = None
     if state is not None and state.database is not None:
         state.database.engine.dispose()
 
@@ -86,4 +93,4 @@ def dispose_runtime(*_args, **_kwargs) -> None:
 def reset_runtime(*_args, **_kwargs) -> None:
     """Drop the cached service without touching a test-owned database."""
 
-    dispose_runtime()
+    dispose_runtime(clear_factory=False)

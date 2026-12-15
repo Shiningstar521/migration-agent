@@ -485,7 +485,7 @@ def test_events_stream_stays_open_until_terminal_with_heartbeat(api_factory) -> 
             with harness.client.stream(
                 "GET",
                 f"/runs/{run_id}/events/stream",
-                params={"poll_interval": 0.05, "heartbeat_interval": 0.1},
+                params={"poll_interval": 0.25, "heartbeat_interval": 0.1},
             ) as response:
                 assert response.status_code == 200
                 for line in response.iter_lines():
@@ -495,7 +495,7 @@ def test_events_stream_stays_open_until_terminal_with_heartbeat(api_factory) -> 
 
     stream_thread = threading.Thread(target=reader, daemon=True)
     stream_thread.start()
-    time.sleep(0.35)
+    time.sleep(0.6)
     assert stream_thread.is_alive()
     assert harness.repository.cancel_task(started["task_id"]) is True
     stream_thread.join(timeout=5)
@@ -504,6 +504,129 @@ def test_events_stream_stays_open_until_terminal_with_heartbeat(api_factory) -> 
     assert any(line.startswith(": keep-alive") for line in lines)
     messages = _parse_sse(lines)
     assert "run_cancelled" in {message["event"] for message in messages}
+
+
+def test_events_stream_rejects_too_small_poll_interval(api_factory) -> None:
+    harness = api_factory([])
+    started = harness.start()
+
+    response = harness.client.get(
+        f"/runs/{started['run_id']}/events/stream",
+        params={"poll_interval": 0.05},
+    )
+
+    assert response.status_code == 422
+
+
+def test_events_stream_closes_on_interrupted_run(api_factory) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    harness = api_factory([])
+    started = harness.start()
+    run_id = started["run_id"]
+    claimed = harness.repository.claim_run(run_id, worker_id="dead-worker", lease_seconds=60)
+    assert claimed is not None
+    interrupted = harness.repository.interrupt_expired_leases(
+        now=datetime.now(UTC) + timedelta(seconds=120)
+    )
+    assert interrupted
+
+    with harness.client.stream("GET", f"/runs/{run_id}/events/stream") as response:
+        assert response.status_code == 200
+        lines = list(response.iter_lines())
+
+    messages = _parse_sse(lines)
+    assert "lease_expired" in {message["event"] for message in messages}
+
+
+def test_events_stream_accepts_bearer_token(api_factory, monkeypatch) -> None:
+    harness = api_factory([])
+    started = harness.start()
+    run_id = started["run_id"]
+    assert harness.repository.cancel_task(started["task_id"]) is True
+
+    monkeypatch.setenv("MIGRATION_AGENT_API_TOKEN", "secret-token")
+    with harness.client.stream(
+        "GET",
+        f"/runs/{run_id}/events/stream",
+        headers={"Authorization": "Bearer secret-token"},
+    ) as response:
+        assert response.status_code == 200
+        lines = list(response.iter_lines())
+    assert _parse_sse(lines)
+    assert harness.client.get(f"/runs/{run_id}/events/stream").status_code == 401
+
+
+def test_resume_endpoint_dispatches_queued_approved_run(api_factory) -> None:
+    harness = api_factory([_plan_reply(), _patch_reply(), _done_reply()])
+    started = harness.start()
+    run_id = started["run_id"]
+    harness.execute_start(run_id)
+    harness.service.request_confirmation(run_id, approved=True)
+    assert harness.dispatcher.resumes == []
+
+    response = harness.client.post(f"/runs/{run_id}/resume")
+
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["status"] == "queued"
+    assert body["enqueued"] == "resume"
+    assert harness.dispatcher.resumes == [run_id]
+    resumed = harness.execute_resume(run_id)
+    assert resumed["status"] == "success"
+
+
+def test_resume_endpoint_requeues_interrupted_run(api_factory) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    harness = api_factory([])
+    started = harness.start()
+    run_id = started["run_id"]
+    claimed = harness.repository.claim_run(run_id, worker_id="dead-worker", lease_seconds=60)
+    assert claimed is not None
+    assert harness.repository.interrupt_expired_leases(
+        now=datetime.now(UTC) + timedelta(seconds=120)
+    )
+
+    response = harness.client.post(f"/runs/{run_id}/resume")
+
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["status"] == "queued"
+    assert body["enqueued"] == "start"
+    assert harness.dispatcher.starts == [run_id, run_id]
+    run = harness.repository.get_run(run_id)
+    assert run.status == "queued"
+    assert run.recovery_attempts == 1
+    assert harness.repository.get_task(started["task_id"]).status == "queued"
+
+
+def test_resume_endpoint_rejects_awaiting_confirmation_run(api_factory) -> None:
+    harness = api_factory([_plan_reply()])
+    started = harness.start()
+    harness.execute_start(started["run_id"])
+
+    response = harness.client.post(f"/runs/{started['run_id']}/resume")
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "run_not_resumable"
+    assert harness.dispatcher.resumes == []
+
+
+def test_resume_endpoint_dispatch_failure_cancels_queued_run(api_factory) -> None:
+    dispatcher = RaisingResumeDispatcher()
+    harness = api_factory([_plan_reply(), _patch_reply(), _done_reply()], dispatcher=dispatcher)
+    started = harness.start()
+    run_id = started["run_id"]
+    harness.execute_start(run_id)
+    harness.service.request_confirmation(run_id, approved=True)
+
+    response = harness.client.post(f"/runs/{run_id}/resume")
+
+    assert response.status_code == 503, response.text
+    assert response.json()["error"]["code"] == "dispatch_failed"
+    assert harness.repository.get_run(run_id).status == "cancelled"
+    assert harness.repository.get_task(started["task_id"]).status == "cancelled"
 
 
 def test_artifacts_index_download_and_path_escape(api_factory) -> None:
@@ -942,6 +1065,71 @@ def test_allowed_roots_restrict_task_paths(api_factory, monkeypatch) -> None:
     assert rejected.status_code == 422, rejected.text
     assert rejected.json()["error"]["code"] == "path_not_allowed"
     assert outside not in rejected.text
+
+
+def test_allowed_images_restrict_task_image(api_factory, monkeypatch) -> None:
+    harness = api_factory([_plan_reply()])
+    monkeypatch.setenv("MIGRATION_AGENT_ALLOWED_IMAGES", "migration-agent-runner:py312")
+
+    rejected = harness.client.post(
+        "/tasks",
+        json=harness.payload(image="untrusted/runner:latest"),
+    )
+
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["error"]["code"] == "image_not_allowed"
+    assert harness.dispatcher.starts == []
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"timeout_seconds": 99_999},
+        {"max_context_files": 10_000},
+        {"max_context_bytes": 99_999_999},
+        {"budget": {"max_model_calls": 100_000}},
+        {"budget": {"max_seconds": 99_999}},
+        {"image": "bad image name"},
+    ],
+)
+def test_task_create_request_enforces_resource_limits(api_factory, overrides) -> None:
+    harness = api_factory([])
+
+    response = harness.client.post("/tasks", json=harness.payload(**overrides))
+
+    assert response.status_code == 422, response.text
+    assert harness.dispatcher.starts == []
+
+
+def test_cors_origins_enable_preflight_and_headers(api_factory, monkeypatch) -> None:
+    monkeypatch.setenv("MIGRATION_AGENT_CORS_ORIGINS", "http://localhost:5173")
+    harness = api_factory([])
+
+    preflight = harness.client.options(
+        "/tasks",
+        headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "Authorization,Content-Type",
+        },
+    )
+
+    assert preflight.status_code == 200
+    assert preflight.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert "authorization" in preflight.headers["access-control-allow-headers"].lower()
+    simple = harness.client.get(
+        "/openapi.json",
+        headers={"Origin": "http://localhost:5173"},
+    )
+    assert simple.headers["access-control-allow-origin"] == "http://localhost:5173"
+
+
+def test_cors_rejects_wildcard_origin(monkeypatch) -> None:
+    from migration_agent.api.security import cors_origins_from_env
+
+    monkeypatch.setenv("MIGRATION_AGENT_CORS_ORIGINS", "*")
+    with pytest.raises(ValueError, match="explicit origins"):
+        cors_origins_from_env()
 
 
 def test_non_loopback_without_token_is_rejected(monkeypatch) -> None:

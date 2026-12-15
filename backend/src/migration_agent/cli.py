@@ -49,6 +49,11 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     inspect = commands.add_parser("inspect-repo", help="Read a repository's commit and changes.")
     inspect.add_argument("path", type=Path, help="Repository root or a directory inside it.")
+    inspect.add_argument(
+        "--require-root",
+        action="store_true",
+        help="Reject a directory nested inside a repository instead of using its root.",
+    )
     analyze = commands.add_parser("analyze-pydantic", help="Read-only Pydantic V1 to V2 analysis.")
     analyze.add_argument(
         "path", type=Path, help="Source directory to analyze without importing it."
@@ -356,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
                 result = restore_checkpoint(args.repository, args.checkpoint)
             print(result.to_json())
             return 0 if result.ok else 1
-        snapshot = inspect_repository(args.path)
+        snapshot = inspect_repository(args.path, require_root=args.require_root)
     except (RepositoryError, AnalysisError, ContextError, ScopeError, ToolError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

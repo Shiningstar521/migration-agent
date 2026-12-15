@@ -23,6 +23,9 @@ HTTP_STATUS_BY_CODE = {
     "run_not_awaiting_confirmation": 409,
     "run_not_queued": 409,
     "run_not_claimable": 409,
+    "run_not_resumable": 409,
+    "recovery_exhausted": 409,
+    "recovery_unavailable": 409,
     "preflight_failed": 409,
 }
 
@@ -37,6 +40,9 @@ PUBLIC_MESSAGES = {
     "run_not_awaiting_confirmation": "run is not awaiting confirmation",
     "run_not_queued": "run is not queued",
     "run_not_claimable": "run cannot be claimed",
+    "run_not_resumable": "run is not resumable in its current state",
+    "recovery_exhausted": "run exhausted its recovery attempts",
+    "recovery_unavailable": "run cannot be recovered from its saved state",
     "preflight_failed": "resume preflight failed",
     "invalid_artifact": "task artifacts are invalid; inspect server logs",
     "workspace_error": "workspace operation failed",

@@ -650,3 +650,26 @@ def test_append_trace_event_is_idempotent_by_sequence(repository):
         if event.type in {"model_response", "plan"}
     ]
     assert [event.payload.get("trace_seq") for event in projected] == [1, 2]
+
+
+def test_append_trace_event_propagates_non_dedup_integrity_errors(repository):
+    _task, run = _running_run(repository)
+
+    class FailingBeginSessions:
+        def __init__(self, real):
+            self.real = real
+
+        def begin(self):
+            raise IntegrityError("INSERT INTO events", {}, Exception("foreign key failed"))
+
+        def __call__(self):
+            return self.real()
+
+    broken = TaskRepository(FailingBeginSessions(repository._sessions))
+    with pytest.raises(IntegrityError):
+        broken.append_trace_event(
+            run.id,
+            trace_seq=1,
+            event="model_response",
+            payload={"at": "2026-12-15T00:00:00+00:00", "event": "model_response"},
+        )

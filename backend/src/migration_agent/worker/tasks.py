@@ -14,12 +14,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-import psycopg
 from celery import Task, shared_task
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
-from sqlalchemy.exc import InterfaceError, OperationalError
 
+from migration_agent.agent.control import DB_RETRYABLE_ERRORS
 from migration_agent.worker import runtime
 from migration_agent.worker.celery_app import (
     TASK_EXECUTE_RESUME,
@@ -32,10 +31,7 @@ logger = logging.getLogger(__name__)
 MAX_RETRIES = 3
 RETRY_BACKOFF_MAX_SECONDS = 60
 RETRYABLE_ERRORS = (
-    OperationalError,
-    InterfaceError,
-    psycopg.OperationalError,
-    psycopg.InterfaceError,
+    *DB_RETRYABLE_ERRORS,
     RedisConnectionError,
     RedisTimeoutError,
 )

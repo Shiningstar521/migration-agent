@@ -116,15 +116,17 @@ async def stream_events(
     request: Request,
     service: ServiceDep,
     after_id: int = Query(default=0, ge=0),
-    poll_interval: float = Query(default=0.5, ge=0.05, le=5.0),
+    poll_interval: float = Query(default=0.5, ge=0.25, le=5.0),
     heartbeat_interval: float = Query(default=15.0, ge=0.1, le=120.0),
 ) -> StreamingResponse:
     """Stream persisted events as Server-Sent Events.
 
     Each SSE message id is the ``events.id`` cursor.  ``Last-Event-ID`` takes
     precedence over ``after_id`` for browser reconnect.  The stream closes
-    after the run reaches a terminal status; heartbeat comments keep idle
-    connections alive while a worker is running.
+    after the run reaches a terminal status or ``interrupted``; an interrupted
+    run can be resumed later, so clients should reconnect with the last event
+    id after recovery.  Heartbeat comments keep idle connections alive while a
+    worker is running.
     """
 
     await run_in_threadpool(adapter.require_run, service, run_id)
@@ -181,6 +183,27 @@ def download_artifact(run_id: UUID, kind: str, service: ServiceDep) -> FileRespo
         media_type="application/octet-stream",
         filename=path.name,
     )
+
+
+@router.post(
+    "/runs/{run_id}/resume",
+    response_model=QueuedResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def resume_run(
+    run_id: UUID,
+    service: ServiceDep,
+    dispatcher: DispatcherDep,
+) -> QueuedResponse:
+    """Requeue a queued or interrupted run and enqueue its next action.
+
+    Queued runs without an approved plan are dispatched as ``start``; approved
+    queued runs are preflighted and dispatched as ``resume``.  Interrupted runs
+    follow the same recovery decision as the periodic reconciler and requeue
+    with no backoff.
+    """
+
+    return adapter.resume_run(service, run_id, dispatcher)
 
 
 @router.post(

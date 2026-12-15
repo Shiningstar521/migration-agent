@@ -47,13 +47,14 @@ from migration_agent.api.schemas import (
     run_list_item,
     task_model,
 )
-from migration_agent.api.security import validate_allowed_paths
+from migration_agent.api.security import validate_allowed_images, validate_allowed_paths
 
 logger = logging.getLogger(__name__)
 
 
 def build_run_config(request: TaskCreateRequest) -> AgentRunConfig:
     validate_allowed_paths(request)
+    validate_allowed_images(request)
     source = Path(request.source).expanduser().resolve()
     workspace_root = Path(request.workspace_root).expanduser().resolve()
     if workspace_root == source or workspace_root.is_relative_to(source):
@@ -161,6 +162,29 @@ def confirm_run(
     return RunResultResponse(**result)
 
 
+def resume_run(
+    service: AgentService,
+    run_id: UUID,
+    dispatcher: JobDispatcher,
+) -> QueuedResponse:
+    prepared = service.request_resume(run_id)
+    action = prepared["enqueued"]
+    enqueue_method = dispatcher.enqueue_start if action == "start" else dispatcher.enqueue_resume
+    _enqueue_or_cancel(
+        service,
+        prepared["task_id"],
+        action,
+        lambda: enqueue_method(prepared["run_id"]),
+    )
+    return QueuedResponse(
+        run_id=prepared["run_id"],
+        task_id=prepared["task_id"],
+        thread_id=prepared["thread_id"],
+        status=prepared["status"],
+        enqueued=action,
+    )
+
+
 def cancel_run(service: AgentService, run_id: UUID) -> CancelResponse:
     run = service.repository.get_run(run_id)
     cancelled = service.repository.cancel_task(run.task_id)
@@ -230,7 +254,7 @@ def event_stream_batch(
         after_id=after_id,
         limit=limit,
     )
-    terminal = run.status in {"succeeded", "failed", "cancelled"}
+    terminal = run.status in {"succeeded", "failed", "cancelled", "interrupted"}
     return [event_model(event) for event in events], terminal
 
 
