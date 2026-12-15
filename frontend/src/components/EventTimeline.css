@@ -1,0 +1,112 @@
+.event-timeline {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--color-line-strong);
+}
+
+.event-timeline__item {
+  display: grid;
+  grid-template-columns: 48px 132px minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+  padding: var(--space-4) 0;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.event-timeline__seq {
+  color: var(--color-copper-text);
+  font-size: var(--text-xs);
+  line-height: 1.8;
+}
+
+.event-timeline__time {
+  color: var(--color-ink-muted);
+  font-size: var(--text-xs);
+  line-height: 1.8;
+  white-space: nowrap;
+}
+
+.event-timeline__body {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.event-timeline__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.event-timeline__label {
+  color: var(--color-ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.event-timeline__type {
+  color: var(--color-ink-muted);
+  font-size: var(--text-xs);
+}
+
+.event-timeline__summary {
+  color: var(--color-ink-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.event-timeline__details summary {
+  width: fit-content;
+  color: var(--color-ink-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--color-copper);
+  text-underline-offset: 3px;
+}
+
+.event-timeline__details summary:hover {
+  color: var(--color-green);
+}
+
+.event-timeline__payload {
+  max-height: 280px;
+  margin: var(--space-2) 0 0;
+  padding: var(--space-3) var(--space-4);
+  overflow: auto;
+  border: 1px solid var(--code-border);
+  border-radius: var(--radius-xs);
+  background: var(--code-bg);
+  color: var(--code-text);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.event-timeline__empty {
+  padding: var(--space-8) 0;
+  border-top: 1px solid var(--color-line-strong);
+  color: var(--color-ink-secondary);
+  font-size: 14px;
+}
+
+@media (max-width: 720px) {
+  .event-timeline__item {
+    grid-template-columns: 42px minmax(0, 1fr);
+    gap: var(--space-2) var(--space-3);
+  }
+
+  .event-timeline__time {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .event-timeline__body {
+    grid-column: 2;
+  }
+}

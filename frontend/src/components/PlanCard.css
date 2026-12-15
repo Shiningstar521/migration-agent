@@ -1,0 +1,168 @@
+.plan-card {
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--color-line-strong);
+}
+
+.plan-card__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
+}
+
+.plan-card__kicker {
+  margin-bottom: var(--space-2);
+  color: var(--color-copper-text);
+  font-size: var(--text-xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.plan-card__title {
+  font-family: var(--font-serif);
+  font-size: var(--text-xl);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: var(--leading-snug);
+}
+
+.plan-card__state {
+  color: var(--color-ink-muted);
+  font-size: var(--text-xs);
+  letter-spacing: 0.04em;
+}
+
+.plan-card__empty {
+  padding: var(--space-5) 0;
+  color: var(--color-ink-secondary);
+  font-size: 14px;
+}
+
+.plan-card__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(220px, 0.85fr);
+  gap: var(--space-10);
+  align-items: start;
+}
+
+.plan-card__main {
+  display: grid;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.plan-card__side {
+  display: grid;
+  gap: var(--space-6);
+  padding-left: var(--space-5);
+  border-left: 1px solid var(--color-line);
+  min-width: 0;
+}
+
+.plan-card__summary {
+  color: var(--color-ink);
+  font-size: var(--text-md);
+  line-height: 1.7;
+  text-wrap: pretty;
+}
+
+.plan-block {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.plan-block__title {
+  color: var(--color-ink-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.plan-block__text {
+  color: var(--color-ink);
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.plan-steps {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-steps li {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-line);
+  color: var(--color-ink);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.plan-steps__index {
+  color: var(--color-copper-text);
+  font-size: var(--text-xs);
+  line-height: 1.9;
+}
+
+.plan-files,
+.plan-risks {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-files li {
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-line);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.plan-risks li {
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--color-copper);
+  color: var(--color-ink-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.plan-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-6);
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--color-line);
+}
+
+.plan-card__busy {
+  color: var(--color-ink-muted);
+  font-size: var(--text-xs);
+}
+
+@media (max-width: 820px) {
+  .plan-card__grid {
+    grid-template-columns: 1fr;
+    gap: var(--space-6);
+  }
+
+  .plan-card__side {
+    padding-top: var(--space-5);
+    padding-left: 0;
+    border-top: 1px solid var(--color-line);
+    border-left: 0;
+  }
+}
