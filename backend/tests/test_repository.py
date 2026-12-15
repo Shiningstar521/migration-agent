@@ -74,7 +74,15 @@ def test_rejects_repository_without_a_commit(tmp_path: Path) -> None:
         inspect_repository(tmp_path)
 
 
-def test_rejects_non_repository(tmp_path: Path) -> None:
+def test_rejects_non_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Guard against --basetemp being placed inside this project's Git worktree.
+    ceiling = tmp_path
+    for candidate in (tmp_path, *tmp_path.parents):
+        if (candidate / ".git").exists():
+            ceiling = candidate
+            break
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(ceiling.resolve()))
+
     with pytest.raises(RepositoryError):
         inspect_repository(tmp_path)
 
