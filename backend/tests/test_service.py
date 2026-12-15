@@ -483,3 +483,40 @@ def test_preflight_reports_expired_lease_and_reconciles(service, tmp_path: Path)
     assert service_object.repository.get_run(first["run_id"]).status == (
         RunStatus.INTERRUPTED.value
     )
+
+
+def test_agent_service_uses_injected_checkpointer_factory(tmp_path: Path) -> None:
+    from contextlib import contextmanager
+
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from migration_agent.storage.models import Base
+
+    source, contract, target = _setup(tmp_path)
+    database = open_database(f"sqlite+pysqlite:///{(tmp_path / 'inject.db').as_posix()}")
+    Base.metadata.create_all(database.engine)
+    repository = TaskRepository(database.sessions)
+    saver = InMemorySaver()
+    calls: list[str | None] = []
+
+    @contextmanager
+    def factory(url=None):
+        calls.append(url)
+        yield saver
+
+    service = AgentService(
+        repository,
+        checkpointer_url="postgresql+psycopg://unused",
+        checkpointer_factory=factory,
+        model=ScriptedModel([_plan_reply()]),
+        validation_runner=ScriptedValidation(),
+        lease_seconds=60.0,
+        heartbeat_enabled=False,
+    )
+    try:
+        prepared = service.prepare_start(_config(tmp_path, source, contract, target))
+        result = service.execute_start(prepared["run_id"])
+        assert result["status"] == "awaiting_confirmation"
+        assert calls == ["postgresql+psycopg://unused"]
+    finally:
+        database.engine.dispose()

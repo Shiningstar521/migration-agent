@@ -11,6 +11,7 @@ import stat
 import subprocess
 import uuid
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -110,6 +111,7 @@ class AgentService:
         repository: TaskRepository,
         *,
         checkpointer_url: str | None = None,
+        checkpointer_factory: Callable[[str | None], AbstractContextManager[Any]] | None = None,
         model: ChatModel | None = None,
         validation_runner: ValidationRunner | None = None,
         lease_seconds: float = 3_600.0,
@@ -120,6 +122,7 @@ class AgentService:
     ) -> None:
         self.repository = repository
         self.checkpointer_url = checkpointer_url
+        self.checkpointer_factory = checkpointer_factory
         self.model = model
         self.validation_runner = validation_runner
         self.lease_seconds = lease_seconds
@@ -127,6 +130,10 @@ class AgentService:
         self.heartbeat_enabled = heartbeat_enabled
         self.recovery_max_attempts = recovery_max_attempts
         self.recovery_backoff_seconds = recovery_backoff_seconds
+
+    def _open_checkpointer(self) -> AbstractContextManager[Any]:
+        factory = self.checkpointer_factory or open_postgres_checkpointer
+        return factory(self.checkpointer_url)
 
     # ------------------------------------------------------------------ start
 
@@ -433,7 +440,7 @@ class AgentService:
             stop_check=self._stop_check(run, guard),
         )
         graph_config = {"configurable": {"thread_id": run.thread_id}}
-        with open_postgres_checkpointer(self.checkpointer_url) as saver:
+        with self._open_checkpointer() as saver:
             graph = build_graph(deps, checkpointer=saver)
             state = graph.get_state(graph_config)
             has_checkpoint = bool(
@@ -650,7 +657,7 @@ class AgentService:
                 stop_check=self._stop_check(claimed, guard),
             )
             graph_config = {"configurable": {"thread_id": claimed.thread_id}}
-            with open_postgres_checkpointer(self.checkpointer_url) as saver:
+            with self._open_checkpointer() as saver:
                 graph = build_graph(deps, checkpointer=saver)
                 state = graph.get_state(graph_config)
                 has_checkpoint = bool(
@@ -1291,7 +1298,7 @@ class AgentService:
             artifacts_dir=task_directory / "artifacts",
         )
         try:
-            with open_postgres_checkpointer(self.checkpointer_url) as saver:
+            with self._open_checkpointer() as saver:
                 graph = build_graph(deps, checkpointer=saver)
                 snapshot = graph.get_state({"configurable": {"thread_id": run.thread_id}})
         except Exception as error:
