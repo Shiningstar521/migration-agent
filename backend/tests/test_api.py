@@ -1098,7 +1098,24 @@ def test_task_create_request_enforces_resource_limits(api_factory, overrides) ->
     response = harness.client.post("/tasks", json=harness.payload(**overrides))
 
     assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "invalid_request"
     assert harness.dispatcher.starts == []
+
+
+def test_request_validation_error_uses_unified_envelope_without_echoing_input(api_factory) -> None:
+    harness = api_factory([])
+    response = harness.client.post(
+        "/tasks",
+        json=harness.payload(image="do-not-echo /invalid image"),
+    )
+
+    assert response.status_code == 422
+    body = response.json()
+    assert set(body) == {"error"}
+    assert set(body["error"]) == {"code", "message"}
+    assert body["error"]["code"] == "invalid_request"
+    assert "body.image" in body["error"]["message"]
+    assert "do-not-echo" not in response.text
 
 
 def test_cors_origins_enable_preflight_and_headers(api_factory, monkeypatch) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 
 from fastapi import Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from migration_agent.agent.service import ServiceError
@@ -75,8 +76,25 @@ def error_response(status_code: int, code: str, message: str) -> JSONResponse:
     return JSONResponse(status_code=status_code, content=error_payload(code, message))
 
 
+def validation_error_message(exc: RequestValidationError) -> str:
+    parts: list[str] = []
+    for error in exc.errors():
+        location = ".".join(str(item) for item in error.get("loc", ()))
+        message = str(error.get("msg", "invalid value"))
+        parts.append(f"{location}: {message}" if location else message)
+    text = "; ".join(parts) or "invalid request"
+    return text[:1000]
+
+
 async def api_error_handler(_request: Request, exc: ApiError) -> JSONResponse:
     return error_response(exc.status_code, exc.code, exc.message)
+
+
+async def request_validation_error_handler(
+    _request: Request,
+    exc: RequestValidationError,
+) -> JSONResponse:
+    return error_response(422, "invalid_request", validation_error_message(exc))
 
 
 async def service_error_handler(_request: Request, exc: ServiceError) -> JSONResponse:

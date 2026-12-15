@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 
 from migration_agent.agent.dispatcher import JobDispatcher
@@ -12,6 +13,7 @@ from migration_agent.api.errors import (
     ApiError,
     api_error_handler,
     error_response,
+    request_validation_error_handler,
     service_error_handler,
     storage_error_handler,
     unhandled_error_handler,
@@ -45,6 +47,7 @@ def create_app(
     app.state.dispatcher = dispatcher
     app.state.database = None
     app.add_exception_handler(ApiError, api_error_handler)
+    app.add_exception_handler(RequestValidationError, request_validation_error_handler)
     app.add_exception_handler(ServiceError, service_error_handler)
     app.add_exception_handler(StorageError, storage_error_handler)
     app.add_exception_handler(Exception, unhandled_error_handler)
