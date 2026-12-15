@@ -57,7 +57,7 @@ FastAPI 契约层在首次请求时惰性创建数据库引擎，导入 `migrati
 
 `api/deps.py::get_dispatcher` 在配置 `MIGRATION_AGENT_REDIS_URL` 时返回 `CeleryDispatcher`，否则保留 `NullDispatcher`；`import migration_agent.api.app` 不导入 worker、不连接 Redis 或数据库。本地 Redis 只监听 `127.0.0.1:6379`（`maxmemory-policy noeviction`），只做 broker，状态仍以 PostgreSQL 为准；Windows 本地 worker 必须 `--pool=solo`，本地只支持 `validation_mode=host`，docker 模式仍留给 Ubuntu VM。Redis 集成测试用 `MIGRATION_AGENT_TEST_REDIS_URL`（建议独立 DB index `/15`）opt-in，使用唯一前缀并只清理自己的键，不执行 `FLUSHALL`。
 
-第 4 步已补齐心跳续租与 `running→queued` 释放、worker 所有权校验、工作区/start_checkpoint/图快照幂等恢复、Celery beat 定期对账重排（重试上限与退避）、trace 关键事件投影到 `events`（`trace:<seq>` 去重）和节点/模型/工具边界的协作式取消；Alembic `0003_run_recovery` 已应用。outbox、SSE、硬超时和跨机器路径映射仍未实现。
+第 4 步已补齐心跳续租与 `running→queued` 释放、worker 所有权校验、工作区/start_checkpoint/图快照幂等恢复、Celery beat 定期对账重排（重试上限与退避）、trace 关键事件投影到 `events`（`trace:<seq>` 去重）和节点/模型/工具边界的协作式取消；Alembic `0003_run_recovery` 已应用。阶段 7 前置 SSE 端点 `GET /runs/{run_id}/events/stream` 已实现（`after_id`/`Last-Event-ID`、heartbeat、终态关闭、全局鉴权），`run_in_threadpool` 执行同步仓储查询。outbox、硬超时和跨机器路径映射仍未实现。
 
 API 默认按单用户本机使用设计：uvicorn 未指定 `--host` 时只监听 `127.0.0.1`，请求体不接受 `base_url`，模型地址只由服务端/worker 环境变量决定。`MIGRATION_AGENT_API_TOKEN` 设置后要求 `Authorization: Bearer <token>`（全局中间件同时保护 `/docs`、`/openapi.json`、`/redoc`）；未设置时只允许 loopback 客户端，非 loopback 返回 403，且拒绝带代理头或非本机 `Host` 的请求（403 `proxy_access_requires_token`）。`MIGRATION_AGENT_ALLOWED_ROOTS` 用 `os.pathsep` 分隔允许根目录，未设置时不做路径限制。`image` 仍可由 API 指定；启用 token + 路径白名单后可接受，docker 模式对外暴露前需限制可信镜像来源。对外暴露前必须同时配置这两个变量，并保持 `--host 127.0.0.1` 或放在受信反向代理后。
 

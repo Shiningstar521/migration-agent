@@ -7,10 +7,15 @@ duplicated here.
 
 from __future__ import annotations
 
+import asyncio
+import json
+import time
+from collections.abc import AsyncIterator
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response, status
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi.responses import FileResponse, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
 from migration_agent.api import service_adapter as adapter
 from migration_agent.api.deps import DispatcherDep, ServiceDep
@@ -19,6 +24,7 @@ from migration_agent.api.schemas import (
     CancelResponse,
     ConfirmRequest,
     EventListResponse,
+    EventModel,
     QueuedResponse,
     RunResultResponse,
     StatusResponse,
@@ -85,6 +91,81 @@ def read_events(
     """
 
     return adapter.list_events(service, run_id, after_id=after_id, limit=limit)
+
+
+def _event_cursor(query_after_id: int, header_value: str | None) -> int:
+    if header_value is not None:
+        text = header_value.strip()
+        if text.isdigit():
+            return int(text)
+    return query_after_id
+
+
+def _format_sse(event: EventModel) -> str:
+    payload = json.dumps(
+        event.model_dump(),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return f"id: {event.id}\nevent: {event.type}\ndata: {payload}\n\n"
+
+
+@router.get("/runs/{run_id}/events/stream")
+async def stream_events(
+    run_id: UUID,
+    request: Request,
+    service: ServiceDep,
+    after_id: int = Query(default=0, ge=0),
+    poll_interval: float = Query(default=0.5, ge=0.05, le=5.0),
+    heartbeat_interval: float = Query(default=15.0, ge=0.1, le=120.0),
+) -> StreamingResponse:
+    """Stream persisted events as Server-Sent Events.
+
+    Each SSE message id is the ``events.id`` cursor.  ``Last-Event-ID`` takes
+    precedence over ``after_id`` for browser reconnect.  The stream closes
+    after the run reaches a terminal status; heartbeat comments keep idle
+    connections alive while a worker is running.
+    """
+
+    await run_in_threadpool(adapter.require_run, service, run_id)
+    cursor = _event_cursor(after_id, request.headers.get("last-event-id"))
+
+    async def generate() -> AsyncIterator[str]:
+        nonlocal cursor
+        last_heartbeat = time.monotonic()
+        while True:
+            if await request.is_disconnected():
+                break
+            events, terminal = await run_in_threadpool(
+                adapter.event_stream_batch,
+                service,
+                run_id,
+                after_id=cursor,
+                limit=200,
+            )
+            if events:
+                for event in events:
+                    cursor = event.id
+                    yield _format_sse(event)
+                last_heartbeat = time.monotonic()
+                continue
+            if terminal:
+                break
+            now = time.monotonic()
+            if now - last_heartbeat >= heartbeat_interval:
+                yield ": keep-alive\n\n"
+                last_heartbeat = now
+            await asyncio.sleep(poll_interval)
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/runs/{run_id}/artifacts", response_model=ArtifactListResponse)

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 面向 Python 仓库的依赖升级与迁移 Agent 平台，第一项任务是 Pydantic V1 → V2。项目包含只读静态分析、按预算和范围选择上下文、有界文件/补丁/验证工具、独立验收隔离，以及 DeepSeek + LangGraph 的单任务 Agent。
 
-八个阶段的计划和当前范围以 `docs/阶段计划与待确认事项.md` 为准；不要在本文推断阶段完成状态。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，Docker 模式回放也已在 Ubuntu worker 上通过；阶段 6 已完成持久化与任务模型、interrupt、跨进程服务、preflight 对账、FastAPI 契约层、服务边界拆分（API 落库入队 + worker 入口）、Celery/Redis 调度与 worker 可靠性（本地 Redis broker、`worker/` 包、Windows solo pool、重试与幂等、真实链路验收），以及第 4 步心跳租约、worker 所有权、`running→queued` 释放、幂等恢复、定期对账重排、trace 事件入库和协作式取消（Alembic 0003），以及 6.5 三类故障注入验收（图 checkpoint 与工作区 Git 版本关联、恢复前对齐工作区、真实 worker 进程崩溃 + 租约过期 + 对账恢复实验、脱敏证据归档）。阶段 6 已全部完成，下一步进入阶段 7 前端，完成状态以阶段文档为准。
+八个阶段的计划和当前范围以 `docs/阶段计划与待确认事项.md` 为准；不要在本文推断阶段完成状态。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，Docker 模式回放也已在 Ubuntu worker 上通过；阶段 6 已完成持久化与任务模型、interrupt、跨进程服务、preflight 对账、FastAPI 契约层、服务边界拆分（API 落库入队 + worker 入口）、Celery/Redis 调度与 worker 可靠性（本地 Redis broker、`worker/` 包、Windows solo pool、重试与幂等、真实链路验收），以及第 4 步心跳租约、worker 所有权、`running→queued` 释放、幂等恢复、定期对账重排、trace 事件入库和协作式取消（Alembic 0003），以及 6.5 三类故障注入验收（图 checkpoint 与工作区 Git 版本关联、恢复前对齐工作区、真实 worker 进程崩溃 + 租约过期 + 对账恢复实验、脱敏证据归档）；并补齐阶段 7 前置 SSE 事件流端点 `GET /runs/{run_id}/events/stream`。阶段 6 已全部完成，下一步进入阶段 7 前端，完成状态以阶段文档为准。
 
 ## 常用命令
 
@@ -133,7 +133,7 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 `api/` 是阶段 6 重新划分后第 1 步新增的 FastAPI 薄层：
 
 - `app.py`：`create_app()` 工厂、异常处理器和模块级 `app`；导入时不连接数据库。
-- `routes.py`：`POST /tasks`、`GET /tasks/{task_id}`、`GET /runs/{run_id}`、`GET /runs/{run_id}/status?preflight=`、`GET /runs/{run_id}/events?after_id=`、`GET /runs/{run_id}/artifacts`、`GET /runs/{run_id}/artifacts/{kind}`、`POST /runs/{run_id}/confirm`、`POST /runs/{run_id}/cancel`。
+- `routes.py`：`POST /tasks`、`GET /tasks/{task_id}`、`GET /runs/{run_id}`、`GET /runs/{run_id}/status?preflight=`、`GET /runs/{run_id}/events?after_id=`、`GET /runs/{run_id}/events/stream`（SSE）、`GET /runs/{run_id}/artifacts`、`GET /runs/{run_id}/artifacts/{kind}`、`POST /runs/{run_id}/confirm`、`POST /runs/{run_id}/cancel`。
 - `schemas.py`：显式 Pydantic 请求/响应模型；响应不直接返回 ORM 对象。
 - `errors.py`：统一错误体 `{"error": {"code", "message"}}`，状态冲突类错误映射 409，内部详情只写日志。
 - `deps.py`：普通 `def` 路由/依赖由 FastAPI 放入线程池；数据库引擎和惰性 `AgentService` 用锁双重检查创建，lifespan 释放框架创建的引擎和 service；`import migration_agent.api.app` 不连接数据库。
@@ -142,7 +142,7 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 - `agent/dispatcher.py` 定义 `JobDispatcher`（`enqueue_start` / `enqueue_resume`）和默认 `NullDispatcher`（只记日志）；第 3 步在 `worker/dispatcher.py` 实现 `CeleryDispatcher`，`api/deps.py::get_dispatcher` 按 `MIGRATION_AGENT_REDIS_URL` 选择，未配置时退回 `NullDispatcher`。
 - `security.py`：未设置 `MIGRATION_AGENT_API_TOKEN` 时只允许 loopback 客户端（非 loopback 返回 403），并拒绝代理头或非本机 `Host`（403 `proxy_access_requires_token`）；设置后按 `Authorization: Bearer <token>` 校验。全局 HTTP 中间件同时保护 `/docs`、`/openapi.json`、`/redoc`。`MIGRATION_AGENT_ALLOWED_ROOTS`（`os.pathsep` 分隔）限制路径根目录；API 请求体不接受 `base_url`，模型端点只由服务端/worker 环境变量配置；`image` 仍可由 API 指定，docker 模式对外暴露前需限制可信镜像来源。
 
-当前边界：`/events` 同时返回仓储事件和投影的 trace 事件（`dedup_key=trace:<seq>`），SSE 尚未实现；`cancel` 是任务级，worker 在节点/模型/工具边界协作式观察取消，阻塞中的模型或验证调用需返回后才停止；`lease_lost` 的旧 worker 不写共享产物；`preflight_resume` 对 `queued` 且无 `start_checkpoint` 的 run 返回 `required_action="start"`、`resumable=false`、`errors=[]`；运行详情包含 `recovery_attempts`/`recovery_not_before`；API 默认按单用户本机使用设计，对外暴露前必须配置鉴权和路径白名单。
+当前边界：`/events` 同时返回仓储事件和投影的 trace 事件（`dedup_key=trace:<seq>`）；`/events/stream` 提供 SSE（`id=<events.id>`、`Last-Event-ID` 优先于 `after_id`、空闲 heartbeat、终态关闭，同步查询在 threadpool 中执行），全局鉴权中间件同样保护；`cancel` 是任务级，worker 在节点/模型/工具边界协作式观察取消，阻塞中的模型或验证调用需返回后才停止；`lease_lost` 的旧 worker 不写共享产物；`preflight_resume` 对 `queued` 且无 `start_checkpoint` 的 run 返回 `required_action="start"`、`resumable=false`、`errors=[]`；运行详情包含 `recovery_attempts`/`recovery_not_before`；API 默认按单用户本机使用设计，对外暴露前必须配置鉴权和路径白名单。
 
 ### Worker 与 Celery/Redis 调度
 
@@ -155,7 +155,7 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 - `api/deps.py::get_dispatcher`：配置了 `MIGRATION_AGENT_REDIS_URL` 返回 `CeleryDispatcher`，否则返回 `NullDispatcher`；worker 模块在首次请求时惰性导入，`import migration_agent.api.app` 不导入 Celery/worker、不连接 Redis/数据库。`create_app(dispatcher=...)` 注入、`NullDispatcher`、CLI 同步包装均保留。
 - 投递失败补偿仍由 `service_adapter._enqueue_or_cancel` 负责（取消 queued run/task 并返回 503 `dispatch_failed`）；补偿取消失败只记日志，无 outbox。`_fail_run` 会容忍 `finish_run`/`get_task`/`_record_artifacts` 的数据库失败，不再抛二次异常；claim 前基础设施重试耗尽后消息被 ack、run 可能停在 queued；claim 后的可重试数据库错误（含 `get_task`/`_trace_for_run`/`_finalize`）释放回 queued 并由 Celery 重试或租约对账接管；陈旧 worker 遇所有权冲突只返回 `lease_lost`、不写共享产物。
 - 6.5 故障注入：`AgentState.workspace_checkpoint` 在图节点返回前记录工作区 Git commit（`execute_node` 包装器提交，失败即抛错不推进不一致状态，`verify_node` 成功后同步更新）；恢复入口按 checkpoint 对齐工作区（含 `--untracked-files=all` 检查，必要时 `restore_checkpoint` 并记 `workspace_restored`），保证“工具已改文件但 checkpoint 未写”时重放在干净工作区上。测试 `tests/test_fault_injection.py` 覆盖工具执行前/工具生效后状态写入前/状态写入后三类中断及新文件/验证 checkpoint 场景；`scripts/fault_worker.py` + `scripts/run_fault_injection.py` 用真实 worker 子进程崩溃 + 租约过期 + 对账恢复做进程级实验，结果写入项目根目录 `docs/阶段6/故障注入验收结果.json`，脱敏日志与验收摘要归档到 `docs/阶段6/故障注入证据/`。实验用故障钩子只在 scripts 中，生产代码不含。复核修复包括所有权竞态、未跟踪文件、trace 显式序号合并、心跳停止超时、reconcile 投递失败补偿，以及 PostgresSaver 下 `next=()` 但 `tasks` 非空的 pending writes 续跑判定。
-- 已知限制：outbox / 事务消息尚未实现，reconcile 投递失败会记录事件并补偿取消 queued run/task；`visibility_timeout=7200s` 仅作为 unacked 消息重投后备，DB 恢复依赖心跳 + 每 60s 对账；Windows solo pool 下 `task_reject_on_worker_lost` 不生效；不做跨机器路径映射（worker 与 API 必须同机、路径本地可见）；本地 worker 不支持 docker 模式；Windows solo pool 下 Redis 重启后 worker 能重连，但日志会有一条 kombu Gossip `AttributeError` 噪声；取消为协作式，阻塞中的模型/验证调用需返回后才停止；SSE 尚未实现；未复跑真实 Celery beat + Windows solo worker 的第 4 步链路。
+- 已知限制：outbox / 事务消息尚未实现，reconcile 投递失败会记录事件并补偿取消 queued run/task；`visibility_timeout=7200s` 仅作为 unacked 消息重投后备，DB 恢复依赖心跳 + 每 60s 对账；Windows solo pool 下 `task_reject_on_worker_lost` 不生效；不做跨机器路径映射（worker 与 API 必须同机、路径本地可见）；本地 worker 不支持 docker 模式；Windows solo pool 下 Redis 重启后 worker 能重连，但日志会有一条 kombu Gossip `AttributeError` 噪声；取消为协作式，阻塞中的模型/验证调用需返回后才停止；未复跑真实 Celery beat + Windows solo worker 的第 4 步链路。
 
 ### 环境与评测资产
 

@@ -395,6 +395,117 @@ def test_events_after_id_returns_only_newer_events(api_factory) -> None:
     assert [event["id"] for event in newer.json()["events"]] == [appended_id]
 
 
+def _parse_sse(lines: list[str]) -> list[dict[str, str]]:
+    messages: list[dict[str, str]] = []
+    current: dict[str, str] = {}
+    for line in lines:
+        if not line:
+            if current:
+                messages.append(current)
+                current = {}
+            continue
+        if line.startswith(":"):
+            continue
+        key, separator, value = line.partition(":")
+        if separator:
+            current[key] = value.lstrip(" ")
+    if current:
+        messages.append(current)
+    return messages
+
+
+def test_events_stream_replays_events_and_closes_on_terminal(api_factory) -> None:
+    harness = api_factory([])
+    started = harness.start()
+    run_id = started["run_id"]
+    assert harness.repository.cancel_task(started["task_id"]) is True
+
+    with harness.client.stream("GET", f"/runs/{run_id}/events/stream") as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        assert response.headers["cache-control"] == "no-cache"
+        lines = list(response.iter_lines())
+
+    messages = _parse_sse(lines)
+    assert messages
+    ids = [int(message["id"]) for message in messages]
+    assert ids == sorted(ids)
+    types = [message["event"] for message in messages]
+    assert {"run_created", "run_cancelled", "task_cancelled"} <= set(types)
+    last = messages[-1]
+    data = json.loads(last["data"])
+    assert data["id"] == int(last["id"])
+    assert data["type"] == last["event"]
+    assert isinstance(data["payload"], dict)
+
+
+def test_events_stream_resumes_from_after_id_and_last_event_id(api_factory) -> None:
+    harness = api_factory([])
+    started = harness.start()
+    run_id = started["run_id"]
+    assert harness.repository.cancel_task(started["task_id"]) is True
+    stored = harness.repository.list_events(run_id=run_id)
+    assert len(stored) >= 3
+    after_second = stored[1].id
+
+    with harness.client.stream(
+        "GET",
+        f"/runs/{run_id}/events/stream",
+        params={"after_id": after_second},
+    ) as response:
+        assert response.status_code == 200
+        messages = _parse_sse(list(response.iter_lines()))
+    assert [int(message["id"]) for message in messages] == [
+        event.id for event in stored if event.id > after_second
+    ]
+
+    header_cursor = stored[2].id
+    with harness.client.stream(
+        "GET",
+        f"/runs/{run_id}/events/stream",
+        params={"after_id": 0},
+        headers={"Last-Event-ID": str(header_cursor)},
+    ) as response:
+        assert response.status_code == 200
+        messages = _parse_sse(list(response.iter_lines()))
+    assert [int(message["id"]) for message in messages] == [
+        event.id for event in stored if event.id > header_cursor
+    ]
+
+
+def test_events_stream_stays_open_until_terminal_with_heartbeat(api_factory) -> None:
+    harness = api_factory([])
+    started = harness.start()
+    run_id = started["run_id"]
+    lines: list[str] = []
+    errors: list[BaseException] = []
+
+    def reader() -> None:
+        try:
+            with harness.client.stream(
+                "GET",
+                f"/runs/{run_id}/events/stream",
+                params={"poll_interval": 0.05, "heartbeat_interval": 0.1},
+            ) as response:
+                assert response.status_code == 200
+                for line in response.iter_lines():
+                    lines.append(line)
+        except BaseException as error:  # pragma: no cover - surfaced in assertion
+            errors.append(error)
+
+    stream_thread = threading.Thread(target=reader, daemon=True)
+    stream_thread.start()
+    time.sleep(0.35)
+    assert stream_thread.is_alive()
+    assert harness.repository.cancel_task(started["task_id"]) is True
+    stream_thread.join(timeout=5)
+    assert not stream_thread.is_alive()
+    assert errors == []
+    assert any(line.startswith(": keep-alive") for line in lines)
+    messages = _parse_sse(lines)
+    assert "run_cancelled" in {message["event"] for message in messages}
+
+
 def test_artifacts_index_download_and_path_escape(api_factory) -> None:
     harness = api_factory([_plan_reply()])
     started = harness.start()
@@ -807,6 +918,7 @@ def test_api_token_is_enforced_when_configured(api_factory, monkeypatch) -> None
     )
     assert authorized.status_code == 200
     assert harness.client.get(f"/runs/{run_id}").status_code == 401
+    assert harness.client.get(f"/runs/{run_id}/events/stream").status_code == 401
     for path in ("/docs", "/openapi.json", "/redoc"):
         assert harness.client.get(path).status_code == 401
         assert (

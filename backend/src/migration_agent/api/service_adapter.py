@@ -10,8 +10,8 @@ Step 2 splits the request path from execution:
   worker calls ``AgentService.execute_start``.
 * ``confirm_run`` records approval and dispatches a resume job; the worker
   calls ``AgentService.execute_resume``.  Rejection still completes inline.
-* ``cancel_run`` only changes database state; cooperative interruption of a
-  running graph belongs to a later worker step.
+* ``cancel_run`` changes database state; the worker observes cancellation
+  cooperatively at node, model-call and tool-call boundaries.
 """
 
 from __future__ import annotations
@@ -211,6 +211,27 @@ def list_events(
         limit=limit,
     )
     return EventListResponse(events=[event_model(event) for event in events])
+
+
+def require_run(service: AgentService, run_id: UUID) -> None:
+    service.repository.get_run(run_id)
+
+
+def event_stream_batch(
+    service: AgentService,
+    run_id: UUID,
+    *,
+    after_id: int,
+    limit: int = 200,
+) -> tuple[list[EventModel], bool]:
+    run = service.repository.get_run(run_id)
+    events = service.repository.list_events(
+        run_id=run.id,
+        after_id=after_id,
+        limit=limit,
+    )
+    terminal = run.status in {"succeeded", "failed", "cancelled"}
+    return [event_model(event) for event in events], terminal
 
 
 def list_artifacts(service: AgentService, run_id: UUID) -> ArtifactListResponse:
