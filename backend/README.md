@@ -2,7 +2,7 @@
 
 Python 后端、Agent 核心与相关工具放在 `src/migration_agent/`，自动化测试放在 `tests/`。
 
-当前实现了仓库检查、迁移基线驱动器、只读 Pydantic 影响分析、阶段 4 的文件工具与隔离验证、阶段 5 的 DeepSeek 客户端、工具协议和 LangGraph 单任务流程、阶段 6 第一步的任务/运行/事件/产物持久化与 Alembic 迁移、第二步 2A 的 LangGraph interrupt、PostgreSQL checkpointer 工厂和自动 resume 适配器，2B 的 `run_config`、初始 snapshot、budget/trace 恢复和产物登记接口、2C 的 `AgentService`/CLI 跨进程 run → 确认 → resume、2D 的 `preflight_resume` 对账，第 3 步的 Celery/Redis 调度与 worker 可靠性（`worker/` 包、本地 Redis broker、Windows solo pool），以及第 4 步的心跳租约、幂等恢复、定期对账、trace 入库和协作式取消；`deepseek-flash` 固定样例已通过真实运行。项目使用 Python 3.12.15，通过 uv 管理依赖与虚拟环境。
+当前实现了仓库检查、迁移基线驱动器、只读 Pydantic 影响分析、阶段 4 的文件工具与隔离验证、阶段 5 的 DeepSeek 客户端、工具协议和 LangGraph 单任务流程、阶段 6 的任务/运行/事件/产物持久化与 Alembic 迁移、LangGraph interrupt、PostgreSQL checkpointer 工厂、`AgentService`/CLI 与 worker 入口、`preflight_resume` 对账、Celery/Redis 调度、心跳租约、幂等恢复、定期对账、trace 入库和协作式取消；阶段 7 已交付 `frontend/` 前端与 7 项 Playwright E2E，并新增 `GET /tasks` 列表接口、`RequestValidationError` 统一错误体、`AgentService` 可选 `checkpointer_factory` 与测试用 `scripts/frontend_e2e_server.py`；前端说明见 `../docs/阶段7/前端与端到端交互.md`。`deepseek-flash` 固定样例已通过真实运行。项目使用 Python 3.12.15，通过 uv 管理依赖与虚拟环境。
 
 ## 安装和检查
 

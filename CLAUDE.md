@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 面向 Python 仓库的依赖升级与迁移 Agent 平台，第一项任务是 Pydantic V1 → V2。项目包含只读静态分析、按预算和范围选择上下文、有界文件/补丁/验证工具、独立验收隔离，以及 DeepSeek + LangGraph 的单任务 Agent。
 
-八个阶段的计划和当前范围以 `docs/阶段计划与待确认事项.md` 为准；不要在本文推断阶段完成状态。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，Docker 模式回放也已在 Ubuntu worker 上通过；阶段 6 已完成持久化与任务模型、interrupt、跨进程服务、preflight 对账、FastAPI 契约层、服务边界拆分（API 落库入队 + worker 入口）、Celery/Redis 调度与 worker 可靠性（本地 Redis broker、`worker/` 包、Windows solo pool、重试与幂等、真实链路验收），以及第 4 步心跳租约、worker 所有权、`running→queued` 释放、幂等恢复、定期对账重排、trace 事件入库和协作式取消（Alembic 0003），以及 6.5 三类故障注入验收（图 checkpoint 与工作区 Git 版本关联、恢复前对齐工作区、真实 worker 进程崩溃 + 租约过期 + 对账恢复实验、脱敏证据归档）；并补齐阶段 7 前置 SSE 事件流端点 `GET /runs/{run_id}/events/stream`、手动恢复端点 `POST /runs/{run_id}/resume`、显式 CORS/镜像白名单/请求资源上限与复核修复。阶段 6 已全部完成，下一步进入阶段 7 前端，完成状态以阶段文档为准。
+八个阶段的计划和当前范围以 `docs/阶段计划与待确认事项.md` 为准；不要在本文推断阶段完成状态。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，Docker 模式回放也已在 Ubuntu worker 上通过；阶段 6 已完成持久化与任务模型、interrupt、跨进程服务、preflight 对账、FastAPI 契约层、服务边界拆分、Celery/Redis 调度与 worker 可靠性、心跳租约、幂等恢复、对账重排、trace 入库、协作式取消和 6.5 故障注入验收；阶段 7 已完成 React/TypeScript 前端（任务列表/创建/详情/审查）、SSE 事件时间线、计划确认/取消/恢复、Monaco Diff 审查与补丁导出、7 项 Playwright E2E 与 375/768/1280/1440 视觉验收。阶段 6 与阶段 7 均已全部完成，下一步进入阶段 8，完成状态以阶段文档为准。
 
 ## 常用命令
 
@@ -63,6 +63,8 @@ uv run --locked python scripts/package_vm_bundle.py            # 生成 Linux wo
 模型默认 `deepseek-flash`，通过 `DEEPSEEK_API_KEY` 配置密钥，可用 `DEEPSEEK_MODEL`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_TIMEOUT`、`DEEPSEEK_MAX_RETRIES` 覆盖。SDK 默认重试 3 次，不要把密钥写入仓库或文档。
 
 Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本机没有 Docker CLI。镜像为 `migration-agent-runner:py312`，`--mode docker` 作用于样例流程和 Agent replay。
+
+前端命令从 `frontend/` 执行（Node 24 / npm 11）：`npm run dev`、`npm run lint`（oxlint）、`npm run typecheck`（`tsc -b`）、`npm run test`（Vitest）、`npm run build`、`npm run test:e2e`（Playwright）。E2E 使用系统 Chrome/Edge（`PLAYWRIGHT_BROWSER_PATH` 可覆盖，不下载 Chromium），`playwright.config.ts` 自动启动 `backend/scripts/frontend_e2e_server.py`（8765）和 Vite（5173，`VITE_API_TARGET=http://127.0.0.1:8765`）。截图验收记录在 `docs/阶段7/截图/`。
 
 ## 架构
 
@@ -157,6 +159,18 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 - 6.5 故障注入：`AgentState.workspace_checkpoint` 在图节点返回前记录工作区 Git commit（`execute_node` 包装器提交，失败即抛错不推进不一致状态，`verify_node` 成功后同步更新）；恢复入口按 checkpoint 对齐工作区（含 `--untracked-files=all` 检查，必要时 `restore_checkpoint` 并记 `workspace_restored`），保证“工具已改文件但 checkpoint 未写”时重放在干净工作区上。测试 `tests/test_fault_injection.py` 覆盖工具执行前/工具生效后状态写入前/状态写入后三类中断及新文件/验证 checkpoint 场景；`scripts/fault_worker.py` + `scripts/run_fault_injection.py` 用真实 worker 子进程崩溃 + 租约过期 + 对账恢复做进程级实验，结果写入项目根目录 `docs/阶段6/故障注入验收结果.json`，脱敏日志与验收摘要归档到 `docs/阶段6/故障注入证据/`。实验用故障钩子只在 scripts 中，生产代码不含。复核修复包括所有权竞态、未跟踪文件、trace 显式序号合并、心跳停止超时、reconcile 投递失败补偿，以及 PostgresSaver 下 `next=()` 但 `tasks` 非空的 pending writes 续跑判定。
 - 已知限制：outbox / 事务消息尚未实现，reconcile 投递失败会记录事件并补偿取消 queued run/task；`visibility_timeout=7200s` 仅作为 unacked 消息重投后备，DB 恢复依赖心跳 + 每 60s 对账；Windows solo pool 下 `task_reject_on_worker_lost` 不生效；不做跨机器路径映射（worker 与 API 必须同机、路径本地可见）；本地 worker 不支持 docker 模式；Windows solo pool 下 Redis 重启后 worker 能重连，但日志会有一条 kombu Gossip `AttributeError` 噪声；取消为协作式，阻塞中的模型/验证调用需返回后才停止；未复跑真实 Celery beat + Windows solo worker 的第 4 步链路。
 
+### 前端与端到端交互
+
+`frontend/` 是阶段 7 的独立 Vite + React 19 + TypeScript 应用，Ant Design 通过 `src/theme.ts` 配置主题，设计 token 在 `src/styles/tokens.css`：
+
+- 路由与页面：`App.tsx` 注册 `/tasks`（`TaskListPage`）、`/tasks/new`（`TaskCreatePage`，`?from=` 预填）、`/tasks/:taskId`（`TaskDetailPage`）、`/tasks/:taskId/review`（`ReviewPage`）；`layout/AppLayout.tsx` 提供页头、导航与 `TokenSettings`。
+- API：`src/api/client.ts` 统一错误体（兼容旧 `detail`）、`sessionStorage` Bearer token；`endpoints.ts` 封装所有 REST/产物下载；`events.ts` 使用 `fetch` SSE 解析、`Last-Event-ID` 游标、事件补取与退避重连，`succeeded/failed/cancelled/interrupted` 为流终态不重连。
+- 状态与动作：`hooks/useTaskDetail.ts` 驱动详情加载、150ms 防抖刷新、5 秒轮询兜底、终态事件回填、单一动作锁（确认/拒绝/取消/恢复）；`components/CancelRunModal.tsx` 为受控取消确认弹窗；失败 run 提供 `/tasks/new?from=` 预填入口。
+- Diff：`utils/diff.ts` 解析 unified diff 并按文件应用 hunk 重建左右两侧（单文件失败仅该文件回退原始 patch）；`components/DiffViewer.tsx` 使用本地打包 `monaco-editor`（`src/monaco.ts`）与自定义 `migration-paper` 中性浅色主题（`src/monacoTheme.ts`），支持并排/内联、未更改区域折叠、`diffWordWrap`，≤920px 默认内联。
+- 响应式与可访问性：任务表格 1280+ 正常显示，≤1024px 改用 `TaskListMobile` 堆叠记录；页面统一 `:focus-visible` 2px 墨绿外环；无内联 style/`!important`/新增 UI 图标依赖。
+- 测试：Vitest + Testing Library 覆盖 API/SSE/Diff/页面/组件；Playwright E2E 使用真实 FastAPI + SQLite + InMemorySaver + 脚本化模型 + 真实 host 验收（`e2e/support.ts`），`create-run` helper 只经脚本访问仓储构造 queued/interrupted run。
+- 说明文档：`docs/阶段7/前端与端到端交互.md` 与 `frontend/README.md`。
+
 ### 环境与评测资产
 
 - 后端 Agent 环境是 `backend/.venv`（Python 3.12.15，含 openai/langgraph）。
@@ -178,12 +192,14 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 - `execute_node` 返回前必须把工作区提交为 Git commit 并写入 `workspace_checkpoint`（`verify_node` 成功 checkpoint 也同步更新）；恢复时用 `--untracked-files=all` 检查并先对齐工作区到 checkpoint 版本（含清理新建未跟踪文件），再继续图执行，不能让“工具已改文件、图状态未写”的脏工作区直接重放工具。
 - `AgentService.resume` 必须以 DB run/`thread_id`、初始 snapshot、trace、budget 和同一工作区恢复，不能重新创建任务副本；拒绝计划后图停在 interrupt，数据库 run 状态是权威，不能把图快照停在 `confirm` 当作可恢复信号。
 - `preflight_resume` 必须保持只读：先对 DB 终态短路，再检查图/工作区/plan；不在 preflight 中 claim、requeue 或改 plan；`reconcile_expired_leases` 只标记 `interrupted`，自动重排由 `recover_interrupted_runs` / `reconcile_runs` 负责；HTTP `POST /runs/{run_id}/resume` 只在 `request_resume` 中处理 `queued`/`interrupted`，不得绕过确认 interrupt 自动批准计划。
+- 前端不新增模型密钥/base_url 字段；Token 仅存 `sessionStorage`；SSE 必须用 `fetch` 携带 Bearer 与 `Last-Event-ID`；Monaco 使用本地 workers 与 `migration-paper` 主题，不引入 CDN 字体/图标或新 UI 库；单文件保持 ≤300 行，样式走 token/类名，不使用内联 style、`!important` 或魔法数字。
 - 不在仓库、文档或提交信息中写入密钥；`.env*`、`work/`、`artifacts/`、缓存和虚拟环境已忽略。
 - 当前 `uv.lock` 由本机 `UV_DEFAULT_INDEX` 解析为清华镜像（`pyproject.toml` 不写入 `[[tool.uv.index]]`；每次 `uv add` 后检查是否被写回，若出现需删除并运行 `uv lock --check`）；公开 GitHub 前按 `docs/环境与模型配置记录.md` 的清单用公网 PyPI 重新锁定。
 
 ## 文档入口
 
 - `docs/阶段计划与待确认事项.md`：阶段范围、验收和学习检查的权威来源。
+- `docs/阶段7/前端与端到端交互.md`：前端页面、设计语言、SSE/动作锁/Diff 实现、E2E 与视觉验收结果和已知局限；截图在 `docs/阶段7/截图/`；`frontend/README.md` 为前端命令说明。
 - `docs/阶段6/持久化与任务模型.md`：任务/运行/事件/产物表、状态机、CAS 事务、租约、Alembic 迁移、LangGraph interrupt/checkpointer、2B 恢复持久化、2C 跨进程 AgentService/CLI、2D preflight 对账、FastAPI 契约层、第 2 步服务边界拆分、第 3 步 Celery/Redis 调度和第 4 步心跳/恢复/trace 入库/协作取消。
 - `docs/阶段5/单任务Agent完整流程.md`：Agent 设计、真实运行、验收隔离、范围、工具和已知局限。
 - `docs/阶段5/阶段5第一步验收结果.json`：确定性回放、DeepSeek 运行、人工接管、预算和真实仓库诊断。
