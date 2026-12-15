@@ -294,4 +294,8 @@ figure {
     --motion-fast: 0.01ms;
     --motion-base: 0.01ms;
   }
+
+  html .skeleton-line {
+    animation: none;
+  }
 }
