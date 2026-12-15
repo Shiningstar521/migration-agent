@@ -2,7 +2,7 @@
 
 Python 后端、Agent 核心与相关工具放在 `src/migration_agent/`，自动化测试放在 `tests/`。
 
-当前实现了仓库检查、迁移基线驱动器、只读 Pydantic 影响分析、阶段 4 的文件工具与隔离验证、阶段 5 的 DeepSeek 客户端、工具协议和 LangGraph 单任务流程、阶段 6 第一步的任务/运行/事件/产物持久化与 Alembic 迁移、第二步 2A 的 LangGraph interrupt、PostgreSQL checkpointer 工厂和自动 resume 适配器，2B 的 `run_config`、初始 snapshot、budget/trace 恢复和产物登记接口、2C 的 `AgentService`/CLI 跨进程 run → 确认 → resume，以及 2D 的 `preflight_resume` 对账；`deepseek-flash` 固定样例已通过真实运行。项目使用 Python 3.12.15，通过 uv 管理依赖与虚拟环境。
+当前实现了仓库检查、迁移基线驱动器、只读 Pydantic 影响分析、阶段 4 的文件工具与隔离验证、阶段 5 的 DeepSeek 客户端、工具协议和 LangGraph 单任务流程、阶段 6 第一步的任务/运行/事件/产物持久化与 Alembic 迁移、第二步 2A 的 LangGraph interrupt、PostgreSQL checkpointer 工厂和自动 resume 适配器，2B 的 `run_config`、初始 snapshot、budget/trace 恢复和产物登记接口、2C 的 `AgentService`/CLI 跨进程 run → 确认 → resume、2D 的 `preflight_resume` 对账，第 3 步的 Celery/Redis 调度与 worker 可靠性（`worker/` 包、本地 Redis broker、Windows solo pool），以及第 4 步的心跳租约、幂等恢复、定期对账、trace 入库和协作式取消；`deepseek-flash` 固定样例已通过真实运行。项目使用 Python 3.12.15，通过 uv 管理依赖与虚拟环境。
 
 ## 安装和检查
 
@@ -18,6 +18,14 @@ uv run --locked --env-file .env alembic upgrade head
 uv run --locked --env-file .env alembic current
 uv run --locked --env-file .env alembic check
 uv run --locked --env-file .env python scripts/setup_checkpointer.py
+uv run --locked --env-file .env uvicorn migration_agent.api.app:app --host 127.0.0.1 --port 8000
+uv run --locked --env-file .env celery -A migration_agent.worker.celery_app worker --pool=solo --loglevel=info -Q migration.start,migration.resume,migration.maintenance
+uv run --locked --env-file .env celery -A migration_agent.worker.celery_app beat --loglevel=info
+uv run --locked --env-file .env celery -A migration_agent.worker.celery_app inspect active
+uv run --locked --env-file .env celery -A migration_agent.worker.celery_app inspect reserved
+uv run --locked --env-file .env python scripts/run_fault_injection.py
+uv run --locked --env-file .env pytest tests/test_fault_injection.py
+uv run --locked --env-file .env pytest tests/test_worker.py
 uv run --locked pytest tests/test_storage.py tests/test_migrations.py
 uv run --locked --env-file .env pytest tests/test_storage_postgres.py tests/test_checkpointer.py
 uv run --locked migration-agent analyze-pydantic benchmarks/pydantic-v2/source
@@ -41,6 +49,18 @@ uv run --locked python scripts/run_agent_sample.py --yes
 
 `smoke_deepseek.py` 和 `run_agent_sample.py` 需要环境变量 `DEEPSEEK_API_KEY`，不把密钥写入仓库。数据库命令需要 `MIGRATION_AGENT_DATABASE_URL`，本机从被 Git 忽略的 `.env` 加载，模板见 `.env.example`。
 
+FastAPI 契约层在首次请求时惰性创建数据库引擎，导入 `migration_agent.api.app` 不会连接数据库；`get_service` 和数据库初始化使用锁避免并发重复创建，lifespan 关闭时释放由框架创建的引擎和 service。
+
+第 2 步已拆分服务边界：`POST /tasks` 只创建 task/run（`queued`）并通过 `JobDispatcher` 投递 start 任务，返回 202；`POST /runs/{run_id}/confirm` 批准时预检并 `record_confirmation` 后投递 resume 任务，返回 202，拒绝时直接完成取消。worker 侧入口为 `AgentService.execute_start(run_id)` 和 `execute_resume(run_id)`；工作区由 worker 创建，初始 `start_checkpoint` 在复制完成后写入。派发失败时会补偿取消 queued run/task 并返回 503 `dispatch_failed`；`workspace_root` 位于源仓库内返回 422 `invalid_request`；刚入队尚未执行的 run 在 preflight 中返回 `required_action="start"`。CLI 的 `agent run` / `confirm` 保留同步兼容入口。
+
+第 3 步已接入 Celery/Redis：`worker/` 包提供 `celery_app.py`（配置、队列 `migration.start`/`migration.resume`/`migration.maintenance`、`migration_agent:` 前缀、`visibility_timeout=7200s`、`acks_late`、`prefetch=1`、无 result backend、每 60s reconcile 的 `beat_schedule`）、`runtime.py`（每进程一个数据库引擎和 `AgentService`，worker 退出时 dispose）、`tasks.py`（start/resume 只接收 `run_id`，日志带 `run_id`/`task_id`，基础设施错误最多 3 次退避重试；`reconcile_runs` 重排投递）和 `dispatcher.py`（`CeleryDispatcher`）。6.5 已完成故障注入验收：`AgentState.workspace_checkpoint` 在 `execute_node` 返回前记录工作区 Git commit，恢复入口先对齐工作区再执行图，避免“工具已生效但 checkpoint 未写”时重放补丁冲突。`scripts/run_fault_injection.py` 启动真实 Celery solo worker 子进程，在工具执行前/工具生效后状态写入前/状态写入后三个位置 `os._exit(137)`，等待租约过期后由 `reconcile_runs` 重排恢复；模型回复由实验目录中的确定性脚本提供，独立契约仍是真实 target 环境 pytest。结果写入项目根目录 `docs/阶段6/故障注入验收结果.json`，脱敏后的日志和验收摘要归档在 `docs/阶段6/故障注入证据/`，生产代码不含故障钩子。复核修复包括：所有权冲突（含 `run_state_conflict`/非法状态迁移）不再写共享产物与事件、工作区对齐检查未跟踪文件、验证通过的 checkpoint 同步为 `workspace_checkpoint`、trace 序号显式保存并按序号合并、心跳停止超时有界、reconcile 投递失败记录 `reconcile_dispatch_failed` 并补偿取消。
+
+`api/deps.py::get_dispatcher` 在配置 `MIGRATION_AGENT_REDIS_URL` 时返回 `CeleryDispatcher`，否则保留 `NullDispatcher`；`import migration_agent.api.app` 不导入 worker、不连接 Redis 或数据库。本地 Redis 只监听 `127.0.0.1:6379`（`maxmemory-policy noeviction`），只做 broker，状态仍以 PostgreSQL 为准；Windows 本地 worker 必须 `--pool=solo`，本地只支持 `validation_mode=host`，docker 模式仍留给 Ubuntu VM。Redis 集成测试用 `MIGRATION_AGENT_TEST_REDIS_URL`（建议独立 DB index `/15`）opt-in，使用唯一前缀并只清理自己的键，不执行 `FLUSHALL`。
+
+第 4 步已补齐心跳续租与 `running→queued` 释放、worker 所有权校验、工作区/start_checkpoint/图快照幂等恢复、Celery beat 定期对账重排（重试上限与退避）、trace 关键事件投影到 `events`（`trace:<seq>` 去重）和节点/模型/工具边界的协作式取消；Alembic `0003_run_recovery` 已应用。outbox、SSE、硬超时和跨机器路径映射仍未实现。
+
+API 默认按单用户本机使用设计：uvicorn 未指定 `--host` 时只监听 `127.0.0.1`，请求体不接受 `base_url`，模型地址只由服务端/worker 环境变量决定。`MIGRATION_AGENT_API_TOKEN` 设置后要求 `Authorization: Bearer <token>`（全局中间件同时保护 `/docs`、`/openapi.json`、`/redoc`）；未设置时只允许 loopback 客户端，非 loopback 返回 403，且拒绝带代理头或非本机 `Host` 的请求（403 `proxy_access_requires_token`）。`MIGRATION_AGENT_ALLOWED_ROOTS` 用 `os.pathsep` 分隔允许根目录，未设置时不做路径限制。`image` 仍可由 API 指定；启用 token + 路径白名单后可接受，docker 模式对外暴露前需限制可信镜像来源。对外暴露前必须同时配置这两个变量，并保持 `--host 127.0.0.1` 或放在受信反向代理后。
+
 真实仓库任务可以用 `--scope-include`、`--scope-exclude`、`--core-file` 和 `--source-commit` 限定范围；范围会写入 `task.json`，并由 `list_files`、`read_file`、`search_text` 和 `apply_patch` 执行。
 
 编辑器解释器选择本目录的 `.venv/Scripts/python.exe`。
@@ -60,7 +80,7 @@ uv run --locked python scripts/run_agent_sample.py --yes
 - [阶段 4 工具接口与任务隔离](../docs/阶段4/工具接口与任务隔离.md)提供工具命令、任务副本和检查点说明，并记录尚未实现的操作系统沙箱边界。
 - [阶段 4 第二步容器执行与样例流程](../docs/阶段4/阶段4第二步执行与验收.md)说明 Docker worker 准备、容器限制、完整迁移流程和真实容器验收结果。
 - [阶段 5 单任务 Agent](../docs/阶段5/单任务Agent完整流程.md)说明模型客户端、工具协议、LangGraph 图、预算、轨迹和确定性回放。
-- [阶段 6 持久化、任务模型与 interrupt](../docs/阶段6/持久化与任务模型.md)说明任务、运行、事件、产物表、状态机、租约、PostgreSQL 迁移、LangGraph interrupt、checkpointer、2B 恢复持久化、2C 跨进程 AgentService/CLI 和 2D `preflight_resume` 对账。
+- [阶段 6 持久化、任务模型与 interrupt](../docs/阶段6/持久化与任务模型.md)说明任务、运行、事件、产物表、状态机、租约、PostgreSQL 迁移、LangGraph interrupt、checkpointer、2B 恢复持久化、2C 跨进程 AgentService/CLI、2D `preflight_resume` 对账，以及第 3～4 步的 Celery/Redis 调度、心跳恢复、trace 入库与协作取消。
 - `src/migration_agent/storage/` 包含状态机、SQLAlchemy 模型、数据库配置和事务性仓储。
 - `src/migration_agent/agent/checkpointer.py` 提供 PostgreSQL saver 的 DSN 转换、连接生命周期和显式 setup。
 - `src/migration_agent/agent/` 包含模型、工具分派、图、预算、验收和任务编排模块。
