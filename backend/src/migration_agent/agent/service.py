@@ -4,19 +4,25 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import os
+import shutil
+import stat
 import subprocess
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 from langgraph.types import Command
 
 from migration_agent.agent.budget import AgentBudget, BudgetTracker
 from migration_agent.agent.checkpointer import open_postgres_checkpointer
+from migration_agent.agent.control import RunStopped, is_retryable_database_error
 from migration_agent.agent.graph import AgentDependencies, build_graph, initial_state
+from migration_agent.agent.lease import LeaseHeartbeat
 from migration_agent.agent.model import ChatModel, DeepSeekChatModel, ModelConfig
 from migration_agent.agent.runner import (
     AgentRunConfig,
@@ -36,6 +42,8 @@ from migration_agent.analysis import analyze_directory
 from migration_agent.context import select_context
 from migration_agent.scope import TaskScope
 from migration_agent.storage import (
+    ConflictError,
+    InvalidTransitionError,
     RunStatus,
     TaskRepository,
     TaskStatus,
@@ -45,8 +53,11 @@ from migration_agent.tools import (
     create_task_workspace,
     generate_diff,
     load_snapshot,
+    restore_checkpoint,
     save_snapshot,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ServiceError(Exception):
@@ -57,6 +68,15 @@ class ServiceError(Exception):
     def __init__(self, message: str, *, code: str | None = None) -> None:
         super().__init__(message)
         self.code = code or type(self).code
+
+
+_OWNERSHIP_CONFLICT_CODES = frozenset({"run_not_owned", "lease_expired", "run_state_conflict"})
+
+
+def _is_ownership_conflict(error: Exception) -> bool:
+    if isinstance(error, ConflictError):
+        return error.code in _OWNERSHIP_CONFLICT_CODES
+    return isinstance(error, InvalidTransitionError)
 
 
 def _json_write(path: Path, payload: Mapping[str, Any]) -> None:
@@ -83,7 +103,7 @@ def _json_read(path: Path) -> dict[str, Any]:
 
 
 class AgentService:
-    """Synchronous service boundary used by the CLI and future API/worker."""
+    """Synchronous service boundary used by the CLI, API adapter and workers."""
 
     def __init__(
         self,
@@ -93,32 +113,33 @@ class AgentService:
         model: ChatModel | None = None,
         validation_runner: ValidationRunner | None = None,
         lease_seconds: float = 3_600.0,
+        heartbeat_interval_seconds: float | None = None,
+        heartbeat_enabled: bool = True,
+        recovery_max_attempts: int = 3,
+        recovery_backoff_seconds: float = 30.0,
     ) -> None:
         self.repository = repository
         self.checkpointer_url = checkpointer_url
         self.model = model
         self.validation_runner = validation_runner
         self.lease_seconds = lease_seconds
+        self.heartbeat_interval_seconds = heartbeat_interval_seconds
+        self.heartbeat_enabled = heartbeat_enabled
+        self.recovery_max_attempts = recovery_max_attempts
+        self.recovery_backoff_seconds = recovery_backoff_seconds
 
     # ------------------------------------------------------------------ start
 
-    def start(
-        self,
-        config: AgentRunConfig,
-        *,
-        model: ChatModel | None = None,
-        validation_runner: ValidationRunner | None = None,
-    ) -> dict[str, Any]:
+    def prepare_start(self, config: AgentRunConfig) -> dict[str, Any]:
+        """Persist a task and its first queued run without executing the agent."""
+
         source = config.source.expanduser().resolve()
-        scope = (
-            TaskScope(config.scope_include, config.scope_exclude)
-            if config.scope_include or config.scope_exclude
-            else None
-        )
+        workspace_root = config.workspace_root.expanduser().resolve()
+        self._validate_workspace_root(source, workspace_root)
         task = self.repository.create_task(
             source_path=str(source),
             acceptance_path=str(config.acceptance.expanduser().resolve()),
-            workspace_root=str(config.workspace_root.expanduser().resolve()),
+            workspace_root=str(workspace_root),
             source_commit=config.source_commit,
             target_project=(
                 str(config.target_project.expanduser().resolve())
@@ -133,8 +154,176 @@ class AgentService:
             budget=dataclasses.asdict(config.budget),
             run_config=run_config_payload(config),
         )
+        try:
+            planned_repository = workspace_root / str(task.id) / "repo"
+            run = self.repository.create_run(
+                task.id,
+                workspace_path=str(planned_repository),
+                source_commit=config.source_commit,
+                start_checkpoint=None,
+            )
+        except Exception:
+            self._cancel_if_open(task.id)
+            raise
+        return {
+            "task_id": str(task.id),
+            "run_id": str(run.id),
+            "thread_id": run.thread_id,
+            "status": run.status,
+            "workspace_path": run.workspace_path,
+        }
+
+    def execute_start(
+        self,
+        run_id,
+        *,
+        model: ChatModel | None = None,
+        validation_runner: ValidationRunner | None = None,
+    ) -> dict[str, Any]:
+        """Claim a queued run, create/reuse its workspace, and execute to confirmation/finish."""
+
+        run = self.repository.get_run(run_id)
+        if run.status != RunStatus.QUEUED.value:
+            return self._not_claimed(run)
+        claimed = self.repository.claim_run(
+            run.id,
+            worker_id=self._worker_id(),
+            lease_seconds=self.lease_seconds,
+        )
+        if claimed is None:
+            return self._not_claimed(self.repository.get_run(run.id))
+        guard = self._start_heartbeat(claimed)
+        try:
+            return self._execute_claimed_start(
+                claimed,
+                model=model,
+                validation_runner=validation_runner,
+                guard=guard,
+            )
+        finally:
+            self._stop_heartbeat(guard)
+
+    def _execute_claimed_start(
+        self,
+        claimed,
+        *,
+        model: ChatModel | None,
+        validation_runner: ValidationRunner | None,
+        guard: LeaseHeartbeat | None,
+    ) -> dict[str, Any]:
+        workspace_path = Path(claimed.workspace_path)
+        task_directory = workspace_path.parent
+        artifacts_dir = task_directory / "artifacts"
+        task = None
+        source = workspace_path
+        trace = TraceRecorder()
+        budget = BudgetTracker(AgentBudget())
+        config: AgentRunConfig | None = None
+        try:
+            task = self.repository.get_task(claimed.task_id)
+            source = Path(task.source_path)
+            trace = self._trace_for_run(claimed, artifacts_dir)
+            config = self._config_from_task(task)
+            budget = BudgetTracker(config.budget)
+            repository = self._ensure_workspace(claimed, task, config)
+            recovered = any(
+                event.get("event") in {"run_start", "run_recovered"} for event in trace.events
+            )
+            if recovered:
+                trace.record(
+                    "run_recovered",
+                    run_id=str(claimed.id),
+                    thread_id=claimed.thread_id,
+                    start_checkpoint=claimed.start_checkpoint,
+                    mode="start",
+                )
+            else:
+                trace.record(
+                    "run_start",
+                    run_id=str(claimed.id),
+                    thread_id=claimed.thread_id,
+                    start_checkpoint=claimed.start_checkpoint,
+                )
+            return self._start_in_workspace(
+                task,
+                claimed,
+                config,
+                source,
+                task_directory,
+                repository,
+                artifacts_dir,
+                trace,
+                budget,
+                model=model,
+                validation_runner=validation_runner,
+                guard=guard,
+            )
+        except RunStopped as stopped:
+            return self._stopped_result(
+                task,
+                claimed,
+                config,
+                source,
+                task_directory,
+                workspace_path,
+                artifacts_dir,
+                None,
+                trace,
+                budget,
+                stopped.reason,
+            )
+        except Exception as error:
+            return self._handle_claimed_error(
+                claimed,
+                error,
+                config=config,
+                source=source,
+                task_directory=task_directory,
+                repository=workspace_path,
+                artifacts_dir=artifacts_dir,
+                trace=trace,
+                budget=budget,
+            )
+
+    def _ensure_workspace(self, run, task, config: AgentRunConfig) -> Path:
+        workspace_path = Path(run.workspace_path)
+        task_directory = workspace_path.parent
+        workspace_root = config.workspace_root.expanduser().resolve()
+        expected = workspace_root / str(task.id) / "repo"
+        if workspace_path.expanduser().resolve() != expected:
+            raise ServiceError(
+                "workspace path does not match the persisted run",
+                code="workspace_error",
+            )
+        if run.start_checkpoint:
+            if (
+                not workspace_path.is_dir()
+                or not (workspace_path / ".git").exists()
+                or not (task_directory / "task.json").is_file()
+            ):
+                raise ServiceError(
+                    "workspace for the recorded start checkpoint is missing",
+                    code="workspace_error",
+                )
+            checkpoint_ok, _detail = self._check_start_checkpoint(
+                workspace_path,
+                run.start_checkpoint,
+            )
+            if not checkpoint_ok:
+                raise ServiceError(
+                    "workspace does not contain the recorded start checkpoint",
+                    code="workspace_error",
+                )
+            return workspace_path
+        if task_directory.exists():
+            self._remove_tree(task_directory)
+        scope = (
+            TaskScope(config.scope_include, config.scope_exclude)
+            if config.scope_include or config.scope_exclude
+            else None
+        )
         created = create_task_workspace(
-            source,
+            Path(task.source_path),
             config.workspace_root,
             scope=scope,
             source_commit=config.source_commit,
@@ -142,44 +331,49 @@ class AgentService:
             task_id=str(task.id),
         )
         if not created.ok or created.data is None:
-            self.repository.cancel_task(task.id)
             raise ServiceError(
                 f"workspace creation failed: {created.error}",
                 code="workspace_error",
             )
+        repository_path = Path(str(created.data["repository"]))
+        created_task_directory = Path(str(created.data["task_directory"]))
+        if (
+            repository_path.expanduser().resolve() != workspace_path.expanduser().resolve()
+            or created_task_directory.expanduser().resolve()
+            != task_directory.expanduser().resolve()
+        ):
+            raise ServiceError(
+                "workspace path does not match the persisted run",
+                code="workspace_error",
+            )
+        checkpoint = str(created.data.get("initial_checkpoint") or "")
+        if not checkpoint:
+            raise ServiceError(
+                "workspace creation returned no initial checkpoint",
+                code="workspace_error",
+            )
+        run = self.repository.set_run_start_checkpoint(
+            run.id,
+            checkpoint=checkpoint,
+            worker_id=run.worker_id,
+        )
+        return repository_path
 
-        task_directory = Path(str(created.data["task_directory"]))
-        repository = Path(str(created.data["repository"]))
-        artifacts_dir = task_directory / "artifacts"
-        artifacts_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            run = self.repository.create_run(
-                task.id,
-                workspace_path=str(repository),
-                source_commit=config.source_commit,
-                start_checkpoint=str(created.data.get("initial_checkpoint") or "") or None,
-            )
-            claimed = self.repository.claim_run(
-                run.id,
-                worker_id=self._worker_id(),
-                lease_seconds=self.lease_seconds,
-            )
-            if claimed is None:
-                raise ServiceError("the new run could not be claimed", code="run_not_claimable")
-            return self._start_in_workspace(
-                task,
-                run,
-                config,
-                source,
-                task_directory,
-                repository,
-                artifacts_dir,
-                model=model,
-                validation_runner=validation_runner,
-            )
-        except Exception:
-            self._cancel_if_open(task.id)
-            raise
+    def start(
+        self,
+        config: AgentRunConfig,
+        *,
+        model: ChatModel | None = None,
+        validation_runner: ValidationRunner | None = None,
+    ) -> dict[str, Any]:
+        """Compatibility wrapper that persists and executes a start in this process."""
+
+        prepared = self.prepare_start(config)
+        return self.execute_start(
+            prepared["run_id"],
+            model=model,
+            validation_runner=validation_runner,
+        )
 
     def _start_in_workspace(
         self,
@@ -190,72 +384,79 @@ class AgentService:
         task_directory: Path,
         repository: Path,
         artifacts_dir: Path,
+        trace: TraceRecorder,
+        budget: BudgetTracker,
         *,
         model: ChatModel | None,
         validation_runner: ValidationRunner | None,
+        guard: LeaseHeartbeat | None,
     ) -> dict[str, Any]:
-        trace = TraceRecorder()
-        trace.record(
-            "run_start",
-            run_id=str(run.id),
-            thread_id=run.thread_id,
-            start_checkpoint=run.start_checkpoint,
+        scope = (
+            TaskScope(config.scope_include, config.scope_exclude)
+            if config.scope_include or config.scope_exclude
+            else None
         )
-        budget = BudgetTracker(config.budget)
-        try:
-            scope = (
-                TaskScope(config.scope_include, config.scope_exclude)
-                if config.scope_include or config.scope_exclude
-                else None
-            )
-            report = analyze_directory(repository)
-            bundle = select_context(
-                repository,
-                report,
-                max_files=config.max_context_files,
-                max_bytes=config.max_context_bytes,
-                scope=scope,
-                core_files=config.core_files,
-            )
-            _json_write(artifacts_dir / "analysis.json", report.to_dict())
-            _json_write(artifacts_dir / "context.json", bundle.to_dict())
+        report = analyze_directory(repository)
+        bundle = select_context(
+            repository,
+            report,
+            max_files=config.max_context_files,
+            max_bytes=config.max_context_bytes,
+            scope=scope,
+            core_files=config.core_files,
+        )
+        _json_write(artifacts_dir / "analysis.json", report.to_dict())
+        _json_write(artifacts_dir / "context.json", bundle.to_dict())
 
+        snapshot_path = artifacts_dir / "initial-snapshot.json"
+        if snapshot_path.is_file():
+            snapshot = load_snapshot(snapshot_path)
+        else:
             snapshot = capture_snapshot(repository)
-            save_snapshot(artifacts_dir / "initial-snapshot.json", snapshot)
-            source_fingerprint_path = artifacts_dir / "source-fingerprint.json"
+            save_snapshot(snapshot_path, snapshot)
+        source_fingerprint_path = artifacts_dir / "source-fingerprint.json"
+        if not source_fingerprint_path.is_file():
             _json_write(
                 source_fingerprint_path,
                 self._source_fingerprint_payload(source),
             )
 
-            deps = self._dependencies(
-                config,
-                repository,
-                artifacts_dir,
-                snapshot,
-                budget,
-                trace,
-                model=model,
-                validation_runner=validation_runner,
+        deps = self._dependencies(
+            config,
+            repository,
+            artifacts_dir,
+            snapshot,
+            budget,
+            trace,
+            model=model,
+            validation_runner=validation_runner,
+            stop_check=self._stop_check(run, guard),
+        )
+        graph_config = {"configurable": {"thread_id": run.thread_id}}
+        with open_postgres_checkpointer(self.checkpointer_url) as saver:
+            graph = build_graph(deps, checkpointer=saver)
+            state = graph.get_state(graph_config)
+            has_checkpoint = bool(
+                ((state.config or {}).get("configurable") or {}).get("checkpoint_id")
             )
-            with open_postgres_checkpointer(self.checkpointer_url) as saver:
-                graph = build_graph(deps, checkpointer=saver)
+            if has_checkpoint:
+                values = dict(state.values) if isinstance(state.values, dict) else {}
+                expected = str(values.get("workspace_checkpoint") or run.start_checkpoint or "")
+                if expected and self._align_workspace_to_checkpoint(repository, expected):
+                    trace.record("workspace_restored", checkpoint=expected)
+                interrupts = tuple(getattr(state, "interrupts", ()) or ())
+                next_nodes = tuple(state.next or ())
+                if interrupts and next_nodes == ("confirm",):
+                    final = {**values, "__interrupt__": list(interrupts)}
+                elif self._graph_has_pending_work(state):
+                    final = graph.invoke(None, graph_config)
+                else:
+                    final = values
+            else:
                 final = graph.invoke(
                     initial_state(initial_messages(report, bundle, repository, scope)),
-                    config={"configurable": {"thread_id": run.thread_id}},
+                    graph_config,
                 )
-        except Exception as error:
-            return self._fail_run(
-                run,
-                config,
-                source,
-                task_directory,
-                repository,
-                artifacts_dir,
-                trace,
-                budget,
-                error,
-            )
         return self._finalize(
             task,
             run,
@@ -270,18 +471,14 @@ class AgentService:
             final,
             source_fingerprint_path,
             resume=False,
+            worker_id=run.worker_id,
         )
 
     # -------------------------------------------------------------- confirm/resume
 
-    def confirm(
-        self,
-        run_id,
-        *,
-        approved: bool,
-        model: ChatModel | None = None,
-        validation_runner: ValidationRunner | None = None,
-    ) -> dict[str, Any]:
+    def request_confirmation(self, run_id, *, approved: bool) -> dict[str, Any]:
+        """Record approval/rejection; approval leaves the run queued for a worker."""
+
         run = self.repository.get_run(run_id)
         if run.status != RunStatus.AWAITING_CONFIRMATION.value:
             raise ServiceError(
@@ -293,13 +490,33 @@ class AgentService:
             self._require_preflight(preflight, "confirm")
             self._apply_preflight_repairs(run.id, preflight)
         updated = self.repository.record_confirmation(run.id, approved=approved)
-        if approved:
-            return self.resume(
-                updated.id,
-                model=model,
-                validation_runner=validation_runner,
-            )
-        return self._rejected_result(updated)
+        if not approved:
+            return self._rejected_result(updated)
+        return {
+            "run_id": str(updated.id),
+            "task_id": str(updated.task_id),
+            "thread_id": updated.thread_id,
+            "status": updated.status,
+        }
+
+    def confirm(
+        self,
+        run_id,
+        *,
+        approved: bool,
+        model: ChatModel | None = None,
+        validation_runner: ValidationRunner | None = None,
+    ) -> dict[str, Any]:
+        """Compatibility wrapper that records confirmation and resumes inline."""
+
+        outcome = self.request_confirmation(run_id, approved=approved)
+        if not approved:
+            return outcome
+        return self.resume(
+            outcome["run_id"],
+            model=model,
+            validation_runner=validation_runner,
+        )
 
     def resume(
         self,
@@ -317,7 +534,6 @@ class AgentService:
         preflight = self.preflight_resume(run.id)
         self._require_preflight(preflight, "resume")
         self._apply_preflight_repairs(run.id, preflight)
-        task = self.repository.get_task(run.task_id)
         claimed = self.repository.claim_run(
             run.id,
             worker_id=self._worker_id(),
@@ -325,16 +541,41 @@ class AgentService:
         )
         if claimed is None:
             raise ServiceError(f"run {run.id} could not be claimed", code="run_not_claimable")
+        guard = self._start_heartbeat(claimed)
+        try:
+            return self._execute_claimed_resume(
+                claimed,
+                model=model,
+                validation_runner=validation_runner,
+                guard=guard,
+            )
+        finally:
+            self._stop_heartbeat(guard)
 
-        repository = Path(run.workspace_path)
+    def _execute_claimed_resume(
+        self,
+        claimed,
+        *,
+        model: ChatModel | None,
+        validation_runner: ValidationRunner | None,
+        guard: LeaseHeartbeat | None,
+    ) -> dict[str, Any]:
+        repository = Path(claimed.workspace_path)
         task_directory = repository.parent
         artifacts_dir = task_directory / "artifacts"
+        task = None
+        source = repository
+        trace = TraceRecorder()
+        budget = BudgetTracker(AgentBudget())
+        config: AgentRunConfig | None = None
+        snapshot = None
         try:
+            task = self.repository.get_task(claimed.task_id)
+            source = Path(task.source_path)
+            trace = self._trace_for_run(claimed, artifacts_dir)
             config = self._config_from_task(task)
             snapshot = load_snapshot(artifacts_dir / "initial-snapshot.json")
-            trace_path = artifacts_dir / "agent-trace.json"
-            trace = TraceRecorder.load(trace_path) if trace_path.is_file() else TraceRecorder()
-            budget = BudgetTracker.from_snapshot(config.budget, run.usage or {})
+            budget = BudgetTracker.from_snapshot(config.budget, claimed.usage or {})
             deps = self._dependencies(
                 config,
                 repository,
@@ -344,42 +585,319 @@ class AgentService:
                 trace,
                 model=model,
                 validation_runner=validation_runner,
+                stop_check=self._stop_check(claimed, guard),
             )
+            graph_config = {"configurable": {"thread_id": claimed.thread_id}}
             with open_postgres_checkpointer(self.checkpointer_url) as saver:
                 graph = build_graph(deps, checkpointer=saver)
-                final = graph.invoke(
-                    Command(resume={"approved": True}),
-                    config={"configurable": {"thread_id": run.thread_id}},
+                state = graph.get_state(graph_config)
+                has_checkpoint = bool(
+                    ((state.config or {}).get("configurable") or {}).get("checkpoint_id")
                 )
-        except Exception as error:
-            return self._fail_run(
-                run,
-                None,
-                Path(task.source_path),
+                if not has_checkpoint:
+                    raise ServiceError(
+                        "graph checkpoint is missing for resume",
+                        code="preflight_failed",
+                    )
+                values = dict(state.values) if isinstance(state.values, dict) else {}
+                expected = str(values.get("workspace_checkpoint") or claimed.start_checkpoint or "")
+                if expected and self._align_workspace_to_checkpoint(repository, expected):
+                    trace.record("workspace_restored", checkpoint=expected)
+                interrupts = tuple(getattr(state, "interrupts", ()) or ())
+                next_nodes = tuple(state.next or ())
+                if interrupts and next_nodes == ("confirm",):
+                    final = graph.invoke(
+                        Command(resume={"approved": True}),
+                        graph_config,
+                    )
+                elif self._graph_has_pending_work(state):
+                    final = graph.invoke(None, graph_config)
+                else:
+                    final = values
+            return self._finalize(
+                task,
+                claimed,
+                config,
+                source,
                 task_directory,
                 repository,
                 artifacts_dir,
-                trace if "trace" in locals() else TraceRecorder(),
-                budget
-                if "budget" in locals()
-                else BudgetTracker.from_snapshot(AgentBudget(), run.usage or {}),
-                error,
+                snapshot,
+                trace,
+                budget,
+                final,
+                artifacts_dir / "source-fingerprint.json",
+                resume=True,
+                worker_id=claimed.worker_id,
             )
-        return self._finalize(
-            task,
+        except RunStopped as stopped:
+            return self._stopped_result(
+                task,
+                claimed,
+                config,
+                source,
+                task_directory,
+                repository,
+                artifacts_dir,
+                snapshot,
+                trace,
+                budget,
+                stopped.reason,
+            )
+        except Exception as error:
+            return self._handle_claimed_error(
+                claimed,
+                error,
+                config=config,
+                source=source,
+                task_directory=task_directory,
+                repository=repository,
+                artifacts_dir=artifacts_dir,
+                trace=trace,
+                budget=budget,
+            )
+
+    def execute_resume(
+        self,
+        run_id,
+        *,
+        model: ChatModel | None = None,
+        validation_runner: ValidationRunner | None = None,
+    ) -> dict[str, Any]:
+        """Claim and resume a queued run; duplicate deliveries are no-ops."""
+
+        run = self.repository.get_run(run_id)
+        if run.status != RunStatus.QUEUED.value:
+            return self._not_claimed(run)
+        try:
+            return self.resume(
+                run.id,
+                model=model,
+                validation_runner=validation_runner,
+            )
+        except ServiceError as error:
+            if error.code in {"run_not_queued", "run_not_claimable"}:
+                return self._not_claimed(self.repository.get_run(run.id))
+            raise
+
+    def _start_heartbeat(self, run) -> LeaseHeartbeat | None:
+        if not self.heartbeat_enabled:
+            return None
+        guard = LeaseHeartbeat(
+            self.repository,
+            str(run.id),
+            run.worker_id,
+            lease_seconds=self.lease_seconds,
+            interval_seconds=self.heartbeat_interval_seconds,
+        )
+        guard.start()
+        return guard
+
+    @staticmethod
+    def _stop_heartbeat(guard: LeaseHeartbeat | None) -> None:
+        if guard is not None:
+            guard.stop()
+
+    def _stop_check(self, run, guard: LeaseHeartbeat | None) -> Callable[[], str | None]:
+        def check() -> str | None:
+            if guard is not None and guard.lost:
+                return "lease_lost"
+            current = self.repository.get_run(run.id)
+            if current.status == RunStatus.CANCELLED.value:
+                return "cancelled"
+            if current.status != RunStatus.RUNNING.value or current.worker_id != run.worker_id:
+                return "lease_lost"
+            return None
+
+        return check
+
+    def _trace_for_run(self, run, artifacts_dir: Path) -> TraceRecorder:
+        trace_path = artifacts_dir / "agent-trace.json"
+        try:
+            trace = TraceRecorder.load(trace_path) if trace_path.is_file() else TraceRecorder()
+        except ValueError:
+            logger.warning("could not load existing trace for run %s", run.id)
+            trace = TraceRecorder()
+        run_id = str(run.id)
+
+        def sink(seq: int, event: str, payload: dict[str, Any]) -> None:
+            try:
+                self.repository.append_trace_event(
+                    run_id,
+                    trace_seq=seq,
+                    event=event,
+                    payload=payload,
+                )
+            except Exception:
+                logger.exception(
+                    "failed to project trace event %s for run %s",
+                    event,
+                    run_id,
+                )
+
+        try:
+            projected = self.repository.list_trace_events(run.id)
+        except Exception:
+            projected = []
+        merged: dict[int, dict[str, Any]] = {}
+        for event in trace.events:
+            seq = event.get("trace_seq")
+            if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0:
+                merged[seq] = event
+        for event in projected:
+            payload = dict(event.payload or {})
+            seq = payload.get("trace_seq")
+            if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0:
+                merged.setdefault(seq, payload)
+        if merged:
+            trace.events = [merged[seq] for seq in sorted(merged)]
+            trace.reserve_sequence(max(merged))
+        trace.set_sink(sink)
+        return trace
+
+    def _release_for_retry(self, run, error: Exception) -> None:
+        reason = getattr(error, "code", None) or "infrastructure_error"
+        try:
+            released = self.repository.release_run(
+                run.id,
+                worker_id=run.worker_id,
+                stop_reason=reason,
+            )
+        except Exception:
+            logger.exception("failed to release run %s after infrastructure error", run.id)
+            return
+        if released is None:
+            logger.warning("run %s was no longer owned when releasing after error", run.id)
+        else:
+            logger.warning(
+                "released run %s back to queue after infrastructure error: %s",
+                run.id,
+                reason,
+            )
+
+    def _handle_claimed_error(
+        self,
+        run,
+        error: Exception,
+        *,
+        config: AgentRunConfig | None,
+        source: Path,
+        task_directory: Path,
+        repository: Path,
+        artifacts_dir: Path,
+        trace: TraceRecorder,
+        budget: BudgetTracker,
+    ) -> dict[str, Any]:
+        if is_retryable_database_error(error):
+            self._release_for_retry(run, error)
+            raise
+        if _is_ownership_conflict(error):
+            logger.warning("worker lost ownership of run %s during execution", run.id)
+            return self._lease_lost_result(run)
+        return self._fail_run(
             run,
             config,
-            Path(task.source_path),
+            source,
             task_directory,
             repository,
             artifacts_dir,
-            snapshot,
             trace,
             budget,
-            final,
-            artifacts_dir / "source-fingerprint.json",
-            resume=True,
+            error,
         )
+
+    def _lease_lost_result(self, run) -> dict[str, Any]:
+        try:
+            current = self.repository.get_run(run.id)
+        except Exception:
+            current = run
+        return {
+            "run_id": str(current.id),
+            "task_id": str(current.task_id),
+            "thread_id": current.thread_id,
+            "status": current.status,
+            "claimed": False,
+            "stop_reason": "lease_lost",
+        }
+
+    def _run_owned_by(self, run, worker_id: str | None) -> bool | None:
+        try:
+            current = self.repository.get_run(run.id)
+        except Exception:
+            return None
+        if worker_id is None:
+            return current.status == RunStatus.RUNNING.value
+        return current.status == RunStatus.RUNNING.value and current.worker_id == worker_id
+
+    def _stopped_result(
+        self,
+        task,
+        run,
+        config: AgentRunConfig | None,
+        source: Path,
+        task_directory: Path,
+        repository: Path,
+        artifacts_dir: Path,
+        snapshot,
+        trace: TraceRecorder,
+        budget: BudgetTracker,
+        reason: str,
+    ) -> dict[str, Any]:
+        if reason == "lease_lost":
+            return self._lease_lost_result(run)
+        try:
+            current = self.repository.get_run(run.id)
+        except Exception:
+            current = run
+        if snapshot is None:
+            snapshot_path = artifacts_dir / "initial-snapshot.json"
+            if snapshot_path.is_file():
+                try:
+                    snapshot = load_snapshot(snapshot_path)
+                except Exception:
+                    snapshot = None
+        changed_files: list[str] = []
+        patch: str | None = None
+        if snapshot is not None and repository.is_dir():
+            diff_result = generate_diff(repository, snapshot)
+            if diff_result.ok and diff_result.data is not None:
+                changed_files = list(diff_result.data.get("changed_files", []))
+                patch = str(diff_result.data.get("patch", "")) or None
+        source_unchanged = self._source_unchanged(
+            source,
+            artifacts_dir / "source-fingerprint.json",
+        )
+        trace.record(
+            "run_end",
+            status="cancelled",
+            stop_reason="cancelled",
+            source_unchanged=source_unchanged,
+            usage=budget.snapshot(),
+        )
+        final = {"status": "cancelled", "stop_reason": "cancelled"}
+        summary = self._summary(
+            task,
+            current,
+            config,
+            source,
+            task_directory,
+            repository,
+            final,
+            patch,
+            changed_files,
+            budget.snapshot(),
+            source_unchanged,
+        )
+        summary["status"] = "cancelled"
+        summary["stop_reason"] = "cancelled"
+        trace_path, result_path = save_result(artifacts_dir, trace, summary, patch)
+        summary["trace"] = str(trace_path)
+        summary["result"] = str(result_path)
+        try:
+            self._record_artifacts(current, task_directory, artifacts_dir, trace_path, result_path)
+        except Exception:
+            logger.exception("failed to record cancellation artifacts for run %s", run.id)
+        return summary
 
     def _rejected_result(self, run) -> dict[str, Any]:
         task = self.repository.get_task(run.task_id)
@@ -387,7 +905,7 @@ class AgentService:
         task_directory = repository.parent
         artifacts_dir = task_directory / "artifacts"
         trace_path = artifacts_dir / "agent-trace.json"
-        trace = TraceRecorder.load(trace_path) if trace_path.is_file() else TraceRecorder()
+        trace = self._trace_for_run(run, artifacts_dir)
         trace.record("confirmation", approved=False)
         trace.record(
             "run_end",
@@ -462,12 +980,27 @@ class AgentService:
         elif run.status == RunStatus.AWAITING_CONFIRMATION.value:
             required_action = "confirm"
         elif run.status == RunStatus.QUEUED.value:
-            required_action = "resume"
+            required_action = "start" if not run.start_checkpoint else "resume"
         elif run.status == RunStatus.INTERRUPTED.value:
             required_action = "requeue"
         else:
             record("db_status_action", False, {"status": run.status})
             required_action = "none"
+
+        if required_action == "start":
+            record(
+                "start_pending",
+                True,
+                {"status": run.status, "start_checkpoint": run.start_checkpoint},
+            )
+            return self._preflight_result(
+                run,
+                checks,
+                errors,
+                repairs,
+                required_action="start",
+                graph=None,
+            )
 
         workspace = Path(run.workspace_path).expanduser().resolve()
         task_directory = workspace.parent
@@ -511,10 +1044,19 @@ class AgentService:
                         "next": graph_info["next"],
                     },
                 )
-                if required_action in {"confirm", "resume"}:
+                if required_action == "confirm":
                     record(
                         "graph_interrupt",
                         graph_info["next"] == ["confirm"] and graph_info["interrupts"] > 0,
+                        {
+                            "next": graph_info["next"],
+                            "interrupts": graph_info["interrupts"],
+                        },
+                    )
+                elif required_action == "resume":
+                    record(
+                        "graph_resume",
+                        graph_info["has_checkpoint"],
                         {
                             "next": graph_info["next"],
                             "interrupts": graph_info["interrupts"],
@@ -552,6 +1094,90 @@ class AgentService:
         """Mark expired active runs as interrupted and return their ids."""
 
         return [str(run_id) for run_id in self.repository.interrupt_expired_leases()]
+
+    def recover_interrupted_runs(self, *, now: datetime | None = None) -> list[dict[str, str]]:
+        """Interrupt expired leases, requeue recoverable runs and return dispatch actions.
+
+        The caller (worker maintenance task or CLI) dispatches each returned
+        ``start``/``resume`` action through the normal job dispatcher.  Runs
+        that exceed the retry limit or whose workspace can no longer be
+        recovered are marked failed.
+        """
+
+        reference = now or datetime.now(UTC)
+        self.repository.interrupt_expired_leases(now=reference)
+        actions: list[dict[str, str]] = []
+        for run in self.repository.list_runs_by_status(RunStatus.INTERRUPTED):
+            attempts = run.recovery_attempts or 0
+            if attempts >= self.recovery_max_attempts:
+                failed = self.repository.fail_interrupted_run(
+                    run.id,
+                    stop_reason="recovery_exhausted",
+                    error_message=(f"recovery attempts exhausted after {attempts} attempts"),
+                )
+                if failed is not None:
+                    actions.append({"run_id": str(run.id), "action": "failed"})
+                continue
+            not_before = run.recovery_not_before
+            if not_before is not None:
+                if not_before.tzinfo is None:
+                    not_before = not_before.replace(tzinfo=UTC)
+                if not_before > reference:
+                    continue
+            try:
+                decision = self._recovery_decision(run)
+            except Exception:
+                logger.exception("failed to inspect interrupted run %s", run.id)
+                continue
+            if decision is None:
+                continue
+            if decision == "failed":
+                failed = self.repository.fail_interrupted_run(
+                    run.id,
+                    stop_reason="recovery_unavailable",
+                    error_message="workspace or graph state cannot be recovered",
+                )
+                if failed is not None:
+                    actions.append({"run_id": str(run.id), "action": "failed"})
+                continue
+            try:
+                requeued = self.repository.requeue_run(
+                    run.id,
+                    recovery_backoff_seconds=self.recovery_backoff_seconds,
+                )
+            except Exception:
+                logger.exception("failed to requeue interrupted run %s", run.id)
+                continue
+            actions.append({"run_id": str(requeued.id), "action": decision})
+        return actions
+
+    def _recovery_decision(self, run) -> str | None:
+        if not run.start_checkpoint:
+            return "start"
+        workspace = Path(run.workspace_path).expanduser().resolve()
+        task_directory = workspace.parent
+        artifacts_dir = task_directory / "artifacts"
+        if (
+            not workspace.is_dir()
+            or not (workspace / ".git").exists()
+            or not (task_directory / "task.json").is_file()
+            or not (artifacts_dir / "initial-snapshot.json").is_file()
+        ):
+            return "failed"
+        start_ok, _detail = self._check_start_checkpoint(workspace, run.start_checkpoint)
+        if not start_ok:
+            return "failed"
+        graph_info, graph_error = self._inspect_graph(run, task_directory)
+        if graph_error or graph_info is None:
+            return None
+        approved = run.confirmation == "approved"
+        if not graph_info["has_checkpoint"]:
+            return "failed" if approved else "start"
+        if not approved:
+            return "start"
+        # Completed graphs, mid-execution checkpoints and pending confirmation
+        # interrupts all resume through the resume worker entry.
+        return "resume"
 
     def _preflight_result(
         self,
@@ -608,6 +1234,58 @@ class AgentService:
             "response_schema": response_schema,
             "plan": values.get("plan"),
         }, None
+
+    @staticmethod
+    def _graph_has_pending_work(state) -> bool:
+        return bool(state.next) or bool(getattr(state, "tasks", ()) or ())
+
+    @staticmethod
+    def _align_workspace_to_checkpoint(workspace: Path, checkpoint: str) -> bool:
+        """Restore the workspace when it is ahead of the graph checkpoint."""
+
+        try:
+            head = subprocess.run(
+                ["git", "-C", str(workspace), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            status = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(workspace),
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=all",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ServiceError(
+                f"could not inspect workspace checkpoint state: {error}",
+                code="workspace_error",
+            ) from error
+        if (
+            head.returncode == 0
+            and status.returncode == 0
+            and head.stdout.strip() == checkpoint
+            and not status.stdout.strip()
+        ):
+            return False
+        restored = restore_checkpoint(workspace, checkpoint)
+        if not restored.ok:
+            detail = restored.error.message if restored.error is not None else "unknown error"
+            raise ServiceError(
+                f"workspace cannot be aligned to checkpoint {checkpoint}: {detail}",
+                code="workspace_error",
+            )
+        logger.warning("restored workspace %s to checkpoint %s", workspace, checkpoint)
+        return True
 
     @staticmethod
     def _check_start_checkpoint(
@@ -696,6 +1374,8 @@ class AgentService:
                 "confirmation": run.confirmation,
                 "confirmed_at": self._iso(run.confirmed_at),
                 "usage": run.usage,
+                "recovery_attempts": run.recovery_attempts,
+                "recovery_not_before": self._iso(run.recovery_not_before),
                 "source_unchanged": run.source_unchanged,
                 "error_code": run.error_code,
                 "error_message": run.error_message,
@@ -745,6 +1425,7 @@ class AgentService:
         *,
         model: ChatModel | None,
         validation_runner: ValidationRunner | None,
+        stop_check: Callable[[], str | None] | None = None,
     ) -> AgentDependencies:
         model_object = self._model(config, model)
         validation_config = self._validation_config(config)
@@ -764,6 +1445,7 @@ class AgentService:
             budget=budget,
             trace=trace,
             artifacts_dir=artifacts_dir,
+            stop_check=stop_check,
         )
 
     def _model(self, config: AgentRunConfig, model: ChatModel | None) -> ChatModel:
@@ -825,6 +1507,7 @@ class AgentService:
         source_fingerprint_path: Path,
         *,
         resume: bool,
+        worker_id: str | None = None,
     ) -> dict[str, Any]:
         if "__interrupt__" in final:
             plan = final.get("plan") or {}
@@ -832,6 +1515,7 @@ class AgentService:
                 run.id,
                 plan=plan,
                 usage=budget.snapshot(),
+                worker_id=worker_id,
             )
             trace.record("interrupt", node="confirm", plan=plan, resume=resume)
             return self._write_summary(
@@ -862,6 +1546,7 @@ class AgentService:
             usage=budget.snapshot(),
             source_unchanged=self._source_unchanged(source, source_fingerprint_path),
             result_checkpoint=final.get("checkpoint"),
+            worker_id=worker_id,
         )
         return self._write_summary(
             task,
@@ -932,7 +1617,16 @@ class AgentService:
         trace_path, result_path = save_result(artifacts_dir, trace, summary, patch)
         summary["trace"] = str(trace_path)
         summary["result"] = str(result_path)
-        self._record_artifacts(run, task_directory, artifacts_dir, trace_path, result_path)
+        try:
+            self._record_artifacts(run, task_directory, artifacts_dir, trace_path, result_path)
+        except Exception as record_error:
+            record_message = f"{type(record_error).__name__}: {record_error}"
+            trace.record("artifact_record_error", message=record_message)
+            summary["artifact_record_error"] = record_message
+            try:
+                save_result(artifacts_dir, trace, summary, patch)
+            except Exception:
+                logger.exception("failed to save summary with artifact error for run %s", run.id)
         return summary
 
     def _summary(
@@ -990,9 +1684,14 @@ class AgentService:
         trace: TraceRecorder,
         budget: BudgetTracker,
         error: Exception,
+        *,
+        worker_id: str | None = None,
     ) -> dict[str, Any]:
         message = f"{type(error).__name__}: {error}"
-        trace.record("service_error", message=message)
+        owner = worker_id if worker_id is not None else getattr(run, "worker_id", None)
+        if owner is not None and self._run_owned_by(run, owner) is False:
+            logger.warning("worker lost ownership of run %s before recording failure", run.id)
+            return self._lease_lost_result(run)
         try:
             run = self.repository.finish_run(
                 run.id,
@@ -1005,11 +1704,38 @@ class AgentService:
                     source,
                     artifacts_dir / "source-fingerprint.json",
                 ),
+                worker_id=owner,
             )
         except Exception as finish_error:
-            trace.record("finish_error", message=str(finish_error))
+            if _is_ownership_conflict(finish_error) or (
+                owner is not None and self._run_owned_by(run, owner) is False
+            ):
+                logger.warning(
+                    "worker lost ownership of run %s while recording failure: %s",
+                    run.id,
+                    finish_error,
+                )
+                return self._lease_lost_result(run)
+            trace.record("service_error", message=message)
+            trace.record(
+                "finish_error",
+                message=f"{type(finish_error).__name__}: {finish_error}",
+            )
+        else:
+            trace.record("service_error", message=message)
+        try:
+            task = self.repository.get_task(run.task_id)
+        except Exception as task_error:
+            trace.record(
+                "task_lookup_error",
+                message=f"{type(task_error).__name__}: {task_error}",
+            )
+            task = SimpleNamespace(
+                id=run.task_id,
+                validation_mode=config.validation_mode if config is not None else "unknown",
+            )
         summary = self._summary(
-            self.repository.get_task(run.task_id),
+            task,
             run,
             config,
             source,
@@ -1024,7 +1750,16 @@ class AgentService:
         trace_path, result_path = save_result(artifacts_dir, trace, summary, None)
         summary["trace"] = str(trace_path)
         summary["result"] = str(result_path)
-        self._record_artifacts(run, task_directory, artifacts_dir, trace_path, result_path)
+        try:
+            self._record_artifacts(run, task_directory, artifacts_dir, trace_path, result_path)
+        except Exception as record_error:
+            record_message = f"{type(record_error).__name__}: {record_error}"
+            trace.record("artifact_record_error", message=record_message)
+            summary["artifact_record_error"] = record_message
+            try:
+                save_result(artifacts_dir, trace, summary, None)
+            except Exception:
+                pass
         return summary
 
     def _record_artifacts(
@@ -1104,6 +1839,35 @@ class AgentService:
     @staticmethod
     def _worker_id() -> str:
         return f"service-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+
+    @staticmethod
+    def _remove_tree(path: Path) -> None:
+        def force_write(func, target, _error) -> None:
+            try:
+                os.chmod(target, stat.S_IWRITE)
+                func(target)
+            except OSError:
+                logger.warning("could not remove incomplete workspace path %s", target)
+
+        shutil.rmtree(path, onexc=force_write)
+
+    @staticmethod
+    def _validate_workspace_root(source: Path, workspace_root: Path) -> None:
+        if workspace_root == source or workspace_root.is_relative_to(source):
+            raise ServiceError(
+                "task workspace_root must be outside the source repository",
+                code="workspace_error",
+            )
+
+    @staticmethod
+    def _not_claimed(run) -> dict[str, Any]:
+        return {
+            "run_id": str(run.id),
+            "task_id": str(run.task_id),
+            "thread_id": run.thread_id,
+            "status": run.status,
+            "claimed": False,
+        }
 
     @staticmethod
     def _iso(value: datetime | None) -> str | None:

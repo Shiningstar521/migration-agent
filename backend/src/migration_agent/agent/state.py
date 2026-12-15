@@ -15,5 +15,6 @@ class AgentState(TypedDict, total=False):
     validation: dict[str, Any] | None
     diff: str | None
     checkpoint: str | None
+    workspace_checkpoint: str | None
     tool_failures: int
     error: str | None

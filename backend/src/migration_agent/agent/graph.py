@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +15,7 @@ from langgraph.types import interrupt
 from pydantic import BaseModel, ConfigDict
 
 from migration_agent.agent.budget import BudgetTracker
+from migration_agent.agent.control import RunStopped
 from migration_agent.agent.model import ChatModel, ModelError, ModelReply
 from migration_agent.agent.state import AgentState
 from migration_agent.agent.toolbox import SUBMIT_PLAN_SCHEMA, Toolbox
@@ -76,6 +77,16 @@ class AgentDependencies:
     budget: BudgetTracker
     trace: TraceRecorder
     artifacts_dir: Path
+    stop_check: Callable[[], str | None] | None = None
+
+
+def _check_stop(deps: AgentDependencies) -> None:
+    if deps.stop_check is None:
+        return
+    reason = deps.stop_check()
+    if reason is not None:
+        deps.trace.record("run_stopped", reason=reason)
+        raise RunStopped(reason)
 
 
 def initial_state(messages: list[dict[str, Any]]) -> AgentState:
@@ -89,6 +100,7 @@ def initial_state(messages: list[dict[str, Any]]) -> AgentState:
         "validation": None,
         "diff": None,
         "checkpoint": None,
+        "workspace_checkpoint": None,
         "tool_failures": 0,
         "error": None,
     }
@@ -230,8 +242,10 @@ def build_graph(
     checkpointer: BaseCheckpointSaver | None = None,
 ):
     def plan_node(state: AgentState) -> AgentState:
+        _check_stop(deps)
         messages = list(state.get("messages", []))
         for attempt in range(1, deps.budget.budget.max_plan_attempts + 1):
+            _check_stop(deps)
             stop = deps.budget.check_model_call()
             if stop is not None:
                 deps.trace.record("budget_stop", node="plan", reason=stop)
@@ -274,6 +288,7 @@ def build_graph(
                 attempt=attempt,
                 **_model_trace(reply),
             )
+            _check_stop(deps)
             if reply.finish_reason == "length":
                 messages.append(_assistant_message(reply))
                 for call in reply.tool_calls:
@@ -355,6 +370,7 @@ def build_graph(
         }
 
     def confirm_node(state: AgentState) -> AgentState:
+        _check_stop(deps)
         plan = state.get("plan") or {}
         decision = interrupt(
             {"type": "plan_confirmation", "plan": plan},
@@ -401,11 +417,13 @@ def build_graph(
         )
         return {"messages": messages, "confirmed": True, "status": "executing"}
 
-    def execute_node(state: AgentState) -> AgentState:
+    def _execute_node(state: AgentState) -> AgentState:
+        _check_stop(deps)
         messages = list(state.get("messages", []))
         # Consecutive non-probe failures; a successful tool call resets the count.
         tool_failures = int(state.get("tool_failures", 0))
         for turn in range(1, deps.budget.budget.max_execute_turns + 1):
+            _check_stop(deps)
             stop = deps.budget.check_model_call()
             if stop is not None:
                 deps.trace.record("budget_stop", node="execute", reason=stop)
@@ -450,6 +468,7 @@ def build_graph(
                 turn=turn,
                 **_model_trace(reply),
             )
+            _check_stop(deps)
             if reply.finish_reason == "length":
                 messages.append(_assistant_message(reply))
                 for call in reply.tool_calls:
@@ -484,6 +503,7 @@ def build_graph(
                     "tool_failures": tool_failures,
                 }
             for index, call in enumerate(reply.tool_calls):
+                _check_stop(deps)
                 stop = deps.budget.check_tool_call()
                 if stop is not None:
                     deps.trace.record("budget_stop", node="execute", reason=stop)
@@ -548,7 +568,34 @@ def build_graph(
             "tool_failures": tool_failures,
         }
 
+    def execute_node(state: AgentState) -> AgentState:
+        result = _execute_node(state)
+        checkpoint_result = create_checkpoint(
+            deps.toolbox.repository,
+            message="Agent execution turn",
+        )
+        if (
+            not checkpoint_result.ok
+            or checkpoint_result.data is None
+            or not checkpoint_result.data.get("checkpoint")
+        ):
+            detail = (
+                checkpoint_result.error.message
+                if checkpoint_result.error is not None
+                else "unknown error"
+            )
+            raise RuntimeError(f"could not checkpoint workspace: {detail}")
+        checkpoint = str(checkpoint_result.data["checkpoint"])
+        deps.trace.record(
+            "workspace_checkpoint",
+            checkpoint=checkpoint,
+            changed=bool(checkpoint_result.data.get("changed")),
+        )
+        result["workspace_checkpoint"] = checkpoint
+        return result
+
     def verify_node(state: AgentState) -> AgentState:
+        _check_stop(deps)
         previous_status = str(state.get("status", ""))
         try:
             outcome = deps.validate(deps.toolbox.repository, deps.artifacts_dir)
@@ -580,13 +627,16 @@ def build_graph(
             patch = None
             if diff_result.ok and diff_result.data is not None:
                 patch = str(diff_result.data.get("patch", ""))
-            return {
+            result = {
                 "validation": outcome.to_dict(),
                 "status": "success",
                 "stop_reason": "validation_passed",
                 "diff": patch,
                 "checkpoint": checkpoint,
             }
+            if checkpoint is not None:
+                result["workspace_checkpoint"] = checkpoint
+            return result
         repair_round = int(state.get("repair_round", 0))
         can_repair = (
             previous_status
@@ -637,6 +687,7 @@ def build_graph(
         }
 
     def finalize_node(state: AgentState) -> AgentState:
+        _check_stop(deps)
         patch = state.get("diff")
         if patch is None:
             diff_result = generate_diff(deps.toolbox.repository, deps.toolbox.snapshot)

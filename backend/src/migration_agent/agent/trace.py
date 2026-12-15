@@ -3,24 +3,52 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+TraceSink = Callable[[int, str, dict[str, Any]], None]
+
 
 @dataclass
 class TraceRecorder:
     events: list[dict[str, Any]] = field(default_factory=list)
+    _sink: TraceSink | None = field(default=None, init=False, repr=False, compare=False)
+    _last_seq: int = field(default=0, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        last = 0
+        for position, event in enumerate(self.events, start=1):
+            seq = event.get("trace_seq")
+            if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
+                seq = position
+                event["trace_seq"] = seq
+            last = max(last, seq)
+        self._last_seq = max(last, len(self.events))
+
+    def set_sink(self, sink: TraceSink | None) -> None:
+        self._sink = sink
+
+    def reserve_sequence(self, last_used: int) -> None:
+        """Ensure future events use sequence numbers greater than ``last_used``."""
+
+        if last_used > self._last_seq:
+            self._last_seq = last_used
 
     def record(self, event: str, **fields: Any) -> None:
-        self.events.append(
-            {
-                "at": datetime.now(UTC).isoformat(),
-                "event": event,
-                **fields,
-            }
-        )
+        self._last_seq += 1
+        seq = self._last_seq
+        entry = {
+            "at": datetime.now(UTC).isoformat(),
+            "event": event,
+            "trace_seq": seq,
+            **fields,
+        }
+        self.events.append(entry)
+        if self._sink is not None:
+            self._sink(seq, event, dict(entry))
 
     def to_dict(self) -> dict[str, Any]:
         return {"schema_version": 1, "events": self.events}

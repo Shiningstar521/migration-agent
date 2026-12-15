@@ -196,6 +196,69 @@ def test_service_pauses_and_resumes_in_new_instance(service, tmp_path: Path):
     database2.engine.dispose()
 
 
+def test_service_prepare_execute_and_deferred_confirm(service, tmp_path: Path):
+    service_object, _database, created_tasks, thread_ids = service
+    source, contract, target = _setup(tmp_path)
+    config = _config(tmp_path, source, contract, target)
+    model = ScriptedModel([_plan_reply(), _patch_reply(), _done_reply()])
+    validation = ScriptedValidation()
+
+    prepared = service_object.prepare_start(config)
+    created_tasks.append(prepared["task_id"])
+    thread_ids.append(prepared["thread_id"])
+
+    assert prepared["status"] == RunStatus.QUEUED.value
+    assert prepared["run_id"]
+    assert prepared["thread_id"]
+    run = service_object.repository.get_run(prepared["run_id"])
+    assert run.status == RunStatus.QUEUED.value
+    workspace = Path(run.workspace_path)
+    assert not workspace.exists()
+    assert model.requests == []
+
+    started = service_object.execute_start(
+        prepared["run_id"],
+        model=model,
+        validation_runner=validation,
+    )
+    assert started["status"] == "awaiting_confirmation"
+    assert workspace.is_dir()
+    assert service_object.repository.get_run(prepared["run_id"]).start_checkpoint
+    assert len(model.requests) == 1
+
+    duplicate_start = service_object.execute_start(
+        prepared["run_id"],
+        model=model,
+        validation_runner=validation,
+    )
+    assert duplicate_start["claimed"] is False
+    assert duplicate_start["status"] == RunStatus.AWAITING_CONFIRMATION.value
+    assert len(model.requests) == 1
+
+    confirmed = service_object.request_confirmation(prepared["run_id"], approved=True)
+    assert confirmed["status"] == RunStatus.QUEUED.value
+    assert len(model.requests) == 1
+    assert (workspace / "app.py").read_text(encoding="utf-8") == "value = 1\n"
+
+    resumed = service_object.execute_resume(
+        prepared["run_id"],
+        model=model,
+        validation_runner=validation,
+    )
+    assert resumed["status"] == "success"
+    assert validation.calls == 1
+    assert (workspace / "app.py").read_text(encoding="utf-8") == "value = 2\n"
+
+    duplicate_resume = service_object.execute_resume(
+        prepared["run_id"],
+        model=model,
+        validation_runner=validation,
+    )
+    assert duplicate_resume["claimed"] is False
+    assert duplicate_resume["status"] == RunStatus.SUCCEEDED.value
+    assert validation.calls == 1
+
+
 def test_service_rejects_plan_without_resuming(service, tmp_path: Path):
     service_object, _database, created_tasks, thread_ids = service
     source, contract, target = _setup(tmp_path)
