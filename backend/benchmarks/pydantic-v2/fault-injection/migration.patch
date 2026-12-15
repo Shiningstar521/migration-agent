@@ -1,0 +1,67 @@
+--- a/sample_app/models.py
++++ b/sample_app/models.py
+@@ -1,31 +1,38 @@
+ from typing import Optional
+ 
+-from pydantic import BaseModel, validator
++from pydantic import BaseModel, ConfigDict, field_validator
+ 
+ 
+ class Customer(BaseModel):
+     customer_name: str
+-    nickname: Optional[str]
++    nickname: Optional[str] = None
+     tags: list[str] = []
+ 
+-    @validator("tags", each_item=True)
++    @field_validator("tags")
++    @classmethod
+     def normalize_tag(cls, value):
+-        if not value.strip():
+-            raise ValueError("empty tag")
+-        return value.strip().lower()
++        normalized = []
++        for item in value:
++            if not item.strip():
++                raise ValueError("empty tag")
++            normalized.append(item.strip().lower())
++        return normalized
+ 
+-    class Config:
+-        allow_population_by_field_name = True
+-        alias_generator = lambda name: "".join(
+-            word.capitalize() if index else word for index, word in enumerate(name.split("_"))
+-        )
++    model_config = ConfigDict(
++        populate_by_name=True,
++        alias_generator=lambda name: "".join(
++            word.capitalize() if index else word
++            for index, word in enumerate(name.split("_"))
++        ),
++    )
+ 
+ 
+ class Purchase(BaseModel):
+     quantity: int
+     unit_price: float
+ 
+-    @validator("unit_price")
++    @field_validator("unit_price")
++    @classmethod
+     def validate_price(cls, value):
+         if value <= 0:
+             raise ValueError("price must be positive")
+--- a/sample_app/service.py
++++ b/sample_app/service.py
+@@ -2,9 +2,9 @@
+ 
+ 
+ def customer_payload(data: dict) -> dict:
+-    return Customer.parse_obj(data).dict(by_alias=True)
++    return Customer.model_validate(data).model_dump(by_alias=True)
+ 
+ 
+ def purchase_total(data: dict) -> float:
+-    order = Purchase.parse_obj(data)
++    order = Purchase.model_validate(data)
+     return round(order.quantity * order.unit_price, 2)

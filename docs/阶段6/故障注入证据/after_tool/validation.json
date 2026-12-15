@@ -1,0 +1,9 @@
+{
+  "passed": true,
+  "returncode": 0,
+  "timed_out": false,
+  "mode": "host",
+  "stdout": "..........                                                               [100%]\r\n10 passed in 0.14s\r\n",
+  "stderr": "warning: `VIRTUAL_ENV=<backend>\\.venv` does not match the project environment path `<backend>\\benchmarks\\pydantic-v2\\environments\\target\\.venv` and will be ignored; use `--active` to target the active environment instead\n",
+  "stripped_infrastructure": []
+}

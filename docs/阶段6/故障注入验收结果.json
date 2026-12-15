@@ -1,0 +1,313 @@
+{
+  "generated_at": "2026-12-15T09:30:38.679646+00:00",
+  "environment": {
+    "broker": "local Redis, loopback only (URL not recorded)",
+    "database": "PostgreSQL from MIGRATION_AGENT_DATABASE_URL (URL not recorded)",
+    "worker": "real Celery 5.7 solo worker processes; first process os._exit(137)",
+    "model": "deterministic file-backed replies shared across worker restarts",
+    "acceptance": "real target environment pytest contract (test_sample_contract.py)",
+    "injection_points": {
+      "before_tool": "model reply received, apply_patch raises os._exit before effect",
+      "after_tool": "apply_patch changed the workspace, graph checkpoint not written",
+      "after_checkpoint": "execute checkpoint written, validation os._exit before running"
+    }
+  },
+  "experiments": [
+    {
+      "mode": "before_tool",
+      "run_id": "452e965c-629c-4a3e-b419-8ba5c05b4814",
+      "task_id": "ecf9c2b7-cca8-457f-992e-fd30919162ff",
+      "worker_exit_code": 137,
+      "lease_wait_seconds": 6.29,
+      "intermediate": {
+        "status": "running",
+        "worker_id_set": true,
+        "service_state": "original",
+        "git_dirty": false
+      },
+      "final": {
+        "status": "succeeded",
+        "stop_reason": "validation_passed",
+        "source_unchanged": true,
+        "model_calls": 4,
+        "service_state": "migrated",
+        "changed_files": [
+          "sample_app/models.py",
+          "sample_app/service.py"
+        ],
+        "validation_passed": true,
+        "validation_returncode": 0,
+        "artifacts": [
+          "analysis",
+          "context",
+          "diff",
+          "initial_snapshot",
+          "result",
+          "source_fingerprint",
+          "trace"
+        ],
+        "events": {
+          "types": [
+            "run_created",
+            "run_claimed",
+            "start_checkpoint_recorded",
+            "run_start",
+            "model_response",
+            "plan",
+            "plan_ready",
+            "interrupt",
+            "run_paused",
+            "artifact_recorded",
+            "artifact_recorded",
+            "artifact_recorded",
+            "artifact_recorded",
+            "artifact_recorded",
+            "artifact_recorded",
+            "plan_approved",
+            "run_claimed",
+            "confirmation",
+            "model_response",
+            "lease_expired",
+            "run_requeued",
+            "run_claimed",
+            "model_response",
+            "tool_call",
+            "model_response",
+            "workspace_checkpoint",
+            "validation",
+            "checkpoint",
+            "finalize",
+            "run_finished",
+            "run_end",
+            "artifact_updated",
+            "artifact_updated",
+            "artifact_updated",
+            "artifact_updated",
+            "artifact_updated",
+            "artifact_updated",
+            "artifact_recorded"
+          ],
+          "lease_expired": 1,
+          "run_requeued": 1,
+          "workspace_restored": 0,
+          "workspace_checkpoint": 1,
+          "tool_results": [
+            true
+          ]
+        }
+      },
+      "duplicate_delivery": {
+        "status_after": "succeeded",
+        "model_calls_before": 4,
+        "model_calls_after": 4,
+        "no_op": true
+      },
+      "passed": true,
+      "evidence": {
+        "crash": "docs/阶段6/故障注入证据/before_tool/worker-crash.log",
+        "recovery": "docs/阶段6/故障注入证据/before_tool/worker-recovery.log",
+        "validation": "docs/阶段6/故障注入证据/before_tool/validation.json"
+      }
+    },
+    {
+      "mode": "after_tool",
+      "run_id": "d6abec1a-995f-40a8-89a1-9e8bd3809c4f",
+      "task_id": "02d45088-5033-4fad-b27c-f2e1973b4acc",
+      "worker_exit_code": 137,
+      "lease_wait_seconds": 6.28,
+      "intermediate": {
+        "status": "running",
+        "worker_id_set": true,
+        "service_state": "migrated",
+        "git_dirty": true
+      },
+      "final": {
+        "status": "succeeded",
+        "stop_reason": "validation_passed",
+        "source_unchanged": true,
+        "model_calls": 4,
+        "service_state": "migrated",
+        "changed_files": [
+          "sample_app/models.py",
+          "sample_app/service.py"
+        ],
+        "validation_passed": true,
+        "validation_returncode": 0,
+        "artifacts": [
+          "analysis",
+          "context",
+          "diff",
+          "initial_snapshot",
+          "result",
+          "source_fingerprint",
+          "trace"
+        ],
+        "events": {
+          "types": [
+            "run_created",
+            "run_claimed",
+            "start_checkpoint_recorded",
+            "run_start",
+            "model_response",
+            "plan",
+            "plan_ready",
+            "interrupt",
+            "run_paused",
+            "artifact_recorded",
+            "artifact_recorded",
+            "artifact_recorded",
+            "artifact_recorded",
+            "artifact_recorded",
+            "artifact_recorded",
+            "plan_approved",
+            "run_claimed",
+            "confirmation",
+            "model_response",
+            "lease_expired",
+            "run_requeued",
+            "run_claimed",
+            "workspace_restored",
+            "model_response",
+            "tool_call",
+            "model_response",
+            "workspace_checkpoint",
+            "validation",
+            "checkpoint",
+            "finalize",
+            "run_finished",
+            "run_end",
+            "artifact_updated",
+            "artifact_updated",
+            "artifact_updated",
+            "artifact_updated",
+            "artifact_updated",
+            "artifact_updated",
+            "artifact_recorded"
+          ],
+          "lease_expired": 1,
+          "run_requeued": 1,
+          "workspace_restored": 1,
+          "workspace_checkpoint": 1,
+          "tool_results": [
+            true
+          ]
+        }
+      },
+      "duplicate_delivery": {
+        "status_after": "succeeded",
+        "model_calls_before": 4,
+        "model_calls_after": 4,
+        "no_op": true
+      },
+      "passed": true,
+      "evidence": {
+        "crash": "docs/阶段6/故障注入证据/after_tool/worker-crash.log",
+        "recovery": "docs/阶段6/故障注入证据/after_tool/worker-recovery.log",
+        "validation": "docs/阶段6/故障注入证据/after_tool/validation.json"
+      }
+    },
+    {
+      "mode": "after_checkpoint",
+      "run_id": "07ae9930-c32e-4d1b-9054-f88f9ba80f58",
+      "task_id": "4d016712-894f-4fc0-bb7a-6d8cdeca7140",
+      "worker_exit_code": 137,
+      "lease_wait_seconds": 6.12,
+      "intermediate": {
+        "status": "running",
+        "worker_id_set": true,
+        "service_state": "migrated",
+        "git_dirty": false
+      },
+      "final": {
+        "status": "succeeded",
+        "stop_reason": "validation_passed",
+        "source_unchanged": true,
+        "model_calls": 3,
+        "service_state": "migrated",
+        "changed_files": [
+          "sample_app/models.py",
+          "sample_app/service.py"
+        ],
+        "validation_passed": true,
+        "validation_returncode": 0,
+        "artifacts": [
+          "analysis",
+          "context",
+          "diff",
+          "initial_snapshot",
+          "result",
+          "source_fingerprint",
+          "trace"
+        ],
+        "events": {
+          "types": [
+            "run_created",
+            "run_claimed",
+            "start_checkpoint_recorded",
+            "run_start",
+            "model_response",
+            "plan",
+            "plan_ready",
+            "interrupt",
+            "run_paused",
+            "artifact_recorded",
+            "artifact_recorded",
+            "artifact_recorded",
+            "artifact_recorded",
+            "artifact_recorded",
+            "artifact_recorded",
+            "plan_approved",
+            "run_claimed",
+            "confirmation",
+            "model_response",
+            "tool_call",
+            "model_response",
+            "workspace_checkpoint",
+            "lease_expired",
+            "run_requeued",
+            "run_claimed",
+            "validation",
+            "checkpoint",
+            "finalize",
+            "run_finished",
+            "run_end",
+            "artifact_updated",
+            "artifact_updated",
+            "artifact_updated",
+            "artifact_updated",
+            "artifact_updated",
+            "artifact_updated",
+            "artifact_recorded"
+          ],
+          "lease_expired": 1,
+          "run_requeued": 1,
+          "workspace_restored": 0,
+          "workspace_checkpoint": 1,
+          "tool_results": [
+            true
+          ]
+        }
+      },
+      "duplicate_delivery": {
+        "status_after": "succeeded",
+        "model_calls_before": 3,
+        "model_calls_after": 3,
+        "no_op": true
+      },
+      "passed": true,
+      "evidence": {
+        "crash": "docs/阶段6/故障注入证据/after_checkpoint/worker-crash.log",
+        "recovery": "docs/阶段6/故障注入证据/after_checkpoint/worker-recovery.log",
+        "validation": "docs/阶段6/故障注入证据/after_checkpoint/validation.json"
+      }
+    }
+  ],
+  "summary": {
+    "all_passed": true,
+    "modes": [
+      "before_tool",
+      "after_tool",
+      "after_checkpoint"
+    ]
+  }
+}
