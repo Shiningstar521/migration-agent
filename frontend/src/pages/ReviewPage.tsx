@@ -27,7 +27,9 @@ export function ReviewPage() {
   const [searchParams] = useSearchParams();
   const runQuery = searchParams.get("run");
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  const [mode, setMode] = useState<DiffMode>("sideBySide");
+  const [mode, setMode] = useState<DiffMode>(() =>
+    window.matchMedia("(max-width: 920px)").matches ? "inline" : "sideBySide",
+  );
   const [busyKind, setBusyKind] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const { task, run, artifacts, files, validation, warnings, loading, pageError } =

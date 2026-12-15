@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DiffEditor } from "@monaco-editor/react";
 import { Alert, Button, Segmented } from "antd";
 
@@ -17,6 +17,24 @@ interface DiffViewerProps {
 
 export function DiffViewer({ file, mode, onModeChange }: DiffViewerProps) {
   const [hideUnchanged, setHideUnchanged] = useState(true);
+  const modelsRef = useRef<{ original: { dispose: () => void }; modified: { dispose: () => void } } | null>(
+    null,
+  );
+
+  useEffect(
+    () => () => {
+      const models = modelsRef.current;
+      modelsRef.current = null;
+      if (!models) {
+        return;
+      }
+      window.setTimeout(() => {
+        models.original.dispose();
+        models.modified.dispose();
+      }, 0);
+    },
+    [],
+  );
 
   if (file.modified === null) {
     return (
@@ -64,10 +82,19 @@ export function DiffViewer({ file, mode, onModeChange }: DiffViewerProps) {
           language={languageForPath(file.path)}
           theme={MONACO_THEME}
           beforeMount={defineMigrationMonacoTheme}
+          keepCurrentOriginalModel
+          keepCurrentModifiedModel
+          onMount={(editor) => {
+            const model = editor.getModel();
+            modelsRef.current = model
+              ? { original: model.original, modified: model.modified }
+              : null;
+          }}
           options={{
             readOnly: true,
             renderSideBySide: mode === "sideBySide",
             automaticLayout: true,
+            diffWordWrap: "on",
             hideUnchangedRegions: {
               enabled: hideUnchanged,
               contextLineCount: 3,
@@ -77,6 +104,10 @@ export function DiffViewer({ file, mode, onModeChange }: DiffViewerProps) {
             fontFamily: '"Cascadia Code", "JetBrains Mono", Consolas, monospace',
             fontSize: 13,
             scrollBeyondLastLine: false,
+            contextmenu: false,
+            minimap: { enabled: false },
+            glyphMargin: false,
+            folding: false,
           }}
         />
       </div>

@@ -65,7 +65,6 @@
 }
 
 .task-table-frame {
-  overflow-x: auto;
   border-bottom: 1px solid var(--color-line);
   background: var(--color-surface);
 }

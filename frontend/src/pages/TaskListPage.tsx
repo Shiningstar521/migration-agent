@@ -6,6 +6,7 @@ import { Link } from "react-router";
 import { listTasks } from "../api/endpoints";
 import type { TaskListItem } from "../api/types";
 import { StatusTag } from "../components/StatusTag";
+import { TaskListMobile } from "../components/TaskListMobile";
 import { formatTimestamp, shortId } from "../utils/format";
 import "./TaskListPage.css";
 
@@ -245,10 +246,13 @@ export function TaskListPage() {
             columns={columns}
             dataSource={items}
             pagination={false}
-            scroll={{ x: 1120 }}
+            tableLayout="fixed"
+            scroll={{ x: 1170 }}
           />
         </div>
       )}
+
+      {!error && !loading && items.length > 0 ? <TaskListMobile items={items} /> : null}
 
       <nav className="pagination-bar" aria-label="任务列表分页">
         <Button

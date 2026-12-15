@@ -55,9 +55,6 @@
   font-size: var(--text-xs);
 }
 
-@media (max-width: 480px) {
-  .artifact-list__item {
-    align-items: flex-start;
-    flex-direction: column;
-  }
+.artifact-list__item .ant-btn {
+  flex-shrink: 0;
 }
