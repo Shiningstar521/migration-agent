@@ -4,6 +4,7 @@ import { RouterProvider } from "react-router/dom";
 import { AppLayout } from "./layout/AppLayout";
 import { RoutePlaceholder } from "./pages/RoutePlaceholder";
 import { TaskCreatePage } from "./pages/TaskCreatePage";
+import { TaskDetailPage } from "./pages/TaskDetailPage";
 import { TaskListPage } from "./pages/TaskListPage";
 
 const router = createBrowserRouter([
@@ -19,13 +20,7 @@ const router = createBrowserRouter([
       },
       {
         path: "tasks/:taskId",
-        element: (
-          <RoutePlaceholder
-            index="03"
-            title="任务详情"
-            description="查看迁移计划、执行事件与人工确认点。"
-          />
-        ),
+        element: <TaskDetailPage />,
       },
       {
         path: "tasks/:taskId/review",
