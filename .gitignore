@@ -33,3 +33,6 @@ htmlcov/
 
 # Personal study folder (user-owned, not part of the project)
 学习/
+
+# Sanitized fault-injection evidence is intentionally tracked despite local *.log ignores.
+!docs/阶段6/故障注入证据/**/*.log

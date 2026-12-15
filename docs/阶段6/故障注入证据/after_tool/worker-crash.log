@@ -1,0 +1,32 @@
+ 
+ -------------- celery@<host> v5.7.0 (collider)
+--- ***** ----- 
+-- ******* ---- Windows-11-10.0.22631-SP0 2026-12-15 17:30:03
+- *** --- * --- 
+- ** ---------- [config]
+- ** ---------- .> app:         migration_agent:0x21f6af971a0
+- ** ---------- .> transport:   redis://<broker>
+- ** ---------- .> results:     disabled://
+- *** --- * --- .> concurrency: 16 (solo)
+-- ******* ---- .> task events: OFF (enable -E to monitor tasks in this worker)
+--- ***** ----- 
+ -------------- [queues]
+                .> migration.maintenance exchange=migration.maintenance(direct) key=migration.maintenance
+                .> migration.resume exchange=migration.resume(direct) key=migration.resume
+                .> migration.start  exchange=migration.start(direct) key=migration.start
+
+[tasks]
+  . migration_agent.worker.tasks.execute_resume
+  . migration_agent.worker.tasks.execute_start
+  . migration_agent.worker.tasks.reconcile_runs
+
+[2026-12-15 17:30:03,492: INFO/MainProcess] Connected to redis://<broker>
+[2026-12-15 17:30:03,513: INFO/MainProcess] mingle: searching for neighbors
+[2026-12-15 17:30:04,549: INFO/MainProcess] mingle: all alone
+[2026-12-15 17:30:04,644: INFO/MainProcess] celery@<host> ready.
+[2026-12-15 17:30:04,647: INFO/MainProcess] Task migration_agent.worker.tasks.execute_start[start:d6abec1a-995f-40a8-89a1-9e8bd3809c4f] received
+[2026-12-15 17:30:04,647: INFO/MainProcess] worker task received: kind=start run_id=d6abec1a-995f-40a8-89a1-9e8bd3809c4f task_id=start:d6abec1a-995f-40a8-89a1-9e8bd3809c4f retries=0
+[2026-12-15 17:30:05,094: INFO/MainProcess] worker task finished: kind=start run_id=d6abec1a-995f-40a8-89a1-9e8bd3809c4f task_id=start:d6abec1a-995f-40a8-89a1-9e8bd3809c4f status=awaiting_confirmation claimed=True
+[2026-12-15 17:30:05,095: INFO/MainProcess] Task migration_agent.worker.tasks.execute_start[start:d6abec1a-995f-40a8-89a1-9e8bd3809c4f] succeeded in 0.43800000000192085s: {'run_id': 'd6abec1a-995f-40a8-89a1-9e8bd3809c4f', 'task_id': '02d45088-5033-4fad-b27c-f2e1973b4acc', 'thread_id': '02d45088-5033-4fad-b27c-f2e1973b4acc:1', 'status': 'awaiting_confirmation', 'claimed': True, 'stop_reason': 'awaiting_confirmation'}
+[2026-12-15 17:30:05,173: INFO/MainProcess] Task migration_agent.worker.tasks.execute_resume[resume:d6abec1a-995f-40a8-89a1-9e8bd3809c4f] received
+[2026-12-15 17:30:05,174: INFO/MainProcess] worker task received: kind=resume run_id=d6abec1a-995f-40a8-89a1-9e8bd3809c4f task_id=resume:d6abec1a-995f-40a8-89a1-9e8bd3809c4f retries=0

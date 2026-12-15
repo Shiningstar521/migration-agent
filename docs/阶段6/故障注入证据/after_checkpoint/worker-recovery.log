@@ -1,0 +1,38 @@
+ 
+ -------------- celery@<host> v5.7.0 (collider)
+--- ***** ----- 
+-- ******* ---- Windows-11-10.0.22631-SP0 2026-12-15 17:30:33
+- *** --- * --- 
+- ** ---------- [config]
+- ** ---------- .> app:         migration_agent:0x1becc897200
+- ** ---------- .> transport:   redis://<broker>
+- ** ---------- .> results:     disabled://
+- *** --- * --- .> concurrency: 16 (solo)
+-- ******* ---- .> task events: OFF (enable -E to monitor tasks in this worker)
+--- ***** ----- 
+ -------------- [queues]
+                .> migration.maintenance exchange=migration.maintenance(direct) key=migration.maintenance
+                .> migration.resume exchange=migration.resume(direct) key=migration.resume
+                .> migration.start  exchange=migration.start(direct) key=migration.start
+
+[tasks]
+  . migration_agent.worker.tasks.execute_resume
+  . migration_agent.worker.tasks.execute_start
+  . migration_agent.worker.tasks.reconcile_runs
+
+[2026-12-15 17:30:33,121: INFO/MainProcess] Connected to redis://<broker>
+[2026-12-15 17:30:33,123: INFO/MainProcess] mingle: searching for neighbors
+[2026-12-15 17:30:34,143: INFO/MainProcess] mingle: all alone
+[2026-12-15 17:30:34,269: INFO/MainProcess] celery@<host> ready.
+[2026-12-15 17:30:34,272: INFO/MainProcess] Task migration_agent.worker.tasks.reconcile_runs[reconcile:07ae9930-c32e-4d1b-9054-f88f9ba80f58] received
+[2026-12-15 17:30:34,420: INFO/MainProcess] dispatching worker job: task=migration_agent.worker.tasks.execute_resume queue=migration.resume run_id=07ae9930-c32e-4d1b-9054-f88f9ba80f58 task_id=resume:07ae9930-c32e-4d1b-9054-f88f9ba80f58
+[2026-12-15 17:30:34,423: INFO/MainProcess] reconcile task finished: actions=1
+[2026-12-15 17:30:34,423: INFO/MainProcess] Task migration_agent.worker.tasks.reconcile_runs[reconcile:07ae9930-c32e-4d1b-9054-f88f9ba80f58] succeeded in 0.14099999999962165s: {'actions': [{'run_id': '07ae9930-c32e-4d1b-9054-f88f9ba80f58', 'action': 'resume'}]}
+[2026-12-15 17:30:34,424: INFO/MainProcess] Task migration_agent.worker.tasks.execute_resume[resume:07ae9930-c32e-4d1b-9054-f88f9ba80f58] received
+[2026-12-15 17:30:34,424: INFO/MainProcess] worker task received: kind=resume run_id=07ae9930-c32e-4d1b-9054-f88f9ba80f58 task_id=resume:07ae9930-c32e-4d1b-9054-f88f9ba80f58 retries=0
+[2026-12-15 17:30:35,493: INFO/MainProcess] worker task finished: kind=resume run_id=07ae9930-c32e-4d1b-9054-f88f9ba80f58 task_id=resume:07ae9930-c32e-4d1b-9054-f88f9ba80f58 status=success claimed=True
+[2026-12-15 17:30:35,493: INFO/MainProcess] Task migration_agent.worker.tasks.execute_resume[resume:07ae9930-c32e-4d1b-9054-f88f9ba80f58] succeeded in 1.0780000000013388s: {'run_id': '07ae9930-c32e-4d1b-9054-f88f9ba80f58', 'task_id': '4d016712-894f-4fc0-bb7a-6d8cdeca7140', 'thread_id': '4d016712-894f-4fc0-bb7a-6d8cdeca7140:1', 'status': 'success', 'claimed': True, 'stop_reason': 'validation_passed'}
+[2026-12-15 17:30:35,666: INFO/MainProcess] Task migration_agent.worker.tasks.execute_resume[resume-dup:07ae9930-c32e-4d1b-9054-f88f9ba80f58] received
+[2026-12-15 17:30:35,667: INFO/MainProcess] worker task received: kind=resume run_id=07ae9930-c32e-4d1b-9054-f88f9ba80f58 task_id=resume-dup:07ae9930-c32e-4d1b-9054-f88f9ba80f58 retries=0
+[2026-12-15 17:30:35,670: INFO/MainProcess] worker task finished: kind=resume run_id=07ae9930-c32e-4d1b-9054-f88f9ba80f58 task_id=resume-dup:07ae9930-c32e-4d1b-9054-f88f9ba80f58 status=succeeded claimed=False
+[2026-12-15 17:30:35,670: INFO/MainProcess] Task migration_agent.worker.tasks.execute_resume[resume-dup:07ae9930-c32e-4d1b-9054-f88f9ba80f58] succeeded in 0.0s: {'run_id': '07ae9930-c32e-4d1b-9054-f88f9ba80f58', 'task_id': '4d016712-894f-4fc0-bb7a-6d8cdeca7140', 'thread_id': '4d016712-894f-4fc0-bb7a-6d8cdeca7140:1', 'status': 'succeeded', 'claimed': False, 'stop_reason': None}
