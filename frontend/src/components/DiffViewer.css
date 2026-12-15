@@ -1,0 +1,72 @@
+.diff-viewer {
+  overflow: hidden;
+  border: 1px solid var(--code-border);
+  border-radius: var(--radius-xs);
+  background: var(--code-bg);
+  box-shadow: var(--shadow-soft);
+}
+
+.diff-viewer__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--code-border);
+  background: var(--color-surface);
+}
+
+.diff-viewer__path {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-ink);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-viewer__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.diff-viewer__canvas {
+  min-height: 520px;
+  background: var(--code-bg);
+}
+
+.diff-viewer--fallback {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  border-color: var(--color-line-strong);
+}
+
+.diff-fallback__patch {
+  max-height: 460px;
+  margin: 0;
+  padding: var(--space-4);
+  overflow: auto;
+  border: 1px solid var(--code-border);
+  border-radius: var(--radius-xs);
+  background: var(--code-surface);
+  color: var(--code-text);
+  font-size: var(--text-xs);
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .diff-viewer__toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .diff-viewer__controls {
+    width: 100%;
+  }
+}

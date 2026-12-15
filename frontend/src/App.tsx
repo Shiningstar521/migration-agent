@@ -2,7 +2,7 @@ import { createBrowserRouter, Navigate } from "react-router";
 import { RouterProvider } from "react-router/dom";
 
 import { AppLayout } from "./layout/AppLayout";
-import { RoutePlaceholder } from "./pages/RoutePlaceholder";
+import { ReviewPage } from "./pages/ReviewPage";
 import { TaskCreatePage } from "./pages/TaskCreatePage";
 import { TaskDetailPage } from "./pages/TaskDetailPage";
 import { TaskListPage } from "./pages/TaskListPage";
@@ -24,13 +24,7 @@ const router = createBrowserRouter([
       },
       {
         path: "tasks/:taskId/review",
-        element: (
-          <RoutePlaceholder
-            index="04"
-            title="结果审查"
-            description="审查代码差异、验证结果并导出补丁。"
-          />
-        ),
+        element: <ReviewPage />,
       },
     ],
   },
