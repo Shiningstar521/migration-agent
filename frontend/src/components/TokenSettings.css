@@ -1,0 +1,46 @@
+.token-trigger {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-height: 36px;
+  padding: var(--space-2) 0;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  background: transparent;
+  color: var(--color-ink);
+  font-size: 13px;
+  cursor: pointer;
+  transition:
+    color var(--motion-base) var(--ease-out),
+    border-color var(--motion-base) var(--ease-out);
+}
+
+.token-trigger:hover {
+  color: var(--color-green);
+  border-bottom-color: var(--color-copper);
+}
+
+.token-trigger__state {
+  color: var(--color-ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  letter-spacing: 0.04em;
+}
+
+.token-modal {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.token-modal__note {
+  color: var(--color-ink-secondary);
+  font-size: 14px;
+  line-height: var(--leading-normal);
+}
+
+.token-modal__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}

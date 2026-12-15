@@ -1,0 +1,86 @@
+:root {
+  color-scheme: light;
+
+  /* Warm paper neutrals — the report surface, roughly 80% of the screen. */
+  --color-bg: #f5f2ea;
+  --color-bg-subtle: #eeeae0;
+  --color-surface: #fbfaf6;
+  --color-surface-strong: #ffffff;
+  --color-ink: #1b1c18;
+  --color-ink-secondary: #5c5d55;
+  --color-ink-muted: #636158;
+  --color-line: #e4e0d6;
+  --color-line-strong: #cfc9bc;
+
+  /* Brand + accent. Copper is for rules, icons, large type and emphasis only. */
+  --color-green: #1f4d3d;
+  --color-green-strong: #163a2e;
+  --color-green-soft: #e6eee8;
+  --color-copper: #b86a32;
+  --color-copper-text: #8a4a20;
+  --color-copper-soft: #f1e4d8;
+
+  /* Semantic status inks, kept distinct from diff fills. */
+  --color-success: #2f6b4f;
+  --color-warning: #7d5a18;
+  --color-error: #9d3829;
+  --color-info: #3f5d6b;
+  --color-neutral-status: #66655c;
+
+  /* Fixed neutral light code surface (also mirrored in the Monaco theme). */
+  --code-bg: #fcfcfa;
+  --code-surface: #ffffff;
+  --code-border: #d7d2c5;
+  --code-text: #1b1c18;
+  --code-muted: #5f6058;
+  --code-line-highlight: #f3f1e9;
+  --diff-added-bg: #e4efe7;
+  --diff-added-text: #1f5c3b;
+  --diff-removed-bg: #f5e3de;
+  --diff-removed-text: #8a3226;
+
+  --font-sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-serif: Georgia, "Times New Roman", "Songti SC", "SimSun", serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, "Courier New", monospace;
+
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 15px;
+  --text-md: 17px;
+  --text-lg: 22px;
+  --text-xl: 28px;
+  --text-display: clamp(34px, 4.6vw, 48px);
+
+  --leading-tight: 1.06;
+  --leading-snug: 1.28;
+  --leading-normal: 1.65;
+
+  --tracking-tight: -0.03em;
+  --tracking-wide: 0.12em;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-14: 56px;
+  --space-18: 72px;
+  --space-24: 96px;
+
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+
+  --shadow-soft: 0 1px 0 rgba(27, 28, 24, 0.03), 0 8px 24px rgba(27, 28, 24, 0.05);
+  --shadow-panel: 0 1px 0 rgba(27, 28, 24, 0.04), 0 18px 44px rgba(27, 28, 24, 0.08);
+
+  --motion-fast: 150ms;
+  --motion-base: 200ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  --page-max: 1360px;
+  --page-pad: clamp(20px, 4vw, 56px);
+  --header-height: 72px;
+}

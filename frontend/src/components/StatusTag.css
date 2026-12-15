@@ -1,0 +1,43 @@
+.status-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding-left: var(--space-2);
+  border-left: 2px solid currentColor;
+  color: var(--color-neutral-status);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.status-tag--info {
+  color: var(--color-info);
+}
+
+.status-tag--copper {
+  color: var(--color-copper-text);
+}
+
+.status-tag--warning {
+  color: var(--color-warning);
+}
+
+.status-tag--success {
+  color: var(--color-success);
+}
+
+.status-tag--error {
+  color: var(--color-error);
+}
+
+.status-tag--neutral {
+  color: var(--color-neutral-status);
+}
+
+.status-tag--unknown {
+  color: var(--color-ink-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
