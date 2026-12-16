@@ -1,0 +1,174 @@
+@import "tailwindcss";
+
+@theme {
+  /* Colors: Claude-like warm paper palette (light theme only). */
+  --color-bg: #faf9f5;
+  --color-sidebar: #f5f4ef;
+  --color-surface: #ffffff;
+  --color-muted: #f1f0ea;
+  --color-ink: #1f1e1d;
+  --color-ink2: #5e5d59;
+  --color-ink3: #8a8880;
+  --color-line: #e6e4dc;
+  --color-line2: #d2cfc5;
+  --color-accent: #c96442;
+  --color-accent-hover: #b5573a;
+  --color-accent-soft: #f6e9e3;
+  --color-success: #2f7d5b;
+  --color-success-soft: #e7f2ec;
+  --color-warning: #9a6b1f;
+  --color-warning-soft: #f7efe0;
+  --color-danger: #b4432f;
+  --color-danger-soft: #f8e7e3;
+  --color-info: #3f6a8a;
+  --color-info-soft: #e8f0f6;
+  --color-diff-add: #e6f4ea;
+  --color-diff-add-ink: #1e6b3c;
+  --color-diff-del: #fbe9e7;
+  --color-diff-del-ink: #9b3225;
+
+  /* Typography: offline system stacks. Latin UI resolves to Inter/system fonts;
+     Chinese falls back to platform CJK sans. No external font is loaded. */
+  --font-sans: Inter, system-ui, -apple-system, "Segoe UI Variable", "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei",
+    "Noto Sans SC", "Source Han Sans SC", sans-serif;
+  --font-mono: ui-monospace, "JetBrains Mono", "Cascadia Code", "SF Mono",
+    Menlo, Consolas, "Liberation Mono", "PingFang SC", "Microsoft YaHei",
+    monospace;
+  --font-serif: "Noto Serif SC", Georgia, "Times New Roman", "Songti SC",
+    "STSong", serif;
+
+  /* Radius and elevation tokens. */
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-popover: 16px;
+}
+
+:root {
+  --shadow-popover: 0 12px 40px rgba(0, 0, 0, 0.12);
+  --overlay-mask: rgba(0, 0, 0, 0.35);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.65;
+  font-weight: 400;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--color-accent-soft);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line2) transparent;
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.animate-fade-up {
+  animation: fade-up 150ms ease-out;
+}
+
+@keyframes blink-caret {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.2;
+  }
+}
+
+.streaming-caret::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 14px;
+  margin-left: 2px;
+  vertical-align: -2px;
+  background: var(--color-accent);
+  animation: blink-caret 1s steps(2, start) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+    scroll-behavior: auto;
+  }
+
+  .animate-fade-up,
+  .streaming-caret::after {
+    animation: none;
+  }
+}
+
+/* Native progress bar styled with tokens (avoids inline style widths). */
+.progress-bar {
+  width: 100%;
+  height: 6px;
+  appearance: none;
+  border: none;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--color-muted);
+  accent-color: var(--color-accent);
+}
+
+.progress-bar::-webkit-progress-bar {
+  background: var(--color-muted);
+  border-radius: 999px;
+}
+
+.progress-bar::-webkit-progress-value {
+  background: var(--color-accent);
+  border-radius: 999px;
+}
+
+.progress-bar::-moz-progress-bar {
+  background: var(--color-accent);
+  border-radius: 999px;
+}

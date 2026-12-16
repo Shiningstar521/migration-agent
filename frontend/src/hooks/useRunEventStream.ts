@@ -1,70 +1,64 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 
 import { consumeRunEventStream } from "../api/events";
-import type { EventModel, RunDetail } from "../api/types";
+import { getRun, listRawEvents } from "../api/endpoints";
+import { mapEvent } from "../api/mappers";
+import type { EventModel, TaskEvent } from "../api/types";
 
-export interface UseRunEventStreamOptions {
+export interface RunEventStreamOptions {
   runId: string | null;
-  cursor: number;
+  initialCursor: number;
   active: boolean;
-  onEvent: (event: EventModel) => void;
-  onRun: (run: RunDetail) => void;
-  getRunStatus: () => Promise<RunDetail>;
-  fetchEvents: (afterId: number) => Promise<EventModel[]>;
+  onEvent: (event: TaskEvent) => void;
+  onClosed?: () => void;
 }
 
-export function useRunEventStream(options: UseRunEventStreamOptions): {
-  restart: () => void;
-} {
-  const optionsRef = useRef(options);
-  const abortRef = useRef<AbortController | null>(null);
-  const runIdRef = useRef(options.runId);
-  const cursorRef = useRef(options.cursor);
+/**
+ * Subscribe the selected run's SSE stream while active. Cursor persists for
+ * the same run across pause/resume; reconnect/backoff lives in events.ts.
+ */
+export function useRunEventStream({
+  runId,
+  initialCursor,
+  active,
+  onEvent,
+  onClosed,
+}: RunEventStreamOptions) {
+  const cursorRef = useRef(initialCursor);
+  const onEventRef = useRef(onEvent);
+  const onClosedRef = useRef(onClosed);
 
   useEffect(() => {
-    optionsRef.current = options;
-    runIdRef.current = options.runId;
-    cursorRef.current = options.cursor;
-  }, [options]);
+    onEventRef.current = onEvent;
+    onClosedRef.current = onClosed;
+  });
 
-  const start = useCallback((afterId: number) => {
-    abortRef.current?.abort();
-    const runId = runIdRef.current;
-    if (!runId) {
-      abortRef.current = null;
+  useEffect(() => {
+    cursorRef.current = initialCursor;
+    // Reset the cursor only when switching to another run.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runId]);
+
+  useEffect(() => {
+    if (!runId || !active) {
       return;
     }
     const controller = new AbortController();
-    abortRef.current = controller;
     void consumeRunEventStream({
       runId,
-      initialAfterId: afterId,
+      initialAfterId: cursorRef.current,
       signal: controller.signal,
-      onEvent: (event) => optionsRef.current.onEvent(event),
-      onStatus: (run) => optionsRef.current.onRun(run),
-      getRunStatus: () => optionsRef.current.getRunStatus(),
-      fetchEvents: (cursor) => optionsRef.current.fetchEvents(cursor),
-    }).catch(() => {
-      // The stream reports status through callbacks; surface errors there.
+      onEvent: (raw: EventModel) => {
+        cursorRef.current = Math.max(cursorRef.current, raw.id);
+        onEventRef.current(mapEvent(raw));
+      },
+      onStatus: () => onClosedRef.current?.(),
+      getRunStatus: async () => {
+        const run = await getRun(runId);
+        return { status: run.status };
+      },
+      fetchEvents: (afterId: number) => listRawEvents(runId, afterId, 500),
     });
-  }, []);
-
-  useEffect(() => {
-    if (!options.active || !options.runId) {
-      abortRef.current?.abort();
-      abortRef.current = null;
-      return;
-    }
-    start(cursorRef.current);
-    return () => {
-      abortRef.current?.abort();
-      abortRef.current = null;
-    };
-  }, [options.active, options.runId, start]);
-
-  const restart = useCallback(() => {
-    start(cursorRef.current);
-  }, [start]);
-
-  return { restart };
+    return () => controller.abort();
+  }, [runId, active]);
 }

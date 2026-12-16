@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from migration_agent.timeutil import iso_utc
 
 
 class BudgetRequest(BaseModel):
@@ -52,6 +54,42 @@ class TaskCreateRequest(BaseModel):
     scope_include: list[str] = Field(default_factory=list)
     scope_exclude: list[str] = Field(default_factory=list)
     core_files: list[str] = Field(default_factory=list)
+    source_commit: str | None = None
+
+
+class TaskDraftCreateRequest(TaskCreateRequest):
+    """Create a pending draft task without creating a run."""
+
+    title: str | None = Field(default=None, max_length=120)
+    description: str | None = Field(default=None, max_length=4000)
+
+
+class TaskDraftUpdateRequest(BaseModel):
+    """Partial draft update; omitted fields keep their stored values."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, max_length=120)
+    description: str | None = Field(default=None, max_length=4000)
+    source: str | None = None
+    acceptance: str | None = None
+    workspace_root: str | None = None
+    validation_mode: Literal["host", "docker"] | None = None
+    target_project: str | None = None
+    image: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._/:@-]*$",
+    )
+    timeout_seconds: float | None = Field(default=None, gt=0, le=7_200)
+    budget: BudgetRequest | None = None
+    max_context_files: int | None = Field(default=None, ge=1, le=500)
+    max_context_bytes: int | None = Field(default=None, ge=1, le=5_000_000)
+    model_name: str | None = None
+    scope_include: list[str] | None = None
+    scope_exclude: list[str] | None = None
+    core_files: list[str] | None = None
     source_commit: str | None = None
 
 
@@ -108,6 +146,7 @@ class RunDetail(BaseModel):
 
     id: str
     task_id: str
+    attempt: int = 1
     status: str
     stop_reason: str | None = None
     thread_id: str
@@ -120,6 +159,7 @@ class RunDetail(BaseModel):
     usage: dict[str, Any] | None = None
     recovery_attempts: int = 0
     recovery_not_before: str | None = None
+    pause_requested: bool = False
     source_unchanged: bool | None = None
     error_code: str | None = None
     error_message: str | None = None
@@ -185,6 +225,8 @@ class TaskModel(BaseModel):
 
     id: str
     status: str
+    title: str = ""
+    description: str | None = None
     source_path: str
     source_commit: str | None = None
     acceptance_path: str
@@ -219,6 +261,7 @@ class RunListItem(BaseModel):
     usage: dict[str, Any] | None = None
     recovery_attempts: int = 0
     recovery_not_before: str | None = None
+    pause_requested: bool = False
     source_unchanged: bool | None = None
     error_code: str | None = None
     error_message: str | None = None
@@ -232,6 +275,8 @@ class TaskListItem(BaseModel):
 
     id: str
     status: str
+    title: str = ""
+    description: str | None = None
     source_path: str
     acceptance_path: str
     validation_mode: str
@@ -275,14 +320,60 @@ class CancelResponse(BaseModel):
     cancelled: bool
 
 
+class PauseResponse(BaseModel):
+    """Result of a pause request."""
+
+    run_id: str
+    task_id: str
+    status: str
+    pause_requested: bool
+
+
+class ModelSettingsResponse(BaseModel):
+    """Effective model settings; the API key is only ever returned masked."""
+
+    configured: bool
+    source: Literal["settings", "env", "none"]
+    provider: str
+    base_url: str
+    model: str
+    api_key_hint: str
+    timeout_seconds: float
+    max_retries: int
+    updated_at: str | None = None
+
+
+class ModelSettingsUpdateRequest(BaseModel):
+    """Partial model override update; omitted or null fields stay unchanged."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str | None = None
+    base_url: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+    timeout_seconds: float | None = None
+    max_retries: int | None = None
+
+
+class ModelTestResponse(BaseModel):
+    """Result of a minimal model connection test."""
+
+    ok: bool = True
+    model: str
+    latency_ms: int
+
+
 def iso(value: datetime | None) -> str | None:
-    return value.isoformat() if value is not None else None
+    return iso_utc(value)
 
 
 def task_model(task: Any) -> TaskModel:
     return TaskModel(
         id=str(task.id),
         status=task.status,
+        title=getattr(task, "title", "") or "",
+        description=getattr(task, "description", None),
         source_path=task.source_path,
         source_commit=task.source_commit,
         acceptance_path=task.acceptance_path,
@@ -317,6 +408,7 @@ def run_list_item(run: Any) -> RunListItem:
         usage=run.usage,
         recovery_attempts=run.recovery_attempts,
         recovery_not_before=iso(run.recovery_not_before),
+        pause_requested=bool(getattr(run, "pause_requested", False)),
         source_unchanged=run.source_unchanged,
         error_code=run.error_code,
         error_message=run.error_message,
@@ -342,3 +434,66 @@ def artifact_model(artifact: Any) -> ArtifactModel:
         sha256=artifact.sha256,
         byte_count=artifact.byte_count,
     )
+
+
+class ChatMessageRequest(BaseModel):
+    """One user chat message; whitespace is stripped before validation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    content: str
+
+    @field_validator("content")
+    @classmethod
+    def validate_content(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not 1 <= len(cleaned) <= 4000:
+            raise ValueError("content must be between 1 and 4000 characters")
+        return cleaned
+
+
+class ChatMessageModel(BaseModel):
+    """One persisted chat message."""
+
+    id: int
+    task_id: str
+    role: Literal["user", "assistant"]
+    content: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: str | None = None
+
+
+class ChatMessageListResponse(BaseModel):
+    """Ascending page of chat messages."""
+
+    messages: list[ChatMessageModel] = Field(default_factory=list)
+    limit: int
+    before_id: int | None = None
+    has_more: bool = False
+
+
+class ReviewChangedFile(BaseModel):
+    """Per-file diff statistics in a review summary."""
+
+    path: str
+    additions: int
+    deletions: int
+
+
+class ReviewSummaryResponse(BaseModel):
+    """Summary used by the completion card and review overlay."""
+
+    run_id: str
+    task_id: str
+    status: str
+    stop_reason: str | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    source_unchanged: bool | None = None
+    finished_at: str | None = None
+    changed_files: list[ReviewChangedFile] = Field(default_factory=list)
+    total_additions: int = 0
+    total_deletions: int = 0
+    validation: dict[str, Any] | None = None
+    usage: dict[str, Any] | None = None
+    artifacts: list[ArtifactModel] = Field(default_factory=list)

@@ -24,4 +24,5 @@ self.MonacoEnvironment = {
   },
 };
 
+// Bundle Monaco locally: never fetch the editor from a CDN (offline-friendly).
 loader.config({ monaco });

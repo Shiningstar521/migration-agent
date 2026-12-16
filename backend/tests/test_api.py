@@ -11,6 +11,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -37,6 +38,7 @@ from migration_agent.storage import (
     open_database,
 )
 from migration_agent.storage.models import Base
+from migration_agent.timeutil import iso_utc
 
 
 class ScriptedModel:
@@ -352,6 +354,7 @@ def test_task_run_and_terminal_preflight_views(api_factory) -> None:
     assert run_response.status_code == 200, run_response.text
     run_body = run_response.json()
     assert run_body["run"]["id"] == run_id
+    assert run_body["run"]["attempt"] == 1
     assert run_body["run"]["status"] == "succeeded"
     assert run_body["task"]["status"] == "succeeded"
     assert run_body["events"]
@@ -1228,3 +1231,26 @@ def test_list_tasks_requires_token_when_configured(api_factory, monkeypatch) -> 
     authorized = harness.client.get("/tasks", headers={"Authorization": "Bearer secret-token"})
     assert authorized.status_code == 200
     assert authorized.json()["items"] == []
+
+
+def test_iso_utc_marks_naive_datetimes_as_utc() -> None:
+    assert iso_utc(None) is None
+    assert iso_utc(datetime(2026, 12, 16, 7, 15, 8)) == "2026-12-16T07:15:08+00:00"
+    aware = datetime(2026, 12, 16, 15, 15, 8, tzinfo=timezone(timedelta(hours=8)))
+    assert iso_utc(aware) == "2026-12-16T15:15:08+08:00"
+    assert iso_utc(datetime(2026, 12, 16, 7, 15, 8, tzinfo=UTC)).endswith("+00:00")
+
+
+def test_sqlite_timestamps_serialize_with_utc_offset(api_factory) -> None:
+    harness = api_factory([_plan_reply()])
+    started = harness.start()
+    harness.execute_start(started["run_id"])
+
+    task = harness.client.get(f"/tasks/{started['task_id']}").json()["task"]
+    assert task["created_at"].endswith("+00:00")
+    assert task["updated_at"].endswith("+00:00")
+
+    status = harness.client.get(f"/runs/{started['run_id']}/status").json()
+    assert status["run"]["created_at"].endswith("+00:00")
+    assert status["run"]["started_at"].endswith("+00:00")
+    assert status["events"][0]["created_at"].endswith("+00:00")

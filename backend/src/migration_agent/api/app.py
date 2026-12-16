@@ -27,6 +27,7 @@ def create_app(
     *,
     service: AgentService | None = None,
     dispatcher: JobDispatcher | None = None,
+    chat_model_factory=None,
 ) -> FastAPI:
     """Build the app without opening a database connection.
 
@@ -45,6 +46,7 @@ def create_app(
     app.state.service = service
     app.state.service_owned = False
     app.state.dispatcher = dispatcher
+    app.state.chat_model_factory = chat_model_factory
     app.state.database = None
     app.add_exception_handler(ApiError, api_error_handler)
     app.add_exception_handler(RequestValidationError, request_validation_error_handler)

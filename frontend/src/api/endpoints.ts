@@ -1,14 +1,36 @@
-import { apiBase, apiFetch, authHeaders, parseErrorResponse } from "./client";
+import { apiFetch, apiFetchBlob } from "./client";
+import { streamFetch } from "./events";
+import {
+  mapEvent,
+  mapModelSettings,
+  mapRun,
+  mapTask,
+  mapTaskSummary,
+} from "./mappers";
 import type {
   ArtifactListResponse,
   CancelResponse,
+  ChatMessageListResponse,
+  DraftPayload,
   EventListResponse,
+  ModelSettings,
+  ModelSettingsResponse,
+  ModelSettingsUpdateRequest,
+  ModelTestResponse,
+  PauseResponse,
+  PreflightResponse,
   QueuedResponse,
+  ReviewSummaryResponse,
+  Run,
   RunResultResponse,
   StatusResponse,
-  TaskCreateRequest,
+  TaskEvent,
   TaskListResponse,
+  TaskModel,
   TaskResponse,
+  TaskSummary,
+  TaskWorkspaceData,
+  EventModel,
 } from "./types";
 
 function idPart(value: string): string {
@@ -23,33 +45,72 @@ function jsonRequest(method: string, body?: unknown): RequestInit {
   };
 }
 
-export function listTasks(limit = 50, offset = 0): Promise<TaskListResponse> {
-  return apiFetch<TaskListResponse>(`/tasks?limit=${limit}&offset=${offset}`);
+export async function listTasks(limit = 50, offset = 0): Promise<TaskSummary[]> {
+  const response = await apiFetch<TaskListResponse>(`/tasks?limit=${limit}&offset=${offset}`);
+  return response.items.map(mapTaskSummary);
 }
 
-export function createTask(payload: TaskCreateRequest): Promise<QueuedResponse> {
-  return apiFetch<QueuedResponse>("/tasks", jsonRequest("POST", payload));
+export async function getTask(taskId: string): Promise<TaskWorkspaceData> {
+  const response = await apiFetch<TaskResponse>(`/tasks/${idPart(taskId)}`);
+  return {
+    task: mapTask(response.task),
+    runs: response.runs.map(mapRun),
+  };
 }
 
-export function getTask(taskId: string): Promise<TaskResponse> {
-  return apiFetch<TaskResponse>(`/tasks/${idPart(taskId)}`);
+export async function createDraft(payload: DraftPayload): Promise<TaskModel> {
+  return apiFetch<TaskModel>("/tasks/drafts", jsonRequest("POST", payload));
 }
 
-export function getRun(runId: string): Promise<StatusResponse> {
-  return apiFetch<StatusResponse>(`/runs/${idPart(runId)}`);
+export async function updateDraft(
+  taskId: string,
+  payload: DraftPayload | Partial<DraftPayload>,
+): Promise<TaskModel> {
+  return apiFetch<TaskModel>(`/tasks/${idPart(taskId)}`, jsonRequest("PATCH", payload));
 }
 
-export function listEvents(
+export async function deleteDraft(taskId: string): Promise<void> {
+  await apiFetch<void>(`/tasks/${idPart(taskId)}`, { method: "DELETE" });
+}
+
+export async function startDraft(taskId: string): Promise<QueuedResponse> {
+  return apiFetch<QueuedResponse>(`/tasks/${idPart(taskId)}/start`, { method: "POST" });
+}
+
+export async function getRun(runId: string): Promise<Run> {
+  const response = await apiFetch<StatusResponse>(`/runs/${idPart(runId)}`);
+  return mapRun(response.run);
+}
+
+export async function getPreflight(runId: string): Promise<PreflightResponse | null> {
+  const response = await apiFetch<StatusResponse>(`/runs/${idPart(runId)}/status?preflight=true`);
+  return response.preflight;
+}
+
+export async function listEvents(
   runId: string,
   afterId = 0,
-  limit = 200,
-): Promise<EventListResponse> {
-  return apiFetch<EventListResponse>(
+  limit = 1_000,
+): Promise<TaskEvent[]> {
+  const response = await apiFetch<EventListResponse>(
     `/runs/${idPart(runId)}/events?after_id=${afterId}&limit=${limit}`,
   );
+  return response.events.map(mapEvent);
 }
 
-export function confirmRun(
+/** Raw event DTOs for the SSE stream consumer (which owns framing). */
+export async function listRawEvents(
+  runId: string,
+  afterId = 0,
+  limit = 500,
+): Promise<EventModel[]> {
+  const response = await apiFetch<EventListResponse>(
+    `/runs/${idPart(runId)}/events?after_id=${afterId}&limit=${limit}`,
+  );
+  return response.events;
+}
+
+export async function confirmRun(
   runId: string,
   approved: boolean,
 ): Promise<QueuedResponse | RunResultResponse> {
@@ -59,36 +120,82 @@ export function confirmRun(
   );
 }
 
-export function cancelRun(runId: string): Promise<CancelResponse> {
-  return apiFetch<CancelResponse>(`/runs/${idPart(runId)}/cancel`, jsonRequest("POST"));
+export async function pauseRun(runId: string): Promise<PauseResponse> {
+  return apiFetch<PauseResponse>(`/runs/${idPart(runId)}/pause`, { method: "POST" });
 }
 
-export function resumeRun(runId: string): Promise<QueuedResponse> {
-  return apiFetch<QueuedResponse>(`/runs/${idPart(runId)}/resume`, jsonRequest("POST"));
+export async function resumeRun(runId: string): Promise<QueuedResponse> {
+  return apiFetch<QueuedResponse>(`/runs/${idPart(runId)}/resume`, { method: "POST" });
 }
 
-export function listArtifacts(runId: string): Promise<ArtifactListResponse> {
+export async function cancelRun(runId: string): Promise<CancelResponse> {
+  return apiFetch<CancelResponse>(`/runs/${idPart(runId)}/cancel`, { method: "POST" });
+}
+
+export async function listArtifacts(runId: string): Promise<ArtifactListResponse> {
   return apiFetch<ArtifactListResponse>(`/runs/${idPart(runId)}/artifacts`);
 }
 
-export async function downloadArtifact(runId: string, kind: string): Promise<Blob> {
-  const response = await fetch(
-    `${apiBase()}/runs/${idPart(runId)}/artifacts/${idPart(kind)}`,
-    { headers: authHeaders() },
-  );
-  if (!response.ok) {
-    const text = await response.text();
-    let body: unknown = text;
-    try {
-      body = text ? JSON.parse(text) : null;
-    } catch {
-      // Keep raw text for the generic error path.
-    }
-    throw parseErrorResponse(response.status, body);
+export async function listChatMessages(
+  taskId: string,
+  beforeId?: number,
+  limit = 50,
+): Promise<ChatMessageListResponse> {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (beforeId !== undefined) {
+    query.set("before_id", String(beforeId));
   }
-  return response.blob();
+  return apiFetch<ChatMessageListResponse>(`/tasks/${idPart(taskId)}/messages?${query.toString()}`);
 }
 
-export function eventStreamUrl(runId: string, afterId: number): string {
-  return `${apiBase()}/runs/${idPart(runId)}/events/stream?after_id=${afterId}`;
+export async function postChatMessage(
+  taskId: string,
+  content: string,
+  signal: AbortSignal,
+): Promise<Response> {
+  return streamFetch(
+    `/tasks/${idPart(taskId)}/messages`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content }),
+      signal,
+    },
+    fetch,
+  );
+}
+
+export async function getReviewSummary(runId: string): Promise<ReviewSummaryResponse> {
+  return apiFetch<ReviewSummaryResponse>(`/runs/${idPart(runId)}/review`);
+}
+
+export async function fetchArtifactBlob(runId: string, kind: string): Promise<Blob> {
+  return apiFetchBlob(`/runs/${idPart(runId)}/artifacts/${idPart(kind)}`);
+}
+
+export async function fetchArtifactText(runId: string, kind: string): Promise<string> {
+  const blob = await fetchArtifactBlob(runId, kind);
+  return blob.text();
+}
+
+export async function getModelSettings(): Promise<ModelSettings> {
+  return mapModelSettings(await apiFetch<ModelSettingsResponse>("/settings/model"));
+}
+
+export async function updateModelSettings(
+  payload: ModelSettingsUpdateRequest,
+): Promise<ModelSettings> {
+  return mapModelSettings(
+    await apiFetch<ModelSettingsResponse>("/settings/model", jsonRequest("PUT", payload)),
+  );
+}
+
+export async function deleteModelSettings(): Promise<void> {
+  await apiFetch<void>("/settings/model", { method: "DELETE" });
+}
+
+export async function testModelSettings(
+  payload: ModelSettingsUpdateRequest,
+): Promise<ModelTestResponse> {
+  return apiFetch<ModelTestResponse>("/settings/model/test", jsonRequest("POST", payload));
 }

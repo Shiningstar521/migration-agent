@@ -1,14 +1,17 @@
+/** HTTP contracts mirroring backend/src/migration_agent/api/schemas.py. */
 export type Status =
   | "pending"
   | "queued"
   | "running"
   | "awaiting_confirmation"
+  | "paused"
   | "interrupted"
   | "succeeded"
   | "failed"
   | "cancelled";
 
 export type RunStatus = Exclude<Status, "pending">;
+export type TaskStatus = Status;
 
 export interface EventModel {
   id: number;
@@ -36,45 +39,6 @@ export interface ValidationArtifact {
   [key: string]: unknown;
 }
 
-export interface Plan {
-  summary?: unknown;
-  files?: unknown;
-  steps?: unknown;
-  validation?: unknown;
-  risks?: unknown;
-  [key: string]: unknown;
-}
-
-export interface RunDetail {
-  id: string;
-  task_id: string;
-  status: RunStatus;
-  stop_reason: string | null;
-  thread_id: string;
-  workspace_path: string;
-  start_checkpoint: string | null;
-  result_checkpoint: string | null;
-  plan: Plan | null;
-  confirmation: string | null;
-  confirmed_at: string | null;
-  usage: Record<string, unknown> | null;
-  recovery_attempts: number;
-  recovery_not_before: string | null;
-  source_unchanged: boolean | null;
-  error_code: string | null;
-  error_message: string | null;
-  created_at: string | null;
-  started_at: string | null;
-  finished_at: string | null;
-}
-
-export interface TaskDetail {
-  id: string;
-  status: Status;
-  source_path: string;
-  acceptance_path: string;
-}
-
 export interface BudgetRequest {
   max_model_calls: number;
   max_tool_calls: number;
@@ -97,12 +61,14 @@ export interface RunConfig {
 
 export interface TaskModel {
   id: string;
-  status: Status;
+  status: TaskStatus;
+  title: string;
+  description: string | null;
   source_path: string;
   source_commit: string | null;
   acceptance_path: string;
   target_project: string | null;
-  validation_mode: string;
+  validation_mode: "host" | "docker";
   image: string | null;
   workspace_root: string;
   scope_include: string[];
@@ -126,16 +92,24 @@ export interface RunListItem {
   stop_reason: string | null;
   confirmation: string | null;
   confirmed_at: string | null;
-  plan: Plan | null;
+  plan: Record<string, unknown> | null;
   usage: Record<string, unknown> | null;
   recovery_attempts: number;
   recovery_not_before: string | null;
+  pause_requested: boolean;
   source_unchanged: boolean | null;
   error_code: string | null;
   error_message: string | null;
   created_at: string | null;
   started_at: string | null;
   finished_at: string | null;
+}
+
+export interface TaskDetail {
+  id: string;
+  status: TaskStatus;
+  source_path: string;
+  acceptance_path: string;
 }
 
 export interface TaskResponse {
@@ -145,10 +119,12 @@ export interface TaskResponse {
 
 export interface TaskListItem {
   id: string;
-  status: Status;
+  status: TaskStatus;
+  title: string;
+  description: string | null;
   source_path: string;
   acceptance_path: string;
-  validation_mode: string;
+  validation_mode: "host" | "docker";
   created_at: string | null;
   updated_at: string | null;
   latest_run: RunListItem | null;
@@ -161,11 +137,32 @@ export interface TaskListResponse {
 }
 
 export interface StatusResponse {
-  run: RunDetail;
+  run: RunListItem;
   task: TaskDetail;
   events: EventModel[];
   artifacts: ArtifactModel[];
-  preflight: Record<string, unknown> | null;
+  preflight: PreflightResponse | null;
+}
+
+export interface PreflightResponse {
+  schema_version: number;
+  run_id: string;
+  task_id: string;
+  status: string;
+  resumable: boolean;
+  required_action: string;
+  checks: { name?: string; ok?: boolean; detail?: unknown; [key: string]: unknown }[];
+  errors: string[];
+  repair_actions: string[];
+  graph: Record<string, unknown> | null;
+}
+
+export interface EventListResponse {
+  events: EventModel[];
+}
+
+export interface ArtifactListResponse {
+  artifacts: ArtifactModel[];
 }
 
 export interface QueuedResponse {
@@ -183,11 +180,10 @@ export interface RunResultResponse {
   thread_id: string;
   status: Status;
   stop_reason: string | null;
-  plan: Plan | null;
+  plan: Record<string, unknown> | null;
   confirmed: boolean;
   validation: ValidationArtifact | null;
   changed_files: string[];
-  diff: string | null;
   usage: Record<string, unknown>;
   source_unchanged: boolean | null;
   error: string | null;
@@ -201,15 +197,89 @@ export interface CancelResponse {
   cancelled: boolean;
 }
 
-export interface ArtifactListResponse {
+export interface PauseResponse {
+  run_id: string;
+  task_id: string;
+  status: RunStatus;
+  pause_requested: boolean;
+}
+
+export interface ModelSettingsResponse {
+  configured: boolean;
+  source: "settings" | "env" | "none";
+  provider: string;
+  base_url: string;
+  model: string;
+  api_key_hint: string;
+  timeout_seconds: number;
+  max_retries: number;
+  updated_at: string | null;
+}
+
+export interface ModelSettingsUpdateRequest {
+  provider?: string;
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+  timeout_seconds?: number;
+  max_retries?: number;
+}
+
+export interface ModelTestResponse {
+  ok: boolean;
+  model: string;
+  latency_ms: number;
+}
+
+export interface ChatMessageModel {
+  id: number;
+  task_id: string;
+  role: "user" | "assistant";
+  content: string;
+  metadata: Record<string, unknown>;
+  created_at: string | null;
+}
+
+export interface ChatMessageListResponse {
+  messages: ChatMessageModel[];
+  limit: number;
+  before_id: number | null;
+  has_more: boolean;
+}
+
+export interface ReviewChangedFile {
+  path: string;
+  additions: number;
+  deletions: number;
+}
+
+export interface ReviewSummaryResponse {
+  run_id: string;
+  task_id: string;
+  status: string;
+  stop_reason: string | null;
+  error_code: string | null;
+  error_message: string | null;
+  source_unchanged: boolean | null;
+  finished_at: string | null;
+  changed_files: ReviewChangedFile[];
+  total_additions: number;
+  total_deletions: number;
+  validation: ValidationArtifact | null;
+  usage: Record<string, unknown> | null;
   artifacts: ArtifactModel[];
 }
 
-export interface EventListResponse {
-  events: EventModel[];
+export interface FileSnapshotArtifact {
+  schema_version: number;
+  files: Record<string, string>;
+  contents: Record<string, string>;
 }
 
-export interface TaskCreateRequest {
+/** Draft / start request payload (snake_case, matching the API). */
+export interface DraftPayload {
+  title?: string;
+  description?: string;
   source: string;
   acceptance: string;
   workspace_root: string;
@@ -227,23 +297,129 @@ export interface TaskCreateRequest {
   source_commit?: string | null;
 }
 
-export interface FileSnapshotArtifact {
-  schema_version: number;
-  files: Record<string, string>;
-  contents: Record<string, string>;
+/* ------------------------------------------------------------------ views */
+
+export interface PlanStep {
+  title: string;
+  detail: string;
 }
 
-export interface ResultArtifact {
-  schema_version?: number;
-  status?: string;
-  stop_reason?: string | null;
-  validation?: ValidationArtifact | null;
-  changed_files?: string[];
-  diff?: string | null;
-  usage?: Record<string, unknown>;
-  source_unchanged?: boolean | null;
-  error?: string | null;
-  plan?: Plan | null;
-  confirmation?: string | null;
-  [key: string]: unknown;
+export interface Plan {
+  summary: string;
+  steps: PlanStep[];
+  files: string[];
+  validation: string;
+  risks: string[];
+}
+
+export interface RunUsage {
+  modelCalls: number;
+  toolCalls: number;
+  totalTokens: number;
+  maxModelCalls: number;
+  maxToolCalls: number;
+  maxTokens: number;
+}
+
+export interface Run {
+  id: string;
+  taskId: string;
+  attempt: number;
+  status: RunStatus;
+  stopReason: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  pauseRequested: boolean;
+  confirmation: string | null;
+  plan: Plan | null;
+  usage: RunUsage | null;
+  sourceUnchanged: boolean | null;
+  createdAt: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface TaskEvent {
+  id: number;
+  type: string;
+  at: string;
+  summary: string;
+  payload: Record<string, unknown>;
+}
+
+export interface ChatMessage {
+  id: string;
+  serverId?: number;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: string;
+  streaming?: boolean;
+  aborted?: boolean;
+}
+
+export interface Budget extends BudgetRequest {}
+
+export interface Task {
+  id: string;
+  title: string;
+  description: string | null;
+  status: TaskStatus;
+  updatedAt: string;
+  source: string;
+  acceptance: string;
+  workspaceRoot: string;
+  validationMode: "host" | "docker";
+  targetProject: string | null;
+  modelName: string | null;
+  image: string | null;
+  timeoutSeconds: number;
+  maxContextFiles: number;
+  maxContextBytes: number;
+  sourceCommit: string | null;
+  scopeInclude: string[];
+  scopeExclude: string[];
+  coreFiles: string[];
+  budget: Budget;
+}
+
+export interface TaskSummary {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  updatedAt: string;
+  latestRunStatus: RunStatus | null;
+}
+
+export interface TaskWorkspaceData {
+  task: Task;
+  runs: Run[];
+}
+
+export interface ModelSettings {
+  configured: boolean;
+  source: "settings" | "env" | "none";
+  provider: string;
+  baseUrl: string;
+  model: string;
+  apiKeyHint: string;
+  timeoutSeconds: number;
+  maxRetries: number;
+  updatedAt: string | null;
+}
+
+export interface ReviewFileView {
+  path: string;
+  oldPath: string;
+  status: "M" | "A" | "D";
+  patch: string;
+  original: string;
+  modified: string | null;
+  error: string | null;
+}
+
+export interface ReviewData {
+  summary: ReviewSummaryResponse;
+  files: ReviewFileView[];
+  validation: ValidationArtifact | null;
+  warnings: string[];
 }

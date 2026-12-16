@@ -36,7 +36,7 @@ export default defineConfig({
   webServer: [
     {
       cwd: backendRoot,
-      command: `uv run --locked python scripts/frontend_e2e_server.py serve --port 8765 --work-dir "${workDir}"`,
+      command: `uv run --locked python scripts/frontend_e2e_server.py serve --port 8765 --work-dir "${workDir}" --model-delay 0.6`,
       url: "http://127.0.0.1:8765/openapi.json",
       timeout: 120_000,
       reuseExistingServer: false,

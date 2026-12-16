@@ -15,21 +15,32 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from fastapi.responses import FileResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from migration_agent.api import service_adapter as adapter
-from migration_agent.api.deps import DispatcherDep, ServiceDep
+from migration_agent.api.deps import ChatServiceDep, DispatcherDep, ServiceDep
 from migration_agent.api.schemas import (
     ArtifactListResponse,
     CancelResponse,
+    ChatMessageListResponse,
+    ChatMessageRequest,
     ConfirmRequest,
     EventListResponse,
     EventModel,
+    ModelSettingsResponse,
+    ModelSettingsUpdateRequest,
+    ModelTestResponse,
+    PauseResponse,
     QueuedResponse,
+    ReviewSummaryResponse,
     RunResultResponse,
     StatusResponse,
     TaskCreateRequest,
+    TaskDraftCreateRequest,
+    TaskDraftUpdateRequest,
     TaskListResponse,
+    TaskModel,
     TaskResponse,
 )
 from migration_agent.api.security import require_auth
@@ -51,6 +62,47 @@ def create_task(
     """
 
     return adapter.start_task(service, request, dispatcher)
+
+
+@router.post(
+    "/tasks/drafts",
+    response_model=TaskModel,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_draft_response(
+    request: TaskDraftCreateRequest,
+    service: ServiceDep,
+) -> TaskModel:
+    """Persist a pending draft task without creating a run or dispatching."""
+    return adapter.create_draft(service, request)
+
+
+@router.patch("/tasks/{task_id}", response_model=TaskModel)
+def update_draft_response(
+    task_id: UUID,
+    request: TaskDraftUpdateRequest,
+    service: ServiceDep,
+) -> TaskModel:
+    return adapter.update_draft(service, task_id, request)
+
+
+@router.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_draft_response(task_id: UUID, service: ServiceDep) -> Response:
+    adapter.delete_draft(service, task_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/tasks/{task_id}/start",
+    response_model=QueuedResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def start_draft_response(
+    task_id: UUID,
+    service: ServiceDep,
+    dispatcher: DispatcherDep,
+) -> QueuedResponse:
+    return adapter.start_draft(service, task_id, dispatcher)
 
 
 @router.get("/tasks", response_model=TaskListResponse)
@@ -240,6 +292,18 @@ def confirm_run(
     return result
 
 
+@router.post("/runs/{run_id}/pause", response_model=PauseResponse)
+def pause_run(
+    run_id: UUID,
+    service: ServiceDep,
+    response: Response,
+) -> PauseResponse:
+    """Request a cooperative pause for a running run (idempotent)."""
+    result, created = adapter.pause_run(service, run_id)
+    response.status_code = status.HTTP_202_ACCEPTED if created else status.HTTP_200_OK
+    return result
+
+
 @router.post("/runs/{run_id}/cancel", response_model=CancelResponse)
 def cancel_run(run_id: UUID, service: ServiceDep) -> CancelResponse:
     """Request cancellation of the task that owns this run.
@@ -252,3 +316,64 @@ def cancel_run(run_id: UUID, service: ServiceDep) -> CancelResponse:
     """
 
     return adapter.cancel_run(service, run_id)
+
+
+@router.get("/settings/model", response_model=ModelSettingsResponse)
+def read_model_settings(service: ServiceDep) -> ModelSettingsResponse:
+    return adapter.get_model_settings(service)
+
+
+@router.put("/settings/model", response_model=ModelSettingsResponse)
+def write_model_settings(
+    request: ModelSettingsUpdateRequest,
+    service: ServiceDep,
+) -> ModelSettingsResponse:
+    return adapter.update_model_settings(service, request)
+
+
+@router.delete("/settings/model", status_code=status.HTTP_204_NO_CONTENT)
+def remove_model_settings(service: ServiceDep) -> Response:
+    adapter.delete_model_settings(service)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/settings/model/test", response_model=ModelTestResponse)
+def test_model_settings_endpoint(
+    request: ModelSettingsUpdateRequest,
+    service: ServiceDep,
+) -> ModelTestResponse:
+    return adapter.test_model_settings(service, request)
+
+
+@router.get("/tasks/{task_id}/messages", response_model=ChatMessageListResponse)
+def read_chat_messages(
+    task_id: UUID,
+    service: ServiceDep,
+    before_id: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> ChatMessageListResponse:
+    return adapter.list_chat_messages(service, task_id, before_id=before_id, limit=limit)
+
+
+@router.post("/tasks/{task_id}/messages")
+def post_chat_message(
+    task_id: UUID,
+    request: ChatMessageRequest,
+    chat_service: ChatServiceDep,
+):
+    session = adapter.prepare_chat_session(chat_service, task_id, request)
+    return StreamingResponse(
+        adapter.chat_event_stream(session),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+        background=BackgroundTask(session.release),
+    )
+
+
+@router.get("/runs/{run_id}/review", response_model=ReviewSummaryResponse)
+def read_run_review(run_id: UUID, service: ServiceDep) -> ReviewSummaryResponse:
+    return adapter.review_summary(service, run_id)

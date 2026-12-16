@@ -3,81 +3,64 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApiClientError,
   apiFetch,
-  getToken,
+  authHeaders,
   parseErrorResponse,
-  setToken,
 } from "../../src/api/client";
+import { errorMessage } from "../../src/lib/api";
+import { clearToken, getToken, setToken } from "../../src/lib/token";
 
-afterEach(() => {
-  sessionStorage.clear();
-  vi.unstubAllGlobals();
-});
+describe("api client auth & errors", () => {
+  afterEach(() => {
+    clearToken();
+    vi.restoreAllMocks();
+  });
 
-describe("parseErrorResponse", () => {
-  it("parses the unified error envelope", () => {
-    const err = parseErrorResponse(409, {
-      error: { code: "run_not_resumable", message: "not resumable" },
+  it("attaches the bearer token only when configured, and clears it", () => {
+    expect(authHeaders().has("Authorization")).toBe(false);
+    setToken("secret-token");
+    expect(getToken()).toBe("secret-token");
+    expect(authHeaders().get("Authorization")).toBe("Bearer secret-token");
+    clearToken();
+    expect(getToken()).toBeNull();
+    expect(authHeaders().has("Authorization")).toBe(false);
+  });
+
+  it("sends Authorization and JSON on apiFetch and handles 204", async () => {
+    setToken("tok");
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+    const result = await apiFetch<void>("/tasks/x", { method: "DELETE" }, fetchMock as unknown as typeof fetch);
+    expect(result).toBeUndefined();
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/tasks/x");
+    expect((init.headers as Headers).get("Authorization")).toBe("Bearer tok");
+  });
+
+  it("parses error detail reason and maps 401 to the inline token prompt", async () => {
+    const failed = parseErrorResponse(400, {
+      error: {
+        code: "model_test_failed",
+        message: "model connection test failed: invalid_key",
+        detail: { reason: "invalid_key" },
+      },
     });
-    expect(err).toBeInstanceOf(ApiClientError);
-    expect(err.status).toBe(409);
-    expect(err.code).toBe("run_not_resumable");
-    expect(err.message).toBe("not resumable");
+    expect(failed.code).toBe("model_test_failed");
+    expect(failed.detail).toEqual({ reason: "invalid_key" });
+
+    const unauthorized = new ApiClientError(401, "unauthorized", "missing bearer token");
+    expect(errorMessage(unauthorized, "fallback")).toBe("访问令牌无效或未配置");
+    expect(errorMessage(new Error("boom"), "fallback")).toBe("boom");
   });
 
-  it("falls back to FastAPI detail arrays", () => {
-    const err = parseErrorResponse(422, {
-      detail: [{ loc: ["body", "image"], msg: "invalid" }],
-    });
-    expect(err.code).toBe("invalid_request");
-    expect(err.message).toContain("body.image");
+  it("throws ApiClientError with parsed body for non-ok responses", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: { code: "task_not_found", message: "task not found" } }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    await expect(
+      apiFetch("/tasks/missing", {}, fetchMock as unknown as typeof fetch),
+    ).rejects.toMatchObject({ status: 404, code: "task_not_found" });
   });
-
-  it("uses a generic fallback for unknown bodies", () => {
-    const err = parseErrorResponse(500, "oops");
-    expect(err.code).toBe("http_error");
-    expect(err.message).toContain("500");
-  });
-});
-
-it("sends the session token and parses JSON", async () => {
-  setToken("secret");
-  expect(getToken()).toBe("secret");
-  const fetchMock = vi.fn().mockResolvedValue(
-    new Response(JSON.stringify({ ok: true }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    }),
-  );
-  const result = await apiFetch<{ ok: boolean }>(
-    "/tasks",
-    {},
-    fetchMock as unknown as typeof fetch,
-  );
-  expect(result.ok).toBe(true);
-  const init = fetchMock.mock.calls[0][1] as RequestInit;
-  expect(new Headers(init.headers).get("Authorization")).toBe("Bearer secret");
-  setToken(null);
-  expect(getToken()).toBeNull();
-});
-
-it("throws ApiClientError with the unified body", async () => {
-  const fetchMock = vi.fn().mockResolvedValue(
-    new Response(
-      JSON.stringify({
-        error: { code: "path_not_allowed", message: "source is outside the allowed roots" },
-      }),
-      { status: 422 },
-    ),
-  );
-  await expect(
-    apiFetch("/tasks", { method: "POST" }, fetchMock as unknown as typeof fetch),
-  ).rejects.toMatchObject({
-    status: 422,
-    code: "path_not_allowed",
-  });
-});
-
-it("treats whitespace-only tokens as absent", () => {
-  setToken("   ");
-  expect(getToken()).toBeNull();
 });

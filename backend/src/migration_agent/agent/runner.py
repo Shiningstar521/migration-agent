@@ -67,16 +67,18 @@ class AgentRunConfig:
     scope_exclude: tuple[str, ...] = ()
     core_files: tuple[str, ...] = ()
     source_commit: str | None = None
+    require_existing: bool = True
 
     def __post_init__(self) -> None:
         if self.validation_mode not in {"host", "docker"}:
             raise ValueError("validation_mode must be 'host' or 'docker'.")
         if self.validation_mode == "host" and self.target_project is None:
             raise ValueError("host validation needs target_project.")
-        if not self.acceptance.is_file():
-            raise ValueError(f"acceptance contract does not exist: {self.acceptance}")
-        if not self.source.is_dir():
-            raise ValueError(f"source directory does not exist: {self.source}")
+        if self.require_existing:
+            if not self.acceptance.is_file():
+                raise ValueError(f"acceptance contract does not exist: {self.acceptance}")
+            if not self.source.is_dir():
+                raise ValueError(f"source directory does not exist: {self.source}")
         try:
             TaskScope(self.scope_include, self.scope_exclude)
         except ScopeError as error:

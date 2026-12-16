@@ -1,257 +1,292 @@
-import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Collapse, Form, Input, Select } from "antd";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { useState } from "react";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
+import { AlertCircle, Settings2 } from "lucide-react";
 
-import { createTask, getTask } from "../api/endpoints";
-import { TaskAdvancedFields } from "../components/TaskAdvancedFields";
+import { createDraft, deleteDraft, updateDraft } from "../api/endpoints";
+import type { Budget } from "../api/types";
+import { DeleteDraftModal } from "../components/task/DeleteDraftModal";
+import { TaskCreateForm } from "../components/task/TaskCreateForm";
+import { Alert, Button, Spinner } from "../components/ui";
+import { useModelSettings } from "../hooks/useModelSettings";
+import { errorMessage, isUnauthorized } from "../lib/api";
 import {
-  DEFAULT_TASK_FORM,
-  formValuesFromTask,
-  toTaskCreateRequest,
+  draftPayloadFromForm,
+  validateTaskFormNumbers,
   type TaskFormValues,
-} from "../utils/taskForm";
-import "./TaskCreatePage.css";
-
-function messageOf(error: unknown, fallback: string): string {
-  return error instanceof Error ? error.message : fallback;
-}
+} from "../lib/taskForm";
+import { requestOpenAccessTokenDialog } from "../lib/token";
+import { useTaskCreateInitial } from "../hooks/useTaskCreateInitial";
+import { useWorkspaceChrome } from "../components/layout/WorkspaceLayout";
 
 export function TaskCreatePage() {
-  const [form] = Form.useForm<TaskFormValues>();
   const navigate = useNavigate();
+  const location = useLocation();
+  const { taskId } = useParams();
   const [searchParams] = useSearchParams();
-  const fromTaskId = searchParams.get("from");
+  const { configured, modelName, status: modelStatus, refresh: refreshModelSettings } = useModelSettings();
+  const { refreshTasks } = useWorkspaceChrome();
+  const editing = Boolean(taskId);
+  const fromId = searchParams.get("from");
+  const hasRetryReason = searchParams.has("retryReason");
+  const retryReason = searchParams.get("retryReason") ?? "";
+
+  const {
+    loaded,
+    loadError,
+    form,
+    setForm,
+    notice,
+    highlightField,
+    advancedOpen,
+    setAdvancedOpen,
+  } = useTaskCreateInitial({
+    editing,
+    taskId,
+    fromId,
+    hasRetryReason,
+    retryReason,
+    locationKey: location.key,
+    navigate,
+  });
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [prefillError, setPrefillError] = useState<string | null>(null);
-  const busyRef = useRef(false);
+  const modelLoading = modelStatus === "loading";
+  const modelLoadFailed = modelStatus === "error";
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!fromTaskId) {
+  const set = <K extends keyof TaskFormValues>(key: K, value: TaskFormValues[K]) => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const setBudget = (key: keyof Budget, raw: string) => {
+    const value = Number(raw);
+    setForm((prev) => ({
+      ...prev,
+      budget: { ...prev.budget, [key]: Number.isFinite(value) ? value : 0 },
+    }));
+  };
+
+  const handleSubmit = async () => {
+    if (submitting) {
       return;
     }
-    let active = true;
-    getTask(fromTaskId)
-      .then((response) => {
-        if (!active) {
-          return;
-        }
-        form.setFieldsValue(formValuesFromTask(response));
-        setPrefillError(null);
-      })
-      .catch((error: unknown) => {
-        if (!active) {
-          return;
-        }
-        setPrefillError(messageOf(error, "无法加载原任务配置"));
-      });
-    return () => {
-      active = false;
-    };
-  }, [form, fromTaskId]);
-
-  const submit = async (values: TaskFormValues) => {
-    if (busyRef.current) {
+    const nextErrors: Record<string, string> = {};
+    if (!form.source.trim()) {
+      nextErrors.source = "请填写来源仓库路径";
+    }
+    if (!form.acceptance.trim()) {
+      nextErrors.acceptance = "请填写验收契约路径";
+    }
+    const numericErrors = validateTaskFormNumbers(form);
+    Object.assign(nextErrors, numericErrors);
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) {
+      if (Object.keys(numericErrors).length > 0) {
+        setAdvancedOpen(true);
+      }
+      setFormError("请修正表单中的错误后再提交。");
       return;
     }
-    busyRef.current = true;
+    if (!editing && !configured) {
+      return;
+    }
     setSubmitting(true);
-    setSubmitError(null);
+    setFormError(null);
+    setAuthError(false);
     try {
-      const body = await createTask(toTaskCreateRequest(values));
-      navigate(`/tasks/${body.task_id}`);
-    } catch (error) {
-      setSubmitError(messageOf(error, "提交任务失败"));
+      const payload = draftPayloadFromForm(form);
+      if (editing && taskId) {
+        await updateDraft(taskId, payload);
+        await refreshTasks();
+        navigate(`/app/tasks/${taskId}`);
+      } else {
+        const created = await createDraft(payload);
+        await refreshTasks();
+        navigate(`/app/tasks/${created.id}`);
+      }
+    } catch (caught) {
+      if (isUnauthorized(caught)) {
+        setAuthError(true);
+      }
+      setFormError(errorMessage(caught, editing ? "保存草稿失败" : "创建任务失败"));
     } finally {
-      busyRef.current = false;
       setSubmitting(false);
     }
   };
 
+  const handleDelete = async () => {
+    if (!taskId || deleting) {
+      return;
+    }
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteDraft(taskId);
+      await refreshTasks();
+      setConfirmDelete(false);
+      navigate("/app");
+    } catch (caught) {
+      if ((caught as { status?: number })?.status === 404) {
+        await refreshTasks();
+        setConfirmDelete(false);
+        navigate("/app");
+        return;
+      }
+      if ((caught as { code?: string })?.code === "task_not_deletable") {
+        setDeleteError("该任务已开始或已完成，无法删除。");
+      } else {
+        setDeleteError(errorMessage(caught, "删除草稿失败"));
+      }
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  if (!loaded) {
+    return (
+      <div className="flex h-full items-center justify-center gap-2 text-sm text-ink3">
+        <Spinner /> 加载任务配置…
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+        <Alert tone="danger" className="max-w-md">
+          {loadError}
+        </Alert>
+        <Button variant="primary" onClick={() => navigate("/app")}>
+          返回工作区
+        </Button>
+      </div>
+    );
+  }
+
   return (
-    <section className="page create-page page-enter" aria-labelledby="create-title">
-      <header className="page-header">
-        <div>
-          <p className="page-kicker">
-            <span className="page-kicker__index">02</span>
-            New migration run
-          </p>
-          <h1 id="create-title" className="page-title">
-            新建迁移任务
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-[760px] px-4 py-6 sm:px-6 sm:py-8">
+        <div className="mb-5">
+          <h1 className="text-[28px] font-semibold leading-tight tracking-tight text-ink">
+            {editing ? "编辑草稿任务" : "新建迁移任务"}
           </h1>
-          <p className="page-lead">
-            固定一次 Pydantic V1 → V2 迁移的仓库来源、独立验收契约与调用预算。
-            提交后任务进入队列，由 worker 接管执行。
+          <p className="mt-1.5 text-[13px] text-ink2">
+            {editing
+              ? "修改草稿配置并保存；保存后不会自动执行，仍需在任务页点击「开始任务」。"
+              : "填写任务配置并保存为草稿；创建后不会立即执行，需要在任务页点击「开始任务」。"}
           </p>
         </div>
-        <dl className="page-meta" aria-label="表单说明">
-          <div className="page-meta__row">
-            <dt className="page-meta__label">Execution</dt>
-            <dd className="page-meta__value">WORKER</dd>
-          </div>
-          <div className="page-meta__row">
-            <dt className="page-meta__label">Defaults</dt>
-            <dd className="page-meta__value">12 CALLS</dd>
-          </div>
-          <div className="page-meta__row">
-            <dt className="page-meta__label">Source</dt>
-            <dd className="page-meta__value">READ ONLY</dd>
-          </div>
-        </dl>
-      </header>
 
-      <div className="create-layout">
-        <Form<TaskFormValues>
+        {modelLoadFailed && !configured ? (
+          <div
+            role="alert"
+            className="mb-5 flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 border-l-4 border-l-warning bg-warning-soft px-4 py-3 text-[13px] font-medium leading-5 text-warning"
+          >
+            <AlertCircle size={17} className="shrink-0" />
+            <span className="min-w-0 flex-1">
+              模型配置加载失败，暂时无法确认模型是否已配置，请重试或前往模型设置。
+            </span>
+            <div className="flex shrink-0 flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void refreshModelSettings()}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-warning/30 bg-surface px-3 py-1.5 text-[12px] font-medium text-warning transition-colors hover:bg-warning-soft"
+              >
+                重试
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate("/app/settings/model")}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-warning/30 bg-surface px-3 py-1.5 text-[12px] font-medium text-warning transition-colors hover:bg-warning-soft"
+              >
+                <Settings2 size={13} />
+                去设置模型
+              </button>
+            </div>
+          </div>
+        ) : !configured && !modelLoading ? (
+          <div
+            role="alert"
+            className="mb-5 flex flex-wrap items-center gap-3 rounded-xl border border-danger/40 border-l-4 border-l-danger bg-danger-soft px-4 py-3 text-[13px] font-medium leading-5 text-danger"
+          >
+            <AlertCircle size={17} className="shrink-0" />
+            <span className="min-w-0 flex-1">
+              {editing
+                ? "尚未配置模型，保存草稿后仍需完成模型设置才能开始任务。"
+                : "尚未配置模型，请先完成模型设置后再创建任务。"}
+            </span>
+            <button
+              type="button"
+              onClick={() => navigate("/app/settings/model")}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-danger/30 bg-surface px-3 py-1.5 text-[12px] font-medium text-danger transition-colors hover:bg-danger-soft"
+            >
+              <Settings2 size={13} />
+              去设置模型
+            </button>
+          </div>
+        ) : null}
+
+        {notice ? (
+          <Alert tone={notice.tone} className="mb-5">
+            {notice.message}
+          </Alert>
+        ) : null}
+
+        {formError ? (
+          <Alert
+            tone="danger"
+            className="mb-5"
+            action={
+              authError ? (
+                <Button variant="secondary" size="sm" onClick={requestOpenAccessTokenDialog}>
+                  配置访问令牌
+                </Button>
+              ) : null
+            }
+          >
+            {formError}
+          </Alert>
+        ) : null}
+
+        <TaskCreateForm
           form={form}
-          layout="vertical"
-          className="create-form"
-          initialValues={DEFAULT_TASK_FORM}
-          onFinish={(values) => void submit(values)}
-          aria-label="新建迁移任务表单"
-        >
-          {prefillError ? (
-            <Alert
-              className="create-alert"
-              type="warning"
-              showIcon={false}
-              title="无法预填原任务配置"
-              description={`${prefillError}；可以继续手动填写并提交。`}
-            />
-          ) : null}
-
-          <section className="form-section" aria-labelledby="create-basics">
-            <div className="form-section__heading">
-              <span className="form-section__index mono">A</span>
-              <h2 id="create-basics" className="form-section__title">
-                基本信息
-              </h2>
-            </div>
-            <Form.Item
-              label="来源仓库路径"
-              name="source"
-              rules={[
-                { required: true, whitespace: true, message: "请填写来源仓库路径" },
-              ]}
-            >
-              <Input
-                className="mono-input"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="/path/to/repository…"
-              />
-            </Form.Item>
-            <Form.Item
-              label="验收契约路径"
-              name="acceptance"
-              rules={[
-                { required: true, whitespace: true, message: "请填写验收契约路径" },
-              ]}
-            >
-              <Input
-                className="mono-input"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="/path/to/test_contract.py…"
-              />
-            </Form.Item>
-            <div className="create-form__grid">
-              <Form.Item label="工作区根目录" name="workspace_root">
-                <Input
-                  className="mono-input"
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder="work/agent-tasks…"
-                />
-              </Form.Item>
-              <Form.Item label="验证模式" name="validation_mode">
-                <Select
-                  options={[
-                    { value: "host", label: "host · 本机子进程" },
-                    { value: "docker", label: "docker · 容器隔离" },
-                  ]}
-                />
-              </Form.Item>
-            </div>
-            <Form.Item label="目标环境路径（可选）" name="target_project">
-              <Input
-                className="mono-input"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="/path/to/target-environment…"
-              />
-            </Form.Item>
-          </section>
-
-          <Collapse
-            className="create-advanced"
-            items={[
-              {
-                key: "advanced",
-                label: (
-                  <span className="create-advanced__label">
-                    高级配置 <span className="mono">· 预算、范围与镜像</span>
-                  </span>
-                ),
-                children: <TaskAdvancedFields />,
-              },
-            ]}
-          />
-
-          {submitError ? (
-            <Alert
-              className="create-alert"
-              type="error"
-              showIcon={false}
-              title="提交失败"
-              description={submitError}
-            />
-          ) : null}
-
-          <div className="create-actions">
-            <Button
-              htmlType="submit"
-              type="primary"
-              autoInsertSpace={false}
-              disabled={submitting}
-            >
-              {submitting ? "正在入队…" : "提交迁移任务"}
-            </Button>
-            <Link className="text-link" to="/tasks">
-              返回任务列表
-            </Link>
-          </div>
-        </Form>
-
-        <aside className="create-aside" aria-label="提交前检查">
-          <h2 className="create-aside__title">提交前检查</h2>
-          <ol className="create-aside__list">
-            <li>
-              <span className="create-aside__index mono">01</span>
-              <div>
-                <strong>源仓库只读</strong>
-                <p>所有修改只会发生在任务副本中，源目录保持不变。</p>
-              </div>
-            </li>
-            <li>
-              <span className="create-aside__index mono">02</span>
-              <div>
-                <strong>独立验收契约</strong>
-                <p>验收测试必须位于任务副本之外，页面不修改契约内容。</p>
-              </div>
-            </li>
-            <li>
-              <span className="create-aside__index mono">03</span>
-              <div>
-                <strong>人工确认计划</strong>
-                <p>模型提交计划后任务暂停，由你在详情页批准或拒绝。</p>
-              </div>
-            </li>
-          </ol>
-          <p className="create-aside__note mono">
-            API 不接受模型密钥或 base_url 覆盖。
-          </p>
-        </aside>
+          editing={editing}
+          configured={configured}
+          modelLoading={modelLoading}
+          modelError={modelLoadFailed}
+          modelName={modelName}
+          advancedOpen={advancedOpen}
+          highlightField={highlightField}
+          errors={errors}
+          submitting={submitting}
+          onAdvancedChange={setAdvancedOpen}
+          onChange={set}
+          onBudgetChange={setBudget}
+          onSubmit={() => void handleSubmit()}
+          onCancel={() => navigate(editing && taskId ? `/app/tasks/${taskId}` : "/app")}
+          onDelete={() => {
+            setDeleteError(null);
+            setConfirmDelete(true);
+          }}
+        />
       </div>
-    </section>
+
+      <DeleteDraftModal
+        open={confirmDelete}
+        deleting={deleting}
+        error={deleteError}
+        onClose={() => {
+          if (!deleting) {
+            setConfirmDelete(false);
+            setDeleteError(null);
+          }
+        }}
+        onConfirm={() => void handleDelete()}
+      />
+    </div>
   );
 }

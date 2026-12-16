@@ -14,7 +14,15 @@ from migration_agent.storage.errors import (
     NotFoundError,
     StorageError,
 )
-from migration_agent.storage.models import Artifact, Base, Event, Run, Task
+from migration_agent.storage.models import (
+    AppSettings,
+    Artifact,
+    Base,
+    ChatMessage,
+    Event,
+    Run,
+    Task,
+)
 from migration_agent.storage.repository import TaskRepository
 from migration_agent.storage.state import (
     ACTIVE_RUN_STATUSES,
@@ -29,8 +37,10 @@ from migration_agent.storage.state import (
 __all__ = [
     "ACTIVE_RUN_STATUSES",
     "TERMINAL_STATUSES",
+    "AppSettings",
     "Artifact",
     "Base",
+    "ChatMessage",
     "ConflictError",
     "Database",
     "DatabaseConfigError",

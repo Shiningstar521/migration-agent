@@ -12,6 +12,7 @@ class TaskStatus(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
     AWAITING_CONFIRMATION = "awaiting_confirmation"
+    PAUSED = "paused"
     INTERRUPTED = "interrupted"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
@@ -22,6 +23,7 @@ class RunStatus(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
     AWAITING_CONFIRMATION = "awaiting_confirmation"
+    PAUSED = "paused"
     INTERRUPTED = "interrupted"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
@@ -33,6 +35,7 @@ ACTIVE_RUN_STATUSES = frozenset(
         RunStatus.QUEUED.value,
         RunStatus.RUNNING.value,
         RunStatus.AWAITING_CONFIRMATION.value,
+        RunStatus.PAUSED.value,
     }
 )
 TERMINAL_STATUSES = frozenset(
@@ -45,11 +48,14 @@ TERMINAL_STATUSES = frozenset(
 
 _TASK_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
     TaskStatus.PENDING: frozenset({TaskStatus.QUEUED, TaskStatus.CANCELLED}),
-    TaskStatus.QUEUED: frozenset({TaskStatus.RUNNING, TaskStatus.CANCELLED}),
+    TaskStatus.QUEUED: frozenset(
+        {TaskStatus.RUNNING, TaskStatus.CANCELLED, TaskStatus.PENDING, TaskStatus.PAUSED}
+    ),
     TaskStatus.RUNNING: frozenset(
         {
             TaskStatus.QUEUED,
             TaskStatus.AWAITING_CONFIRMATION,
+            TaskStatus.PAUSED,
             TaskStatus.SUCCEEDED,
             TaskStatus.FAILED,
             TaskStatus.CANCELLED,
@@ -59,6 +65,7 @@ _TASK_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
     TaskStatus.AWAITING_CONFIRMATION: frozenset(
         {TaskStatus.QUEUED, TaskStatus.CANCELLED, TaskStatus.FAILED}
     ),
+    TaskStatus.PAUSED: frozenset({TaskStatus.QUEUED, TaskStatus.CANCELLED}),
     TaskStatus.INTERRUPTED: frozenset({TaskStatus.QUEUED, TaskStatus.CANCELLED, TaskStatus.FAILED}),
     TaskStatus.SUCCEEDED: frozenset(),
     TaskStatus.FAILED: frozenset(),
@@ -66,11 +73,12 @@ _TASK_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
 }
 
 _RUN_TRANSITIONS: dict[RunStatus, frozenset[RunStatus]] = {
-    RunStatus.QUEUED: frozenset({RunStatus.RUNNING, RunStatus.CANCELLED}),
+    RunStatus.QUEUED: frozenset({RunStatus.RUNNING, RunStatus.CANCELLED, RunStatus.PAUSED}),
     RunStatus.RUNNING: frozenset(
         {
             RunStatus.QUEUED,
             RunStatus.AWAITING_CONFIRMATION,
+            RunStatus.PAUSED,
             RunStatus.SUCCEEDED,
             RunStatus.FAILED,
             RunStatus.CANCELLED,
@@ -80,6 +88,7 @@ _RUN_TRANSITIONS: dict[RunStatus, frozenset[RunStatus]] = {
     RunStatus.AWAITING_CONFIRMATION: frozenset(
         {RunStatus.QUEUED, RunStatus.CANCELLED, RunStatus.FAILED}
     ),
+    RunStatus.PAUSED: frozenset({RunStatus.QUEUED, RunStatus.CANCELLED}),
     RunStatus.INTERRUPTED: frozenset({RunStatus.QUEUED, RunStatus.CANCELLED, RunStatus.FAILED}),
     RunStatus.SUCCEEDED: frozenset(),
     RunStatus.FAILED: frozenset(),

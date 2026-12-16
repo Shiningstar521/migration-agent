@@ -1,15 +1,13 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
-  consumeRunEventStream,
-  isStreamTerminal,
-  parseSseBuffer,
-} from "../../src/api/events";
-import type { EventModel, RunDetail } from "../../src/api/types";
+import { consumeChatStream } from "../../src/api/chatStream";
+import { consumeRunEventStream, parseSseBuffer } from "../../src/api/events";
+import type { EventModel } from "../../src/api/types";
+import { clearToken, setToken } from "../../src/lib/token";
 
 function streamResponse(chunks: string[]): Response {
   const encoder = new TextEncoder();
-  const body = new ReadableStream({
+  const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       for (const chunk of chunks) {
         controller.enqueue(encoder.encode(chunk));
@@ -17,131 +15,169 @@ function streamResponse(chunks: string[]): Response {
       controller.close();
     },
   });
-  return new Response(body, {
-    status: 200,
-    headers: { "Content-Type": "text/event-stream" },
-  });
+  return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
 }
 
-const run = (status: string) => ({ id: "r1", status }) as RunDetail;
-const event = (id: number) =>
-  ({ id, type: `evt_${id}`, payload: {}, created_at: null }) as EventModel;
+function sseEvent(id: number, type: string, payload: Record<string, unknown> = {}): string {
+  return `id: ${id}\nevent: ${type}\ndata: ${JSON.stringify({
+    id,
+    type,
+    payload,
+    created_at: "2026-01-01T00:00:00Z",
+  })}\n\n`;
+}
 
-it("parses frames split across chunks and ignores heartbeat comments", () => {
-  const first = parseSseBuffer(
-    ': keep-alive\n\nid: 1\nevent: run_claimed\ndata: {"id":1}\n',
-  );
-  expect(first.frames).toHaveLength(0);
-  const second = parseSseBuffer(`${first.rest}\n`);
-  expect(second.frames).toHaveLength(1);
-  expect(second.frames[0].event).toBe("run_claimed");
-  expect(second.rest).toBe("");
+function eventModel(id: number, type = "model_called"): EventModel {
+  return { id, type, payload: { n: id }, created_at: "2026-01-01T00:00:00Z" };
+}
+
+describe("SSE parsing", () => {
+  it("parses multiple frames, comments and multiline data with CRLF", () => {
+    const buffer =
+      ": keep-alive\r\n\r\nid: 3\r\nevent: delta\r\ndata: line1\r\ndata: line2\r\n\r\nid: 4\r\nevent: done\r\ndata: {}\r\n\r\npartial";
+    const parsed = parseSseBuffer(buffer);
+    expect(parsed.comments).toEqual(["keep-alive"]);
+    expect(parsed.frames).toHaveLength(2);
+    expect(parsed.frames[0]).toEqual({ id: 3, event: "delta", data: "line1\nline2" });
+    expect(parsed.frames[1]).toEqual({ id: 4, event: "done", data: "{}" });
+    expect(parsed.rest).toBe("partial");
+  });
 });
 
-it("parses CRLF separators and multi-line data", () => {
-  const parsed = parseSseBuffer('id: 3\r\nevent: note\r\ndata: line 1\r\ndata: line 2\r\n\r\n');
-  expect(parsed.frames).toEqual([{ id: 3, event: "note", data: "line 1\nline 2" }]);
-});
-
-it("reconnects with Last-Event-ID and backfills missed events", async () => {
-  const onEvent = vi.fn();
-  const onStatus = vi.fn();
-  const fetchImpl = vi
-    .fn()
-    .mockResolvedValueOnce(
-      streamResponse([
-        'id: 1\nevent: a\ndata: {"id":1,"type":"a","payload":{},"created_at":null}\n\n',
-      ]),
-    )
-    .mockResolvedValueOnce(streamResponse([]));
-  const getRunStatus = vi
-    .fn()
-    .mockResolvedValueOnce(run("running"))
-    .mockResolvedValueOnce(run("succeeded"));
-  const fetchEvents = vi
-    .fn()
-    .mockResolvedValueOnce([])
-    .mockResolvedValueOnce([event(2)]);
-  const controller = new AbortController();
-
-  await consumeRunEventStream({
-    runId: "r1",
-    initialAfterId: 0,
-    signal: controller.signal,
-    onEvent,
-    onStatus,
-    getRunStatus,
-    fetchEvents,
-    fetchImpl: fetchImpl as unknown as typeof fetch,
-    sleep: async () => {},
+describe("consumeRunEventStream", () => {
+  afterEach(() => {
+    clearToken();
   });
 
-  expect(onEvent.mock.calls.map(([item]) => item.id)).toEqual([1, 2]);
-  const secondHeaders = new Headers(
-    (fetchImpl.mock.calls[1][1] as RequestInit).headers,
-  );
-  expect(secondHeaders.get("Last-Event-ID")).toBe("2");
-  expect(fetchEvents.mock.calls.map(([after]) => after)).toEqual([0, 1]);
-  expect(onStatus).toHaveBeenLastCalledWith(
-    expect.objectContaining({ status: "succeeded" }),
-  );
-});
-
-it("stops without retrying on interrupted and terminal states", async () => {
-  for (const status of ["interrupted", "succeeded", "failed", "cancelled"]) {
-    const fetchImpl = vi.fn().mockResolvedValue(streamResponse([]));
+  it("replays missed events, reconnects with Last-Event-ID and stops on terminal status", async () => {
+    setToken("secret");
+    const requests: { url: string; headers: Headers }[] = [];
+    let streamCount = 0;
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = init?.headers instanceof Headers ? init.headers : new Headers(init?.headers);
+      requests.push({ url, headers });
+      streamCount += 1;
+      if (streamCount === 1) {
+        return streamResponse([sseEvent(1, "run_queued"), sseEvent(2, "run_start")]);
+      }
+      // Re-deliver id 3 on reconnect to verify deduplication.
+      return streamResponse([sseEvent(3, "model_called"), sseEvent(4, "run_finished")]);
+    });
+    const fetchEvents = vi
+      .fn<() => Promise<EventModel[]>>()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([eventModel(3)]);
+    const getRunStatus = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "running" })
+      .mockResolvedValueOnce({ status: "succeeded" });
+    const events: number[] = [];
     const controller = new AbortController();
+
     await consumeRunEventStream({
-      runId: "r1",
+      runId: "run-1",
       initialAfterId: 0,
       signal: controller.signal,
-      onEvent: vi.fn(),
-      onStatus: vi.fn(),
-      getRunStatus: vi.fn().mockResolvedValue(run(status)),
-      fetchEvents: vi.fn().mockResolvedValue([]),
+      onEvent: (event) => events.push(event.id),
+      getRunStatus,
+      fetchEvents,
       fetchImpl: fetchImpl as unknown as typeof fetch,
-      sleep: async () => {},
+      sleep: async () => undefined,
     });
+
+    expect(events).toEqual([1, 2, 3, 4]);
+    expect(fetchEvents).toHaveBeenCalledTimes(2);
+    expect(fetchEvents).toHaveBeenNthCalledWith(1, 0);
+    expect(fetchEvents).toHaveBeenNthCalledWith(2, 2);
+    expect(requests).toHaveLength(2);
+    expect(requests[0].url).toContain("after_id=0");
+    expect(requests[1].url).toContain("after_id=3");
+    expect(requests[1].headers.get("Last-Event-ID")).toBe("3");
+    expect(requests[1].headers.get("Authorization")).toBe("Bearer secret");
+    expect(getRunStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not reconnect when the run is already terminal after the stream closes", async () => {
+    const fetchImpl = vi.fn(async () => streamResponse([sseEvent(1, "run_finished")]));
+    const fetchEvents = vi.fn(async () => []);
+    const getRunStatus = vi.fn(async () => ({ status: "failed" }));
+    const sleep = vi.fn(async () => undefined);
+    const controller = new AbortController();
+    const events: number[] = [];
+    await consumeRunEventStream({
+      runId: "run-1",
+      initialAfterId: 0,
+      signal: controller.signal,
+      onEvent: (event) => events.push(event.id),
+      getRunStatus,
+      fetchEvents,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      sleep,
+    });
+    expect(events).toEqual([1]);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
-  }
-  expect(isStreamTerminal("interrupted")).toBe(true);
-  expect(isStreamTerminal("running")).toBe(false);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("retries after a stream error and reports errors to onError", async () => {
+    let streamCount = 0;
+    const fetchImpl = vi.fn(async () => {
+      streamCount += 1;
+      if (streamCount === 1) {
+        throw new Error("network down");
+      }
+      return streamResponse([sseEvent(2, "run_finished")]);
+    });
+    const getRunStatus = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "running" })
+      .mockResolvedValueOnce({ status: "succeeded" });
+    const onError = vi.fn();
+    const events: number[] = [];
+    const controller = new AbortController();
+    await consumeRunEventStream({
+      runId: "run-1",
+      initialAfterId: 1,
+      signal: controller.signal,
+      onEvent: (event) => events.push(event.id),
+      onError,
+      getRunStatus,
+      fetchEvents: async () => [],
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      sleep: async () => undefined,
+    });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([2]);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
 });
 
-it("deduplicates repeated event ids and stops when aborted", async () => {
-  const onEvent = vi.fn();
-  const fetchImpl = vi.fn().mockResolvedValue(
-    streamResponse([
-      'id: 1\ndata: {"id":1,"type":"a","payload":{},"created_at":null}\n\n',
-      'id: 1\ndata: {"id":1,"type":"a","payload":{},"created_at":null}\n\n',
-    ]),
-  );
-  const controller = new AbortController();
-  await consumeRunEventStream({
-    runId: "r1",
-    initialAfterId: 0,
-    signal: controller.signal,
-    onEvent,
-    onStatus: vi.fn(),
-    getRunStatus: vi.fn().mockResolvedValue(run("succeeded")),
-    fetchEvents: vi.fn().mockResolvedValue([]),
-    fetchImpl: fetchImpl as unknown as typeof fetch,
-    sleep: async () => {},
+describe("consumeChatStream", () => {
+  it("dispatches user_message, delta, done and error frames", async () => {
+    const response = streamResponse([
+      `event: user_message\ndata: {"id":1,"role":"user","content":"你好"}\n\n`,
+      `event: delta\ndata: {"text":"你"}\n\nevent: delta\ndata: {"text":"好"}\n\n`,
+      `event: done\ndata: {"message":{"id":2,"role":"assistant","content":"你好"}}\n\n`,
+      `event: error\ndata: {"code":"chat_timeout","message":"timed out"}\n\n`,
+    ]);
+    const handlers = {
+      onUserMessage: vi.fn(),
+      onDelta: vi.fn(),
+      onDone: vi.fn(),
+      onError: vi.fn(),
+    };
+    await consumeChatStream(response, handlers);
+    expect(handlers.onUserMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 1, content: "你好" }),
+    );
+    expect(handlers.onDelta.mock.calls.map((call) => call[0])).toEqual(["你", "好"]);
+    expect(handlers.onDone).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.objectContaining({ content: "你好" }) }),
+    );
+    expect(handlers.onError).toHaveBeenCalledWith({
+      code: "chat_timeout",
+      message: "timed out",
+    });
   });
-  expect(onEvent).toHaveBeenCalledTimes(1);
-
-  const abortedFetch = vi.fn();
-  controller.abort();
-  await consumeRunEventStream({
-    runId: "r1",
-    initialAfterId: 0,
-    signal: controller.signal,
-    onEvent,
-    onStatus: vi.fn(),
-    getRunStatus: vi.fn().mockResolvedValue(run("running")),
-    fetchEvents: vi.fn().mockResolvedValue([]),
-    fetchImpl: abortedFetch as unknown as typeof fetch,
-    sleep: async () => {},
-  });
-  expect(abortedFetch).not.toHaveBeenCalled();
 });

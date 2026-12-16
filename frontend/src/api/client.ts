@@ -1,14 +1,21 @@
-const TOKEN_KEY = "migration-agent-token";
+import { getToken } from "../lib/token";
 
 export class ApiClientError extends Error {
   status: number;
   code: string;
+  detail: Record<string, unknown> | null;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    detail: Record<string, unknown> | null = null,
+  ) {
     super(message);
     this.name = "ApiClientError";
     this.status = status;
     this.code = code;
+    this.detail = detail;
   }
 }
 
@@ -16,29 +23,6 @@ export function apiBase(): string {
   const raw = import.meta.env.VITE_API_BASE ?? "/api";
   const trimmed = raw.replace(/\/+$/, "");
   return trimmed || "";
-}
-
-export function getToken(): string | null {
-  try {
-    const value = sessionStorage.getItem(TOKEN_KEY);
-    const trimmed = value?.trim();
-    return trimmed ? trimmed : null;
-  } catch {
-    return null;
-  }
-}
-
-export function setToken(token: string | null): void {
-  try {
-    const trimmed = token?.trim();
-    if (!trimmed) {
-      sessionStorage.removeItem(TOKEN_KEY);
-      return;
-    }
-    sessionStorage.setItem(TOKEN_KEY, trimmed);
-  } catch {
-    // Storage can be unavailable in restricted browser contexts.
-  }
 }
 
 export function authHeaders(extra?: HeadersInit): Headers {
@@ -77,7 +61,8 @@ export function parseErrorResponse(status: number, body: unknown): ApiClientErro
       typeof body.error.message === "string"
         ? body.error.message
         : `request failed (HTTP ${status})`;
-    return new ApiClientError(status, code, message);
+    const detail = isRecord(body.error.detail) ? body.error.detail : null;
+    return new ApiClientError(status, code, message, detail);
   }
   const detailMessage = isRecord(body) ? validationDetailMessage(body.detail) : "";
   if (detailMessage) {
@@ -86,8 +71,8 @@ export function parseErrorResponse(status: number, body: unknown): ApiClientErro
   return new ApiClientError(status, "http_error", `request failed (HTTP ${status})`);
 }
 
-async function readErrorBody(response: Response): Promise<unknown> {
-  const text = await response.text();
+export async function readErrorBody(response: Response): Promise<unknown> {
+  const text = await response.text().catch(() => "");
   if (!text) {
     return null;
   }
@@ -112,4 +97,18 @@ export async function apiFetch<T>(
     return undefined as T;
   }
   return (await response.json()) as T;
+}
+
+export async function apiFetchBlob(
+  path: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Blob> {
+  const response = await fetchImpl(`${apiBase()}${path}`, {
+    headers: authHeaders(),
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    throw parseErrorResponse(response.status, await readErrorBody(response));
+  }
+  return response.blob();
 }

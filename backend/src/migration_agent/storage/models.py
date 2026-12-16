@@ -9,8 +9,10 @@ from uuid import UUID, uuid4
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -25,12 +27,14 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 JSON_TYPE = JSON().with_variant(JSONB(), "postgresql")
 EVENT_ID_TYPE = BigInteger().with_variant(Integer(), "sqlite")
+CHAT_MESSAGE_ID_TYPE = BigInteger().with_variant(Integer(), "sqlite")
 
 TASK_STATUS_VALUES = (
     "pending",
     "queued",
     "running",
     "awaiting_confirmation",
+    "paused",
     "interrupted",
     "succeeded",
     "failed",
@@ -40,12 +44,13 @@ RUN_STATUS_VALUES = (
     "queued",
     "running",
     "awaiting_confirmation",
+    "paused",
     "interrupted",
     "succeeded",
     "failed",
     "cancelled",
 )
-ACTIVE_RUN_SQL = "status IN ('queued', 'running', 'awaiting_confirmation')"
+ACTIVE_RUN_SQL = "status IN ('queued', 'running', 'awaiting_confirmation', 'paused')"
 
 
 def _now() -> datetime:
@@ -70,6 +75,10 @@ class Task(Base):
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending", index=True)
+    title: Mapped[str] = mapped_column(
+        String(120), nullable=False, default="", server_default=text("''")
+    )
+    description: Mapped[str | None] = mapped_column(Text)
     source_path: Mapped[str] = mapped_column(Text, nullable=False)
     source_commit: Mapped[str | None] = mapped_column(String(64))
     acceptance_path: Mapped[str] = mapped_column(Text, nullable=False)
@@ -123,6 +132,10 @@ class Run(Base):
     result_checkpoint: Mapped[str | None] = mapped_column(String(64))
     recovery_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     recovery_not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pause_requested: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    pause_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     plan: Mapped[dict[str, Any] | None] = mapped_column(JSON_TYPE)
     confirmation: Mapped[str | None] = mapped_column(String(16))
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -185,6 +198,49 @@ class Artifact(Base):
     relative_path: Mapped[str] = mapped_column(Text, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     byte_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now
+    )
+
+
+class AppSettings(Base):
+    """Single-row model override table; NULL means "inherit environment/default"."""
+
+    __tablename__ = "app_settings"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_app_settings_singleton"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    provider: Mapped[str | None] = mapped_column(String(32))
+    base_url: Mapped[str | None] = mapped_column(String(512))
+    model: Mapped[str | None] = mapped_column(String(128))
+    api_key: Mapped[str | None] = mapped_column(Text)
+    timeout_seconds: Mapped[float | None] = mapped_column(Float)
+    max_retries: Mapped[int | None] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now
+    )
+
+
+class ChatMessage(Base):
+    """One persisted task chat message."""
+
+    __tablename__ = "chat_messages"
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'assistant')", name="ck_chat_messages_role"),
+        Index("ix_chat_messages_task_id_id", "task_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(CHAT_MESSAGE_ID_TYPE, primary_key=True, autoincrement=True)
+    task_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tasks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    message_metadata: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSON_TYPE, nullable=False, default=dict
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now
     )

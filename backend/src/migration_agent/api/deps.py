@@ -19,6 +19,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
 
+from migration_agent.agent.chat import ChatService
 from migration_agent.agent.dispatcher import JobDispatcher, NullDispatcher
 from migration_agent.agent.service import AgentService
 from migration_agent.storage import Database, TaskRepository, open_database
@@ -85,6 +86,15 @@ def get_dispatcher(request: Request) -> JobDispatcher:
 
 
 DispatcherDep = Annotated[JobDispatcher, Depends(get_dispatcher)]
+
+
+def get_chat_service(request: Request) -> ChatService:
+    service = get_service(request)
+    factory = getattr(request.app.state, "chat_model_factory", None)
+    return ChatService(service.repository, model_factory=factory)
+
+
+ChatServiceDep = Annotated[ChatService, Depends(get_chat_service)]
 
 
 @asynccontextmanager

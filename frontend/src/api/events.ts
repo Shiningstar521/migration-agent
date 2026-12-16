@@ -1,6 +1,6 @@
-import { getToken, parseErrorResponse } from "./client";
-import { eventStreamUrl } from "./endpoints";
-import type { EventModel, RunDetail } from "./types";
+import { getToken } from "../lib/token";
+import { apiBase, authHeaders, parseErrorResponse, readErrorBody } from "./client";
+import type { EventModel } from "./types";
 
 export interface SseFrame {
   id: number | null;
@@ -8,34 +8,39 @@ export interface SseFrame {
   data: string;
 }
 
-export interface RunEventStreamOptions {
-  runId: string;
-  initialAfterId: number;
-  signal: AbortSignal;
-  onEvent: (event: EventModel) => void;
-  onStatus: (run: RunDetail) => void;
-  getRunStatus: () => Promise<RunDetail>;
-  fetchEvents: (afterId: number) => Promise<EventModel[]>;
-  onError?: (error: unknown) => void;
-  fetchImpl?: typeof fetch;
-  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
-  getToken?: () => string | null;
-}
-
 const STREAM_TERMINAL = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
-const INITIAL_BACKOFF_MS = 1_000;
-const MAX_BACKOFF_MS = 10_000;
 
 export function isStreamTerminal(status: string): boolean {
   return STREAM_TERMINAL.has(status);
 }
 
-function parseFrame(frameText: string): SseFrame | null {
+export function parseSseBuffer(buffer: string): { frames: SseFrame[]; rest: string; comments: string[] } {
+  const frames: SseFrame[] = [];
+  const comments: string[] = [];
+  let rest = buffer;
+  let match = /\r?\n\r?\n/.exec(rest);
+  while (match) {
+    const frameText = rest.slice(0, match.index);
+    rest = rest.slice(match.index + match[0].length);
+    const frame = parseFrame(frameText, comments);
+    if (frame) {
+      frames.push(frame);
+    }
+    match = /\r?\n\r?\n/.exec(rest);
+  }
+  return { frames, rest, comments };
+}
+
+function parseFrame(frameText: string, comments: string[]): SseFrame | null {
   let id: number | null = null;
   let eventName: string | null = null;
   const dataLines: string[] = [];
   for (const line of frameText.split(/\r?\n/)) {
-    if (!line || line.startsWith(":")) {
+    if (!line) {
+      continue;
+    }
+    if (line.startsWith(":")) {
+      comments.push(line.slice(1).trim());
       continue;
     }
     const separator = line.indexOf(":");
@@ -57,26 +62,7 @@ function parseFrame(frameText: string): SseFrame | null {
     return null;
   }
   const data = dataLines.join("\n");
-  if (!data) {
-    return null;
-  }
-  return { id, event: eventName, data };
-}
-
-export function parseSseBuffer(buffer: string): { frames: SseFrame[]; rest: string } {
-  const frames: SseFrame[] = [];
-  let rest = buffer;
-  let match = /\r?\n\r?\n/.exec(rest);
-  while (match) {
-    const frameText = rest.slice(0, match.index);
-    rest = rest.slice(match.index + match[0].length);
-    const frame = parseFrame(frameText);
-    if (frame) {
-      frames.push(frame);
-    }
-    match = /\r?\n\r?\n/.exec(rest);
-  }
-  return { frames, rest };
+  return data ? { id, event: eventName, data } : null;
 }
 
 function parseEventFrame(frame: SseFrame): EventModel | null {
@@ -107,8 +93,12 @@ function parseEventFrame(frame: SseFrame): EventModel | null {
     typeof record.payload === "object" && record.payload !== null && !Array.isArray(record.payload)
       ? (record.payload as Record<string, unknown>)
       : {};
-  const createdAt = typeof record.created_at === "string" ? record.created_at : null;
-  return { id, type, payload, created_at: createdAt };
+  return {
+    id,
+    type,
+    payload,
+    created_at: typeof record.created_at === "string" ? record.created_at : null,
+  };
 }
 
 function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -117,44 +107,42 @@ function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
       resolve();
       return;
     }
-    const finish = () => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    };
     const onAbort = () => {
       window.clearTimeout(timer);
-      finish();
+      resolve();
     };
-    const timer = window.setTimeout(finish, ms);
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
     signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 
-async function errorBody(response: Response): Promise<unknown> {
-  const text = await response.text().catch(() => "");
-  if (!text) {
-    return null;
-  }
-  try {
-    return JSON.parse(text);
-  } catch {
-    return text;
-  }
+export interface RunEventStreamOptions {
+  runId: string;
+  initialAfterId: number;
+  signal: AbortSignal;
+  onEvent: (event: EventModel) => void;
+  onStatus?: () => void;
+  getRunStatus: () => Promise<{ status: string }>;
+  fetchEvents: (afterId: number) => Promise<EventModel[]>;
+  onError?: (error: unknown) => void;
+  fetchImpl?: typeof fetch;
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  getToken?: () => string | null;
 }
 
-export async function consumeRunEventStream(
-  options: RunEventStreamOptions,
-): Promise<void> {
-  const {
-    runId,
-    initialAfterId,
-    signal,
-    onEvent,
-    onStatus,
-    getRunStatus,
-    fetchEvents,
-    onError,
-  } = options;
+const INITIAL_BACKOFF_MS = 1_000;
+const MAX_BACKOFF_MS = 10_000;
+
+/**
+ * Consume the backend run SSE stream: replay missed events, attach with
+ * Last-Event-ID, stream until terminal status and retry with backoff.
+ */
+export async function consumeRunEventStream(options: RunEventStreamOptions): Promise<void> {
+  const { runId, initialAfterId, signal, onEvent, onStatus, getRunStatus, fetchEvents, onError } =
+    options;
   const fetchImpl = options.fetchImpl ?? fetch;
   const sleep = options.sleep ?? defaultSleep;
   const tokenGetter = options.getToken ?? getToken;
@@ -189,13 +177,12 @@ export async function consumeRunEventStream(
       if (token) {
         headers.set("Authorization", `Bearer ${token}`);
       }
-      const response = await fetchImpl(eventStreamUrl(runId, cursor), {
-        headers,
-        signal,
-        cache: "no-store",
-      });
+      const response = await fetchImpl(
+        `${apiBase()}/runs/${encodeURIComponent(runId)}/events/stream?after_id=${cursor}`,
+        { headers, signal, cache: "no-store" },
+      );
       if (!response.ok) {
-        throw parseErrorResponse(response.status, await errorBody(response));
+        throw parseErrorResponse(response.status, await readErrorBody(response));
       }
       backoff = INITIAL_BACKOFF_MS;
       if (response.body) {
@@ -243,7 +230,7 @@ export async function consumeRunEventStream(
     }
     try {
       const run = await getRunStatus();
-      onStatus(run);
+      onStatus?.();
       if (isStreamTerminal(run.status)) {
         return;
       }
@@ -256,4 +243,22 @@ export async function consumeRunEventStream(
     await sleep(backoff, signal);
     backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
   }
+}
+
+/** Authorization-aware fetch for streaming endpoints (run SSE and chat SSE). */
+export async function streamFetch(
+  path: string,
+  init: RequestInit = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<Response> {
+  const headers = authHeaders({ Accept: "text/event-stream", ...(init.headers ?? {}) });
+  const response = await fetchImpl(`${apiBase()}${path}`, {
+    ...init,
+    headers,
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    throw parseErrorResponse(response.status, await readErrorBody(response));
+  }
+  return response;
 }

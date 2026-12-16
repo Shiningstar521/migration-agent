@@ -24,7 +24,8 @@ from migration_agent.agent.checkpointer import open_postgres_checkpointer
 from migration_agent.agent.control import RunStopped, is_retryable_database_error
 from migration_agent.agent.graph import AgentDependencies, build_graph, initial_state
 from migration_agent.agent.lease import LeaseHeartbeat
-from migration_agent.agent.model import ChatModel, DeepSeekChatModel, ModelConfig
+from migration_agent.agent.model import ChatModel, DeepSeekChatModel, ModelError
+from migration_agent.agent.model_settings import resolve_model_config
 from migration_agent.agent.runner import (
     AgentRunConfig,
     _source_fingerprint,
@@ -49,6 +50,7 @@ from migration_agent.storage import (
     TaskRepository,
     TaskStatus,
 )
+from migration_agent.timeutil import iso_utc
 from migration_agent.tools import (
     capture_snapshot,
     create_task_workspace,
@@ -180,6 +182,35 @@ class AgentService:
             "workspace_path": run.workspace_path,
         }
 
+    def start_draft(self, task_id) -> dict[str, Any]:
+        """Validate and create the first run for an editable draft task."""
+        task = self.repository.get_task(task_id)
+        if task.status != TaskStatus.PENDING.value or not self.repository.is_editable_draft(
+            task.id
+        ):
+            raise ServiceError("task has already started", code="task_already_started")
+        resolved = resolve_model_config(self.repository)
+        if not resolved.configured:
+            raise ServiceError("model is not configured", code="model_not_configured")
+        config = self._config_from_task(task)
+        source = config.source.expanduser().resolve()
+        workspace_root = config.workspace_root.expanduser().resolve()
+        self._validate_workspace_root(source, workspace_root)
+        planned_repository = workspace_root / str(task.id) / "repo"
+        run = self.repository.create_run(
+            task.id,
+            workspace_path=str(planned_repository),
+            source_commit=task.source_commit,
+            start_checkpoint=None,
+        )
+        return {
+            "task_id": str(task.id),
+            "run_id": str(run.id),
+            "thread_id": run.thread_id,
+            "status": run.status,
+            "workspace_path": run.workspace_path,
+        }
+
     def execute_start(
         self,
         run_id,
@@ -231,7 +262,7 @@ class AgentService:
             source = Path(task.source_path)
             trace = self._trace_for_run(claimed, artifacts_dir)
             config = self._config_from_task(task)
-            budget = BudgetTracker(config.budget)
+            budget = BudgetTracker.from_snapshot(config.budget, claimed.usage or {})
             repository = self._ensure_workspace(claimed, task, config)
             recovered = any(
                 event.get("event") in {"run_start", "run_recovered"} for event in trace.events
@@ -278,6 +309,7 @@ class AgentService:
                 trace,
                 budget,
                 stopped.reason,
+                guard=guard,
             )
         except Exception as error:
             return self._handle_claimed_error(
@@ -530,6 +562,29 @@ class AgentService:
                 action = "resume"
             else:
                 action = "start"
+        elif run.status == RunStatus.PAUSED.value:
+            preflight = self.preflight_resume(run.id)
+            action = preflight.get("required_action")
+            if action not in {"start", "resume"} or not preflight.get("resumable"):
+                detail = next(
+                    (
+                        check.get("detail")
+                        for check in preflight.get("checks", [])
+                        if check.get("name") == "paused_recoverable"
+                    ),
+                    None,
+                )
+                raise ServiceError(
+                    f"run {run.id} cannot be resumed from paused state: "
+                    f"{preflight.get('errors', []) or action} ({detail})",
+                    code="preflight_failed",
+                )
+            resolved = resolve_model_config(self.repository)
+            if not resolved.configured:
+                raise ServiceError("model is not configured", code="model_not_configured")
+            self._require_preflight(preflight, action)
+            self._apply_preflight_repairs(run.id, preflight)
+            run = self.repository.requeue_paused(run.id, action=action)
         elif run.status == RunStatus.INTERRUPTED.value:
             attempts = run.recovery_attempts or 0
             if attempts >= self.recovery_max_attempts:
@@ -557,7 +612,7 @@ class AgentService:
             action = decision
         else:
             raise ServiceError(
-                f"run {run.id} is {run.status}; only queued or interrupted runs can be resumed",
+                f"run {run.id} is {run.status}; only queued, interrupted or paused runs can be resumed",
                 code="run_not_resumable",
             )
         return {
@@ -712,6 +767,7 @@ class AgentService:
                 trace,
                 budget,
                 stopped.reason,
+                guard=guard,
             )
         except Exception as error:
             return self._handle_claimed_error(
@@ -774,6 +830,12 @@ class AgentService:
             current = self.repository.get_run(run.id)
             if current.status == RunStatus.CANCELLED.value:
                 return "cancelled"
+            if (
+                current.pause_requested
+                and current.status == RunStatus.RUNNING.value
+                and current.worker_id == run.worker_id
+            ):
+                return "paused"
             if current.status != RunStatus.RUNNING.value or current.worker_id != run.worker_id:
                 return "lease_lost"
             return None
@@ -924,6 +986,8 @@ class AgentService:
         trace: TraceRecorder,
         budget: BudgetTracker,
         reason: str,
+        *,
+        guard: LeaseHeartbeat | None = None,
     ) -> dict[str, Any]:
         if reason == "lease_lost":
             return self._lease_lost_result(run)
@@ -931,6 +995,64 @@ class AgentService:
             current = self.repository.get_run(run.id)
         except Exception:
             current = run
+        if reason == "paused":
+            if snapshot is None:
+                snapshot_path = artifacts_dir / "initial-snapshot.json"
+                if snapshot_path.is_file():
+                    try:
+                        snapshot = load_snapshot(snapshot_path)
+                    except Exception:
+                        snapshot = None
+            changed_files: list[str] = []
+            patch: str | None = None
+            if snapshot is not None and repository.is_dir():
+                diff_result = generate_diff(repository, snapshot)
+                if diff_result.ok and diff_result.data is not None:
+                    changed_files = list(diff_result.data.get("changed_files", []))
+                    patch = str(diff_result.data.get("patch", "")) or None
+            source_fingerprint_path = artifacts_dir / "source-fingerprint.json"
+            source_unchanged = self._source_unchanged(source, source_fingerprint_path)
+            usage = budget.snapshot()
+            result_checkpoint = current.result_checkpoint
+            try:
+                graph_info, _graph_error = self._inspect_graph(current, task_directory)
+                if graph_info:
+                    result_checkpoint = (
+                        graph_info.get("workspace_checkpoint") or current.result_checkpoint
+                    )
+            except Exception:
+                logger.warning("could not inspect graph checkpoint while pausing run %s", run.id)
+            self._stop_heartbeat(guard)
+            if guard is not None and guard.lost:
+                return self._lease_lost_result(run)
+            paused_run = self.repository.mark_paused(
+                current.id,
+                worker_id=run.worker_id,
+                usage=usage,
+                source_unchanged=source_unchanged,
+                result_checkpoint=result_checkpoint,
+            )
+            if paused_run is None:
+                return self._lease_lost_result(run)
+            final = {"status": "paused", "stop_reason": "paused"}
+            return self._write_summary(
+                task,
+                paused_run,
+                config,
+                source,
+                task_directory,
+                repository,
+                artifacts_dir,
+                snapshot,
+                trace,
+                budget,
+                final,
+                source_fingerprint_path,
+                status_override="paused",
+                stop_reason_override="paused",
+                precomputed_diff=(changed_files, patch),
+                precomputed_source_unchanged=source_unchanged,
+            )
         if snapshot is None:
             snapshot_path = artifacts_dir / "initial-snapshot.json"
             if snapshot_path.is_file():
@@ -1063,13 +1185,29 @@ class AgentService:
             required_action = "confirm"
         elif run.status == RunStatus.QUEUED.value:
             required_action = "start" if not run.start_checkpoint else "resume"
+        elif run.status == RunStatus.PAUSED.value:
+            action, reason = self._pause_resume_decision(run)
+            detail: dict[str, Any] = {"action": action}
+            if reason:
+                detail["reason"] = reason
+            record("paused_recoverable", action is not None, detail)
+            if action is None:
+                return self._preflight_result(
+                    run,
+                    checks,
+                    errors,
+                    repairs,
+                    required_action="none",
+                    graph=None,
+                )
+            required_action = action
         elif run.status == RunStatus.INTERRUPTED.value:
             required_action = "requeue"
         else:
             record("db_status_action", False, {"status": run.status})
             required_action = "none"
 
-        if required_action == "start":
+        if required_action == "start" and run.status != RunStatus.PAUSED.value:
             record(
                 "start_pending",
                 True,
@@ -1112,7 +1250,8 @@ class AgentService:
         record("start_checkpoint", start_ok, start_detail)
 
         graph_info: dict[str, Any] | None = None
-        if check_graph:
+        skip_graph = run.status == RunStatus.PAUSED.value and required_action == "start"
+        if check_graph and not skip_graph:
             graph_info, graph_error = self._inspect_graph(run, task_directory)
             if graph_error:
                 record("graph", False, {"error": graph_error})
@@ -1261,6 +1400,33 @@ class AgentService:
         # interrupts all resume through the resume worker entry.
         return "resume"
 
+    def _pause_resume_decision(self, run) -> tuple[str | None, str | None]:
+        """Decide how a paused run resumes without calling _recovery_decision."""
+        if not run.start_checkpoint:
+            return None, "start_checkpoint_missing"
+        workspace = Path(run.workspace_path).expanduser().resolve()
+        task_directory = workspace.parent
+        artifacts_dir = task_directory / "artifacts"
+        if not workspace.is_dir() or not (workspace / ".git").exists():
+            return None, "workspace_missing"
+        if not (task_directory / "task.json").is_file():
+            return None, "task_json_missing"
+        if not (artifacts_dir / "initial-snapshot.json").is_file():
+            return None, "initial_snapshot_missing"
+        if not (artifacts_dir / "source-fingerprint.json").is_file():
+            return None, "source_fingerprint_missing"
+        start_ok, _detail = self._check_start_checkpoint(workspace, run.start_checkpoint)
+        if not start_ok:
+            return None, "start_checkpoint_invalid"
+        if run.confirmation != "approved":
+            return "start", None
+        graph_info, graph_error = self._inspect_graph(run, task_directory)
+        if graph_error or graph_info is None:
+            return None, "graph_inspect_error"
+        if not graph_info["has_checkpoint"]:
+            return None, "graph_checkpoint_missing"
+        return "resume", None
+
     def _preflight_result(
         self,
         run,
@@ -1276,7 +1442,11 @@ class AgentService:
             "run_id": str(run.id),
             "task_id": str(run.task_id),
             "status": run.status,
-            "resumable": not errors and required_action in {"confirm", "resume"},
+            "resumable": not errors
+            and (
+                required_action in {"confirm", "resume"}
+                or (required_action == "start" and run.status == RunStatus.PAUSED.value)
+            ),
             "required_action": required_action,
             "checks": checks,
             "errors": errors,
@@ -1311,6 +1481,7 @@ class AgentService:
         return {
             "thread_id": run.thread_id,
             "has_checkpoint": bool(configurable.get("checkpoint_id")),
+            "workspace_checkpoint": values.get("workspace_checkpoint"),
             "next": list(snapshot.next or ()),
             "interrupts": len(interrupts),
             "response_schema": response_schema,
@@ -1446,6 +1617,7 @@ class AgentService:
             "run": {
                 "id": str(run.id),
                 "task_id": str(run.task_id),
+                "attempt": run.attempt,
                 "status": run.status,
                 "stop_reason": run.stop_reason,
                 "thread_id": run.thread_id,
@@ -1458,6 +1630,7 @@ class AgentService:
                 "usage": run.usage,
                 "recovery_attempts": run.recovery_attempts,
                 "recovery_not_before": self._iso(run.recovery_not_before),
+                "pause_requested": bool(run.pause_requested),
                 "source_unchanged": run.source_unchanged,
                 "error_code": run.error_code,
                 "error_message": run.error_message,
@@ -1535,7 +1708,12 @@ class AgentService:
             return model
         if self.model is not None:
             return self.model
-        base = ModelConfig.from_env()
+        resolved = resolve_model_config(self.repository)
+        if not resolved.configured:
+            raise ModelError(
+                "DEEPSEEK_API_KEY is not set. Configure it in the environment before running the agent."
+            )
+        base = resolved.to_model_config()
         if config.model_name or config.base_url:
             base = dataclasses.replace(
                 base,
@@ -1664,14 +1842,22 @@ class AgentService:
         *,
         status_override: str | None,
         stop_reason_override: str | None,
+        precomputed_diff: tuple[list[str], str | None] | None = None,
+        precomputed_source_unchanged: bool | None = None,
     ) -> dict[str, Any]:
-        diff_result = generate_diff(repository, snapshot)
-        changed_files: list[str] = []
-        patch: str | None = None
-        if diff_result.ok and diff_result.data is not None:
-            changed_files = list(diff_result.data.get("changed_files", []))
-            patch = str(diff_result.data.get("patch", "")) or None
-        source_unchanged = self._source_unchanged(source, source_fingerprint_path)
+        if precomputed_diff is not None:
+            changed_files, patch = precomputed_diff
+        else:
+            diff_result = generate_diff(repository, snapshot)
+            changed_files = []
+            patch = None
+            if diff_result.ok and diff_result.data is not None:
+                changed_files = list(diff_result.data.get("changed_files", []))
+                patch = str(diff_result.data.get("patch", "")) or None
+        if precomputed_source_unchanged is not None:
+            source_unchanged = precomputed_source_unchanged
+        else:
+            source_unchanged = self._source_unchanged(source, source_fingerprint_path)
         status = status_override or str(final.get("status") or "unknown")
         stop_reason = stop_reason_override or final.get("stop_reason")
         trace.record(
@@ -1953,7 +2139,7 @@ class AgentService:
 
     @staticmethod
     def _iso(value: datetime | None) -> str | None:
-        return value.isoformat() if value is not None else None
+        return iso_utc(value)
 
 
 class _NoopModel:

@@ -25,9 +25,17 @@ HTTP_STATUS_BY_CODE = {
     "run_not_queued": 409,
     "run_not_claimable": 409,
     "run_not_resumable": 409,
+    "run_not_pausable": 409,
     "recovery_exhausted": 409,
     "recovery_unavailable": 409,
     "preflight_failed": 409,
+    "task_not_found": 404,
+    "task_not_editable": 409,
+    "task_not_deletable": 409,
+    "task_already_started": 409,
+    "model_not_configured": 409,
+    "chat_busy": 409,
+    "chat_unavailable": 503,
 }
 
 PUBLIC_MESSAGES = {
@@ -42,9 +50,17 @@ PUBLIC_MESSAGES = {
     "run_not_queued": "run is not queued",
     "run_not_claimable": "run cannot be claimed",
     "run_not_resumable": "run is not resumable in its current state",
+    "run_not_pausable": "run is not running and cannot be paused",
     "recovery_exhausted": "run exhausted its recovery attempts",
     "recovery_unavailable": "run cannot be recovered from its saved state",
     "preflight_failed": "resume preflight failed",
+    "task_not_found": "task not found",
+    "task_not_editable": "task is not an editable draft",
+    "task_not_deletable": "task cannot be deleted",
+    "task_already_started": "task has already started",
+    "model_not_configured": "model settings are not configured",
+    "chat_busy": "another chat stream is active for this task",
+    "chat_unavailable": "chat model is not configured",
     "invalid_artifact": "task artifacts are invalid; inspect server logs",
     "workspace_error": "workspace operation failed",
     "storage_error": "storage operation failed",
@@ -57,23 +73,47 @@ DEFAULT_PUBLIC_MESSAGE = "request failed"
 class ApiError(Exception):
     """A request-level error with an explicit HTTP status and stable code."""
 
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        *,
+        detail: dict[str, str] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.detail = detail
 
 
-def error_payload(code: str, message: str) -> dict[str, dict[str, str]]:
-    return {"error": {"code": code, "message": message}}
+def error_payload(
+    code: str,
+    message: str,
+    detail: dict[str, str] | None = None,
+) -> dict[str, object]:
+    error: dict[str, object] = {"code": code, "message": message}
+    if detail is not None:
+        error["detail"] = detail
+    return {"error": error}
 
 
 def public_message(code: str) -> str:
     return PUBLIC_MESSAGES.get(code, DEFAULT_PUBLIC_MESSAGE)
 
 
-def error_response(status_code: int, code: str, message: str) -> JSONResponse:
-    return JSONResponse(status_code=status_code, content=error_payload(code, message))
+def error_response(
+    status_code: int,
+    code: str,
+    message: str,
+    *,
+    detail: dict[str, str] | None = None,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content=error_payload(code, message, detail),
+    )
 
 
 def validation_error_message(exc: RequestValidationError) -> str:
@@ -87,7 +127,12 @@ def validation_error_message(exc: RequestValidationError) -> str:
 
 
 async def api_error_handler(_request: Request, exc: ApiError) -> JSONResponse:
-    return error_response(exc.status_code, exc.code, exc.message)
+    return error_response(
+        exc.status_code,
+        exc.code,
+        exc.message,
+        detail=exc.detail,
+    )
 
 
 async def request_validation_error_handler(

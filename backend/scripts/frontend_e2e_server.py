@@ -29,9 +29,16 @@ from fastapi import FastAPI
 from langgraph.checkpoint.memory import InMemorySaver
 
 from migration_agent.agent.budget import AgentBudget
-from migration_agent.agent.model import ModelReply, TokenUsage, ToolCall
+from migration_agent.agent.model import (
+    ModelReply,
+    StreamChunk,
+    TokenUsage,
+    ToolCall,
+)
+from migration_agent.agent.model_settings import ModelTestError
 from migration_agent.agent.runner import AgentRunConfig
 from migration_agent.agent.service import AgentService
+from migration_agent.api import service_adapter as adapter_module
 from migration_agent.api.app import create_app
 from migration_agent.storage import Database, TaskRepository, open_database
 from migration_agent.storage.models import Base
@@ -147,6 +154,44 @@ class ScriptedModel:
         )
 
 
+class ScriptedChatModel:
+    """Deterministic streaming chat model for E2E tests."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def stream_chat(self, messages, *, temperature=0.3, max_tokens=1024):
+        self.calls += 1
+        question = ""
+        for message in reversed(messages):
+            if message.get("role") == "user":
+                question = str(message.get("content", ""))
+                break
+        if "怎么用" in question or "流程" in question or "使用说明" in question:
+            reply = "使用流程：新建草稿 → 开始任务 → 确认计划 → 执行与验收 → 结果审查 → 导出补丁。"
+        else:
+            reply = f"脚本化对话回复：已收到「{question[:60]}」。"
+        midpoint = max(1, len(reply) // 2)
+        yield StreamChunk(text=reply[:midpoint])
+        yield StreamChunk(text=reply[midpoint:])
+        yield StreamChunk(usage=TokenUsage(20, 10, 30))
+
+
+def _scripted_test_model_connection(config) -> int:
+    key = config.api_key
+    if key.startswith("sk-test"):
+        return 12
+    if "model_not_found" in key:
+        raise ModelTestError("model_not_found")
+    if "timeout" in key:
+        raise ModelTestError("timeout")
+    if "unreachable" in key:
+        raise ModelTestError("unreachable")
+    if "badurl" in key:
+        raise ModelTestError("invalid_url")
+    raise ModelTestError("invalid_key")
+
+
 class InProcessDispatcher:
     """Serial in-process JobDispatcher for deterministic E2E execution."""
 
@@ -197,8 +242,12 @@ class E2EContext:
     database: Database
     dispatcher: InProcessDispatcher
     work_dir: Path
+    _previous_model_test: Any = None
 
     def close(self) -> None:
+        if self._previous_model_test is not None:
+            adapter_module.test_model_connection = self._previous_model_test
+            self._previous_model_test = None
         self.dispatcher.close()
         self.database.engine.dispose()
 
@@ -280,8 +329,16 @@ def build_e2e_context(
         model=ScriptedModel(delay=model_delay),
         lease_seconds=60.0,
     )
+    repository.delete_app_settings()
+    os.environ.pop("DEEPSEEK_API_KEY", None)
+    previous_model_test = adapter_module.test_model_connection
+    adapter_module.test_model_connection = _scripted_test_model_connection
     dispatcher = InProcessDispatcher(service)
-    app = create_app(service=service, dispatcher=dispatcher)
+    app = create_app(
+        service=service,
+        dispatcher=dispatcher,
+        chat_model_factory=lambda _config: ScriptedChatModel(),
+    )
     return E2EContext(
         app=app,
         service=service,
@@ -289,14 +346,15 @@ def build_e2e_context(
         database=database,
         dispatcher=dispatcher,
         work_dir=work_dir,
+        _previous_model_test=previous_model_test,
     )
 
 
 def create_run_state(
     work_dir: Path,
-    state: Literal["queued", "interrupted"],
+    state: Literal["queued", "interrupted", "paused", "budget_exhausted"],
 ) -> dict[str, str]:
-    if state not in {"queued", "interrupted"}:
+    if state not in {"queued", "interrupted", "paused", "budget_exhausted"}:
         raise ValueError(f"unsupported state: {state}")
     work_dir = work_dir.expanduser().resolve()
     database = open_state_database(work_dir)
@@ -307,18 +365,66 @@ def create_run_state(
             checkpointer_url="postgresql+psycopg://unused",
         )
         prepared = service.prepare_start(_run_config(work_dir))
+        run_id = prepared["run_id"]
         if state == "interrupted":
             claimed = repository.claim_run(
-                prepared["run_id"],
+                run_id,
                 worker_id="dead-worker",
                 lease_seconds=60,
             )
             if claimed is None:
-                raise RuntimeError(f"could not claim run {prepared['run_id']}")
+                raise RuntimeError(f"could not claim run {run_id}")
             repository.interrupt_expired_leases(
                 now=datetime.now(UTC) + timedelta(seconds=120),
             )
-        return {"task_id": prepared["task_id"], "run_id": prepared["run_id"]}
+        elif state == "paused":
+            claimed = repository.claim_run(
+                run_id,
+                worker_id="e2e-pause",
+                lease_seconds=60,
+            )
+            if claimed is None:
+                raise RuntimeError(f"could not claim run {run_id}")
+            repository.request_pause(run_id)
+            paused = repository.mark_paused(
+                run_id,
+                worker_id="e2e-pause",
+                usage={
+                    "model_calls": 2,
+                    "tool_calls": 1,
+                    "total_tokens": 300,
+                    "max_model_calls": 12,
+                    "max_tokens": 200_000,
+                },
+                source_unchanged=True,
+            )
+            if paused is None:
+                raise RuntimeError(f"could not pause run {run_id}")
+        elif state == "budget_exhausted":
+            claimed = repository.claim_run(
+                run_id,
+                worker_id="e2e-budget",
+                lease_seconds=60,
+            )
+            if claimed is None:
+                raise RuntimeError(f"could not claim run {run_id}")
+            repository.finish_run(
+                run_id,
+                "failed",
+                stop_reason="model_call_limit",
+                error_code="budget_exhausted",
+                error_message="模型调用次数达到上限（12/12），任务已停止并保留已完成的修改。",
+                usage={
+                    "model_calls": 12,
+                    "tool_calls": 21,
+                    "total_tokens": 196_400,
+                    "max_model_calls": 12,
+                    "max_tokens": 200_000,
+                },
+                source_unchanged=True,
+                worker_id="e2e-budget",
+            )
+        return {"task_id": prepared["task_id"], "run_id": run_id}
     finally:
         database.engine.dispose()
 
@@ -345,9 +451,16 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--work-dir", type=Path, required=True)
     serve.add_argument("--model-delay", type=float, default=0.0)
-    create = commands.add_parser("create-run", help="Create a queued/interrupted run.")
+    create = commands.add_parser(
+        "create-run",
+        help="Create a queued/interrupted/paused/budget_exhausted run.",
+    )
     create.add_argument("--work-dir", type=Path, required=True)
-    create.add_argument("--state", choices=("queued", "interrupted"), required=True)
+    create.add_argument(
+        "--state",
+        choices=("queued", "interrupted", "paused", "budget_exhausted"),
+        required=True,
+    )
     args = parser.parse_args(argv)
 
     if args.command == "create-run":

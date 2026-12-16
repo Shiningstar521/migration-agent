@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,7 +20,14 @@ from migration_agent.storage.errors import (
     NotFoundError,
     StorageError,
 )
-from migration_agent.storage.models import Artifact, Event, Run, Task
+from migration_agent.storage.models import (
+    AppSettings,
+    Artifact,
+    ChatMessage,
+    Event,
+    Run,
+    Task,
+)
 from migration_agent.storage.state import (
     ACTIVE_RUN_STATUSES,
     RunStatus,
@@ -43,6 +51,29 @@ def _as_utc(value: datetime) -> datetime:
 
 def _uuid(value: UUID | str) -> UUID:
     return value if isinstance(value, UUID) else UUID(str(value))
+
+
+def derive_task_title(source_path: str) -> str:
+    """Single source of truth for default task titles (slash and backslash aware)."""
+    value = (source_path or "").rstrip("/\\")
+    parts = [part for part in re.split(r"[\\/]+", value) if part]
+    title = parts[-1] if parts else "未命名任务"
+    return title[:120] or "未命名任务"
+
+
+def normalize_task_title(title: str | None, source_path: str) -> str:
+    if title is not None:
+        cleaned = title.strip()
+        if cleaned:
+            return cleaned[:120]
+    return derive_task_title(source_path)
+
+
+def normalize_task_description(description: str | None) -> str | None:
+    if description is None:
+        return None
+    cleaned = description.strip()
+    return cleaned or None
 
 
 class TaskRepository:
@@ -69,11 +100,15 @@ class TaskRepository:
         budget: Mapping[str, Any] | None = None,
         run_config: Mapping[str, Any] | None = None,
         task_id: UUID | str | None = None,
+        title: str | None = None,
+        description: str | None = None,
     ) -> Task:
         with self._sessions.begin() as session:
             task = Task(
                 id=_uuid(task_id) if task_id is not None else uuid4(),
                 status=TaskStatus.PENDING.value,
+                title=normalize_task_title(title, source_path),
+                description=normalize_task_description(description),
                 source_path=source_path,
                 source_commit=source_commit,
                 acceptance_path=acceptance_path,
@@ -114,6 +149,182 @@ class TaskRepository:
                 .limit(max(1, min(limit, TASK_LIST_MAX_LIMIT)))
             )
             return list(session.scalars(statement))
+
+    # ---------------------------------------------------------- app settings
+
+    @staticmethod
+    def _app_settings_payload(row: AppSettings) -> dict[str, Any]:
+        return {
+            "provider": row.provider,
+            "base_url": row.base_url,
+            "model": row.model,
+            "api_key": row.api_key,
+            "timeout_seconds": row.timeout_seconds,
+            "max_retries": row.max_retries,
+            "updated_at": row.updated_at,
+        }
+
+    def get_app_settings(self) -> dict[str, Any] | None:
+        with self._sessions() as session:
+            row = session.get(AppSettings, 1)
+            if row is None:
+                return None
+            return self._app_settings_payload(row)
+
+    def upsert_app_settings(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        allowed = {"provider", "base_url", "model", "api_key", "timeout_seconds", "max_retries"}
+        with self._sessions.begin() as session:
+            row = session.get(AppSettings, 1)
+            if row is None:
+                row = AppSettings(id=1, updated_at=_now())
+                session.add(row)
+            for key in allowed:
+                if key in values:
+                    setattr(row, key, values[key])
+            row.updated_at = _now()
+            session.flush()
+            return self._app_settings_payload(row)
+
+    def delete_app_settings(self) -> None:
+        with self._sessions.begin() as session:
+            row = session.get(AppSettings, 1)
+            if row is not None:
+                session.delete(row)
+
+    # ----------------------------------------------------------------- drafts
+
+    @staticmethod
+    def _editable_draft_in_session(session: Session, task: Task) -> bool:
+        if task.status != TaskStatus.PENDING.value:
+            return False
+        other_run = session.scalar(
+            select(Run.id)
+            .where(
+                Run.task_id == task.id,
+                Run.status != RunStatus.CANCELLED.value,
+            )
+            .limit(1)
+        )
+        return other_run is None
+
+    def is_editable_draft(self, task_id: UUID | str) -> bool:
+        with self._sessions() as session:
+            task = session.get(Task, _uuid(task_id))
+            if task is None:
+                return False
+            return self._editable_draft_in_session(session, task)
+
+    def update_draft(
+        self,
+        task_id: UUID | str,
+        *,
+        title: str | None,
+        description: str | None,
+        source_path: str,
+        source_commit: str | None,
+        acceptance_path: str,
+        target_project: str | None,
+        validation_mode: str,
+        image: str | None,
+        workspace_root: str,
+        scope_include: Sequence[str],
+        scope_exclude: Sequence[str],
+        core_files: Sequence[str],
+        budget: Mapping[str, Any],
+        run_config: Mapping[str, Any],
+    ) -> Task:
+        identifier = _uuid(task_id)
+        with self._sessions.begin() as session:
+            task = session.get(Task, identifier, with_for_update=True)
+            if task is None:
+                raise NotFoundError(f"task not found: {identifier}")
+            if not self._editable_draft_in_session(session, task):
+                raise ConflictError(
+                    f"task {identifier} is not an editable draft",
+                    code="task_not_editable",
+                )
+            task.title = normalize_task_title(title, source_path)
+            task.description = normalize_task_description(description)
+            task.source_path = source_path
+            task.source_commit = source_commit
+            task.acceptance_path = acceptance_path
+            task.target_project = target_project
+            task.validation_mode = validation_mode
+            task.image = image
+            task.workspace_root = workspace_root
+            task.scope_include = list(scope_include)
+            task.scope_exclude = list(scope_exclude)
+            task.core_files = list(core_files)
+            task.budget = dict(budget)
+            task.run_config = dict(run_config)
+            task.updated_at = _now()
+            session.flush()
+            return task
+
+    def delete_draft(self, task_id: UUID | str) -> None:
+        identifier = _uuid(task_id)
+        with self._sessions.begin() as session:
+            task = session.get(Task, identifier, with_for_update=True)
+            if task is None:
+                raise NotFoundError(f"task not found: {identifier}")
+            if not self._editable_draft_in_session(session, task):
+                raise ConflictError(
+                    f"task {identifier} cannot be deleted",
+                    code="task_not_deletable",
+                )
+            session.delete(task)
+            session.flush()
+
+    # ------------------------------------------------------------------- chat
+
+    def create_chat_message(
+        self,
+        task_id: UUID | str,
+        *,
+        role: str,
+        content: str,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> ChatMessage:
+        identifier = _uuid(task_id)
+        with self._sessions.begin() as session:
+            task = session.get(Task, identifier)
+            if task is None:
+                raise NotFoundError(f"task not found: {identifier}")
+            message = ChatMessage(
+                task_id=identifier,
+                role=role,
+                content=content,
+                message_metadata=dict(metadata or {}),
+            )
+            session.add(message)
+            session.flush()
+            session.refresh(message)
+            return message
+
+    def list_chat_messages(
+        self,
+        task_id: UUID | str,
+        *,
+        before_id: int | None = None,
+        limit: int = 50,
+    ) -> tuple[list[ChatMessage], bool]:
+        """Return one page of messages ascending by id and a has_more flag.
+
+        Without ``before_id`` the newest page is selected.  With ``before_id``
+        the page contains messages with ``id < before_id``.
+        """
+        identifier = _uuid(task_id)
+        bounded = max(1, min(limit, 200))
+        with self._sessions() as session:
+            statement = select(ChatMessage).where(ChatMessage.task_id == identifier)
+            if before_id is not None:
+                statement = statement.where(ChatMessage.id < before_id)
+            statement = statement.order_by(ChatMessage.id.desc()).limit(bounded + 1)
+            rows = list(session.scalars(statement))
+        has_more = len(rows) > bounded
+        page = rows[:bounded]
+        page.reverse()
+        return page, has_more
 
     # ------------------------------------------------------------------- runs
 
@@ -339,6 +550,32 @@ class TaskRepository:
             session.refresh(run)
             return run
 
+    def request_pause(self, run_id: UUID | str) -> Run | None:
+        """Request a cooperative pause for a running run (idempotent)."""
+        identifier = _uuid(run_id)
+        now = _now()
+        with self._sessions.begin() as session:
+            run = session.get(Run, identifier, with_for_update=True)
+            if run is None:
+                raise NotFoundError(f"run not found: {identifier}")
+            if run.status == RunStatus.PAUSED.value or (
+                run.status == RunStatus.RUNNING.value and run.pause_requested
+            ):
+                return run
+            if run.status != RunStatus.RUNNING.value:
+                return None
+            run.pause_requested = True
+            run.pause_requested_at = now
+            session.flush()
+            self._append_event(
+                session,
+                run.task_id,
+                run.id,
+                "run_pause_requested",
+                {"requested_at": now.isoformat()},
+            )
+            return run
+
     def release_run(
         self,
         run_id: UUID | str,
@@ -406,6 +643,8 @@ class TaskRepository:
             "worker_id": None,
             "lease_expires_at": None,
             "heartbeat_at": now,
+            "pause_requested": False,
+            "pause_requested_at": None,
         }
         if usage is not None:
             values["usage"] = dict(usage)
@@ -632,6 +871,8 @@ class TaskRepository:
                     finished_at=now,
                     worker_id=None,
                     lease_expires_at=None,
+                    pause_requested=False,
+                    pause_requested_at=None,
                 )
                 .execution_options(synchronize_session=False)
             )
@@ -703,6 +944,8 @@ class TaskRepository:
                     finished_at=now,
                     worker_id=None,
                     lease_expires_at=None,
+                    pause_requested=False,
+                    pause_requested_at=None,
                 )
                 .execution_options(synchronize_session=False)
             )
@@ -782,6 +1025,223 @@ class TaskRepository:
                 interrupted.append(run_id)
             return interrupted
 
+    def revert_failed_start(self, task_id: UUID | str, run_id: UUID | str) -> None:
+        """Compensate a draft start whose dispatch failed.
+
+        The new run becomes cancelled (event ``run_cancelled``) and the task
+        returns to pending (event ``start_dispatch_failed``) so it can be
+        edited, deleted or started again.
+        """
+        identifier = _uuid(task_id)
+        run_identifier = _uuid(run_id)
+        now = _now()
+        with self._sessions.begin() as session:
+            task = session.get(Task, identifier, with_for_update=True)
+            if task is None:
+                raise NotFoundError(f"task not found: {identifier}")
+            run = session.get(Run, run_identifier)
+            if run is None or run.task_id != identifier:
+                raise NotFoundError(f"run not found: {run_identifier}")
+            if run.status != RunStatus.QUEUED.value or task.status != TaskStatus.QUEUED.value:
+                raise ConflictError(
+                    "task or run state changed while compensating start",
+                    code="run_state_conflict",
+                )
+            ensure_run_transition(run.status, RunStatus.CANCELLED)
+            ensure_task_transition(task.status, TaskStatus.PENDING)
+            run.status = RunStatus.CANCELLED.value
+            run.finished_at = now
+            run.stop_reason = "dispatch_failed"
+            run.worker_id = None
+            run.lease_expires_at = None
+            task.status = TaskStatus.PENDING.value
+            task.updated_at = now
+            self._append_event(
+                session,
+                identifier,
+                run.id,
+                "run_cancelled",
+                {"reason": "dispatch_failed"},
+            )
+            self._append_event(
+                session,
+                identifier,
+                run.id,
+                "start_dispatch_failed",
+                {},
+            )
+
+    def mark_paused(
+        self,
+        run_id: UUID | str,
+        *,
+        worker_id: str | None = None,
+        usage: Mapping[str, Any] | None = None,
+        source_unchanged: bool | None = None,
+        result_checkpoint: str | None = None,
+    ) -> Run | None:
+        """CAS running -> paused while the worker still owns a valid lease."""
+        identifier = _uuid(run_id)
+        now = _now()
+        with self._sessions.begin() as session:
+            run = session.get(Run, identifier, with_for_update=True)
+            if run is None:
+                raise NotFoundError(f"run not found: {identifier}")
+            if run.status != RunStatus.RUNNING.value:
+                return None
+            if worker_id is not None and run.worker_id != worker_id:
+                return None
+            if run.lease_expires_at is None or _as_utc(run.lease_expires_at) <= now:
+                return None
+            ensure_run_transition(run.status, RunStatus.PAUSED)
+            ensure_task_transition(TaskStatus.RUNNING, TaskStatus.PAUSED)
+            conditions = [
+                Run.id == identifier,
+                Run.status == RunStatus.RUNNING.value,
+                Run.lease_expires_at.is_not(None),
+                Run.lease_expires_at > now,
+            ]
+            if worker_id is not None:
+                conditions.append(Run.worker_id == worker_id)
+            result = session.execute(
+                update(Run)
+                .where(*conditions)
+                .values(
+                    status=RunStatus.PAUSED.value,
+                    pause_requested=False,
+                    pause_requested_at=None,
+                    worker_id=None,
+                    lease_expires_at=None,
+                    heartbeat_at=None,
+                    usage=dict(usage) if usage is not None else run.usage,
+                    source_unchanged=source_unchanged,
+                    result_checkpoint=(
+                        result_checkpoint
+                        if result_checkpoint is not None
+                        else run.result_checkpoint
+                    ),
+                    stop_reason="paused",
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                return None
+            self._set_task_status(
+                session,
+                run.task_id,
+                TaskStatus.PAUSED,
+                expected={TaskStatus.RUNNING.value},
+            )
+            self._append_event(
+                session,
+                run.task_id,
+                run.id,
+                "run_paused_by_user",
+                {"reason": "paused", "usage": dict(usage) if usage is not None else {}},
+            )
+            session.refresh(run)
+            return run
+
+    def requeue_paused(self, run_id: UUID | str, *, action: str = "resume") -> Run:
+        identifier = _uuid(run_id)
+        now = _now()
+        with self._sessions.begin() as session:
+            run = session.get(Run, identifier, with_for_update=True)
+            if run is None:
+                raise NotFoundError(f"run not found: {identifier}")
+            if run.status != RunStatus.PAUSED.value:
+                raise InvalidTransitionError(f"run {identifier} is {run.status}, expected paused")
+            ensure_run_transition(run.status, RunStatus.QUEUED)
+            ensure_task_transition(TaskStatus.PAUSED, TaskStatus.QUEUED)
+            result = session.execute(
+                update(Run)
+                .where(
+                    Run.id == identifier,
+                    Run.status == RunStatus.PAUSED.value,
+                )
+                .values(
+                    status=RunStatus.QUEUED.value,
+                    pause_requested=False,
+                    pause_requested_at=None,
+                    stop_reason=None,
+                    error_code=None,
+                    error_message=None,
+                    worker_id=None,
+                    lease_expires_at=None,
+                    heartbeat_at=None,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                raise ConflictError(
+                    "run state changed during paused requeue",
+                    code="run_state_conflict",
+                )
+            self._set_task_status(
+                session,
+                run.task_id,
+                TaskStatus.QUEUED,
+                expected={TaskStatus.PAUSED.value},
+            )
+            self._append_event(
+                session,
+                run.task_id,
+                run.id,
+                "run_resumed_by_user",
+                {"resumed_at": now.isoformat(), "action": action},
+            )
+            session.refresh(run)
+            return run
+
+    def revert_paused_resume(self, run_id: UUID | str) -> bool:
+        identifier = _uuid(run_id)
+        with self._sessions.begin() as session:
+            run = session.get(Run, identifier, with_for_update=True)
+            if run is None:
+                return False
+            if run.status != RunStatus.QUEUED.value:
+                return False
+            task = session.get(Task, run.task_id, with_for_update=True)
+            if task is None or task.status != TaskStatus.QUEUED.value:
+                return False
+            ensure_run_transition(run.status, RunStatus.PAUSED)
+            ensure_task_transition(task.status, TaskStatus.PAUSED)
+            result = session.execute(
+                update(Run)
+                .where(
+                    Run.id == identifier,
+                    Run.status == RunStatus.QUEUED.value,
+                )
+                .values(
+                    status=RunStatus.PAUSED.value,
+                    worker_id=None,
+                    lease_expires_at=None,
+                    heartbeat_at=None,
+                    pause_requested=False,
+                    pause_requested_at=None,
+                    stop_reason="paused",
+                    error_code=None,
+                    error_message=None,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                return False
+            self._set_task_status(
+                session,
+                run.task_id,
+                TaskStatus.PAUSED,
+                expected={TaskStatus.QUEUED.value},
+            )
+            self._append_event(
+                session,
+                run.task_id,
+                run.id,
+                "run_resume_dispatch_failed",
+                {},
+            )
+            return True
+
     def cancel_task(self, task_id: UUID | str) -> bool:
         identifier = _uuid(task_id)
         now = _now()
@@ -814,6 +1274,8 @@ class TaskRepository:
                             stop_reason="cancelled",
                             worker_id=None,
                             lease_expires_at=None,
+                            pause_requested=False,
+                            pause_requested_at=None,
                         )
                         .execution_options(synchronize_session=False)
                     )
@@ -945,6 +1407,26 @@ class TaskRepository:
                 statement = statement.where(Event.id > after_id)
             statement = statement.order_by(Event.id).limit(max(1, min(limit, 1000)))
             return list(session.scalars(statement))
+
+    def list_recent_events(
+        self,
+        *,
+        task_id: UUID | str | None = None,
+        run_id: UUID | str | None = None,
+        limit: int = 30,
+    ) -> list[Event]:
+        """Return the newest events in ascending id order."""
+        bounded = max(1, min(limit, 1000))
+        with self._sessions() as session:
+            statement = select(Event)
+            if task_id is not None:
+                statement = statement.where(Event.task_id == _uuid(task_id))
+            if run_id is not None:
+                statement = statement.where(Event.run_id == _uuid(run_id))
+            statement = statement.order_by(Event.id.desc()).limit(bounded)
+            rows = list(session.scalars(statement))
+        rows.reverse()
+        return rows
 
     # -------------------------------------------------------------- artifacts
 

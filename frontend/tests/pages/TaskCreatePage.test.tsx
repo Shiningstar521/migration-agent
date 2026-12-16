@@ -1,166 +1,279 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useParams } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter, Route, Routes, useLocation, useParams } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiClientError } from "../../src/api/client";
-import { createTask, getTask } from "../../src/api/endpoints";
+import {
+  createDraft,
+  deleteDraft,
+  getModelSettings,
+  getTask,
+  updateDraft,
+} from "../../src/api/endpoints";
 import { TaskCreatePage } from "../../src/pages/TaskCreatePage";
+import { ModelSettingsProvider, useModelSettings } from "../../src/providers/ModelSettingsProvider";
+import { DEFAULT_BUDGET, modelSettingsResponse, taskModel, taskResponse } from "../helpers/fixtures";
 
 vi.mock("../../src/api/endpoints", () => ({
-  createTask: vi.fn(),
   getTask: vi.fn(),
+  createDraft: vi.fn(),
+  updateDraft: vi.fn(),
+  deleteDraft: vi.fn(),
+  getModelSettings: vi.fn(),
 }));
 
-const mockedCreateTask = vi.mocked(createTask);
-const mockedGetTask = vi.mocked(getTask);
-
-function DetailStub() {
+function Destination() {
   const { taskId } = useParams();
-  return <div>task {taskId}</div>;
-}
-
-function renderPage(entry = "/tasks/new") {
-  return render(
-    <MemoryRouter initialEntries={[entry]}>
-      <Routes>
-        <Route path="/tasks/new" element={<TaskCreatePage />} />
-        <Route path="/tasks/:taskId" element={<DetailStub />} />
-      </Routes>
-    </MemoryRouter>,
+  const location = useLocation();
+  const notice = (location.state as { editBlockedNotice?: string } | null)?.editBlockedNotice;
+  return (
+    <div>
+      task:{taskId}
+      {notice ? <span>{notice}</span> : null}
+    </div>
   );
 }
 
-async function fillRequired(user: ReturnType<typeof userEvent.setup>) {
-  await user.type(screen.getByLabelText("来源仓库路径"), "/repo");
-  await user.type(screen.getByLabelText("验收契约路径"), "/contract.py");
-  const workspace = screen.getByLabelText("工作区根目录");
-  await user.clear(workspace);
-  await user.type(workspace, "/work");
+function ApplyProbe() {
+  const { apply } = useModelSettings();
+  return (
+    <button type="button" onClick={() => apply(modelSettingsResponse())}>
+      apply-model
+    </button>
+  );
 }
 
+function renderCreate(initialEntry: string, withProbe = false) {
+  return render(
+    <ModelSettingsProvider>
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <Routes>
+          <Route path="/app/tasks/new" element={<TaskCreatePage />} />
+          <Route path="/app/tasks/:taskId/edit" element={<TaskCreatePage />} />
+          <Route path="/app/tasks/:taskId" element={<Destination />} />
+          <Route path="/app/settings/model" element={<div>模型设置页</div>} />
+          <Route path="/app" element={<div>工作区首页</div>} />
+        </Routes>
+      </MemoryRouter>
+      {withProbe ? <ApplyProbe /> : null}
+    </ModelSettingsProvider>,
+  );
+}
+
+const budgetTask = taskResponse(
+  {
+    id: "t-budget",
+    title: "报表模块 · 预算耗尽",
+    source_path: "/home/demo/projects/report-service",
+    acceptance_path: "/home/demo/contracts/report_contract.py",
+    budget: { ...DEFAULT_BUDGET, max_model_calls: 12 },
+  },
+  [{ status: "failed", stop_reason: "model_call_limit", error_code: "budget_exhausted" }],
+);
+
 describe("TaskCreatePage", () => {
-  beforeEach(() => {
-    mockedCreateTask.mockReset();
-    mockedGetTask.mockReset();
+  afterEach(() => {
+    vi.clearAllMocks();
   });
 
-  it("submits a task with basic and advanced fields and navigates to detail", async () => {
-    mockedCreateTask.mockResolvedValue({
-      run_id: "run-1",
-      task_id: "task-1",
-      thread_id: "thread-1",
-      status: "queued",
-      enqueued: "start",
+  describe("budget retry prefill", () => {
+    beforeEach(() => {
+      vi.mocked(getModelSettings).mockResolvedValue(modelSettingsResponse());
+      vi.mocked(getTask).mockResolvedValue(budgetTask);
     });
-    const user = userEvent.setup();
-    renderPage();
 
-    await fillRequired(user);
-    await user.click(screen.getByText(/高级配置/));
-    await user.type(screen.getByLabelText("模型名称（可选）"), "custom-model");
-    await user.type(
-      screen.getByLabelText("包含范围（每行一项）"),
-      "pkg/**{enter}src/**",
-    );
-    await user.click(screen.getByRole("button", { name: "提交迁移任务" }));
-
-    expect(await screen.findByText("task task-1")).toBeInTheDocument();
-    expect(mockedCreateTask).toHaveBeenCalledTimes(1);
-    expect(mockedCreateTask).toHaveBeenCalledWith(
-      expect.objectContaining({
-        source: "/repo",
-        acceptance: "/contract.py",
-        workspace_root: "/work",
-        validation_mode: "host",
-        model_name: "custom-model",
-        scope_include: ["pkg/**", "src/**"],
-        max_context_files: 12,
-        max_context_bytes: 40000,
-        budget: expect.objectContaining({
-          max_model_calls: 12,
-          max_tokens: 200000,
-          max_seconds: 600,
-        }),
-      }),
-    );
-  });
-
-  it("shows validation errors without submitting when required fields are empty", async () => {
-    const user = userEvent.setup();
-    renderPage();
-
-    await user.click(screen.getByRole("button", { name: "提交迁移任务" }));
-
-    expect(await screen.findByText("请填写来源仓库路径")).toBeInTheDocument();
-    expect(mockedCreateTask).not.toHaveBeenCalled();
-  });
-
-  it("disables submit while pending and shows API errors", async () => {
-    let rejectTask: (reason?: unknown) => void = () => {};
-    mockedCreateTask.mockReturnValue(
-      new Promise((_resolve, reject) => {
-        rejectTask = reject;
-      }),
-    );
-    const user = userEvent.setup();
-    renderPage();
-    await fillRequired(user);
-
-    await user.click(screen.getByRole("button", { name: "提交迁移任务" }));
-    const pendingButton = await screen.findByRole("button", { name: "正在入队…" });
-    expect(pendingButton).toBeDisabled();
-    await user.click(pendingButton);
-    expect(mockedCreateTask).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      rejectTask(
-        new ApiClientError(422, "path_not_allowed", "source is outside the allowed roots"),
+    it("applies the retry adjustment, expands advanced fields, highlights the field and shows an info alert", async () => {
+      renderCreate("/app/tasks/new?from=t-budget&retryReason=model_call_limit");
+      expect(
+        await screen.findByText("已将「模型调用上限」从 12 提高到 18，可继续手动调整后提交。"),
+      ).toBeInTheDocument();
+      const modelCalls = screen.getByLabelText("模型调用上限") as HTMLInputElement;
+      expect(modelCalls.value).toBe("18");
+      expect(modelCalls.closest("label")).toHaveAttribute("data-highlighted", "true");
+      expect((screen.getByLabelText(/任务标题/) as HTMLInputElement).value).toBe(
+        "报表模块 · 预算耗尽 · 重试",
       );
     });
-    expect(
-      await screen.findByText("source is outside the allowed roots"),
-    ).toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "提交迁移任务" })).toBeEnabled();
+
+    it("adjusts token_limit to the next multiple of 1000", async () => {
+      renderCreate("/app/tasks/new?from=t-budget&retryReason=token_limit");
+      expect(
+        await screen.findByText("已将「Token 上限」从 200000 提高到 300000，可继续手动调整后提交。"),
+      ).toBeInTheDocument();
+      expect((screen.getByLabelText("Token 上限") as HTMLInputElement).value).toBe("300000");
+    });
+
+    it("shows a warning and does not adjust when the stop reason is unknown", async () => {
+      renderCreate("/app/tasks/new?from=t-budget&retryReason=repair_limit");
+      const alert = await screen.findByText(/未自动调整/);
+      expect(alert).toBeInTheDocument();
+      expect(screen.queryByLabelText("模型调用上限")).not.toBeInTheDocument();
+    });
+
+    it("keeps other prefilled task fields while adjusting the budget", async () => {
+      renderCreate("/app/tasks/new?from=t-budget&retryReason=time_limit");
+      expect(await screen.findByText(/已将「时间上限（秒）」从 600 提高到 900/)).toBeInTheDocument();
+      expect((screen.getByLabelText(/^来源仓库路径/) as HTMLInputElement).value).toBe(
+        "/home/demo/projects/report-service",
+      );
+      expect((screen.getByLabelText(/^验收契约路径/) as HTMLInputElement).value).toBe(
+        "/home/demo/contracts/report_contract.py",
+      );
+      expect((screen.getByLabelText("时间上限（秒）") as HTMLInputElement).value).toBe("900");
+    });
+
+    it("keeps advanced fields collapsed and shows no retry alert without retryReason", async () => {
+      renderCreate("/app/tasks/new?from=t-budget");
+      await screen.findByDisplayValue("报表模块 · 预算耗尽 · 重试");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("模型调用上限")).not.toBeInTheDocument();
     });
   });
 
-  it("prefills the form from ?from=<task_id> without submitting", async () => {
-    mockedGetTask.mockResolvedValue({
-      task: {
-        id: "t1",
-        status: "failed",
-        source_path: "/prefilled/source",
-        source_commit: "abc123",
-        acceptance_path: "/prefilled/contract.py",
-        target_project: "/prefilled/target",
-        validation_mode: "host",
-        image: "custom/image:tag",
-        workspace_root: "/prefilled/work",
-        scope_include: ["pkg/**"],
-        scope_exclude: [],
-        core_files: [],
-        budget: { max_model_calls: 7 },
-        run_config: {
-          timeout_seconds: 90,
-          model_name: "prefill-model",
-          max_context_files: 8,
-          max_context_bytes: 12000,
-        },
-        created_at: null,
-        updated_at: null,
-      },
-      runs: [],
-    });
+  it("shows the red model banner, disables create, and clears once settings are applied", async () => {
+    vi.mocked(getModelSettings).mockResolvedValue(
+      modelSettingsResponse({ configured: false, source: "none", apiKeyHint: "" }),
+    );
     const user = userEvent.setup();
-    renderPage("/tasks/new?from=t1");
+    renderCreate("/app/tasks/new", true);
+    expect(await screen.findByText("尚未配置模型，请先完成模型设置后再创建任务。")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /创建任务/ })).toBeDisabled();
 
-    await waitFor(() => {
-      expect(screen.getByLabelText("来源仓库路径")).toHaveValue("/prefilled/source");
+    await user.click(screen.getByRole("button", { name: "apply-model" }));
+    expect(screen.queryByText("尚未配置模型，请先完成模型设置后再创建任务。")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /创建任务/ })).toBeEnabled();
+
+  });
+
+  it("distinguishes model settings load failure from unconfigured and retries", async () => {
+    vi.mocked(getModelSettings)
+      .mockRejectedValueOnce(new Error("settings unavailable"))
+      .mockResolvedValueOnce(modelSettingsResponse());
+    const user = userEvent.setup();
+    renderCreate("/app/tasks/new");
+    expect(
+      await screen.findByText("模型配置加载失败，暂时无法确认模型是否已配置，请重试或前往模型设置。"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("尚未配置模型，请先完成模型设置后再创建任务。")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /创建任务/ })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByText("模型配置加载失败，暂时无法确认模型是否已配置，请重试或前往模型设置。"),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: /创建任务/ })).toBeEnabled();
+  });
+
+  it("allows saving an editable draft while unconfigured and redirects non-editable drafts", async () => {
+    vi.mocked(getModelSettings).mockResolvedValue(
+      modelSettingsResponse({ configured: false, source: "none", apiKeyHint: "" }),
+    );
+    vi.mocked(getTask).mockResolvedValue(taskResponse({ id: "t-edit", status: "pending" }, []));
+    vi.mocked(updateDraft).mockResolvedValue(taskModel({ id: "t-edit" }));
+    const user = userEvent.setup();
+    renderCreate("/app/tasks/t-edit/edit");
+    expect(await screen.findByText("编辑草稿任务")).toBeInTheDocument();
+    expect(
+      screen.getByText("尚未配置模型，保存草稿后仍需完成模型设置才能开始任务。"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "保存修改" })).toBeEnabled();
+
+    const title = screen.getByLabelText(/任务标题/);
+    await user.clear(title);
+    await user.type(title, "修改后的标题");
+    await user.click(screen.getByRole("button", { name: "保存修改" }));
+    await waitFor(() => expect(updateDraft).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(updateDraft).mock.calls[0][0]).toBe("t-edit");
+    expect(vi.mocked(updateDraft).mock.calls[0][1]).toMatchObject({ title: "修改后的标题" });
+    expect(await screen.findByText("task:t-edit")).toBeInTheDocument();
+  });
+
+  it("redirects non-editable drafts to the task page with an inline notice", async () => {
+    vi.mocked(getModelSettings).mockResolvedValue(modelSettingsResponse());
+    vi.mocked(getTask).mockResolvedValue(
+      taskResponse({ id: "t-started", status: "running" }, [{ status: "running" }]),
+    );
+    renderCreate("/app/tasks/t-started/edit");
+    expect(await screen.findByText("该任务已开始或已完成，无法编辑")).toBeInTheDocument();
+    expect(screen.getByText("task:t-started")).toBeInTheDocument();
+  });
+
+  it("creates a draft with snake_case payload and navigates to the task", async () => {
+    vi.mocked(getModelSettings).mockResolvedValue(modelSettingsResponse());
+    vi.mocked(createDraft).mockResolvedValue(taskModel({ id: "new-id" }));
+    const user = userEvent.setup();
+    renderCreate("/app/tasks/new");
+    await screen.findByLabelText(/任务标题/);
+    await user.type(screen.getByLabelText(/任务标题/), "迁移 demo");
+    await user.type(screen.getByLabelText(/任务说明/), "请迁移模型");
+    await user.type(screen.getByLabelText(/^来源仓库路径/), "/repo/demo");
+    await user.type(screen.getByLabelText(/^验收契约路径/), "/repo/contract.py");
+    await user.click(screen.getByRole("button", { name: /创建任务/ }));
+    await waitFor(() => expect(createDraft).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(createDraft).mock.calls[0][0]).toMatchObject({
+      title: "迁移 demo",
+      description: "请迁移模型",
+      source: "/repo/demo",
+      acceptance: "/repo/contract.py",
+      workspace_root: "work/agent-tasks",
+      validation_mode: "host",
+      target_project: null,
+      max_context_files: 12,
+      max_context_bytes: 40000,
+      budget: DEFAULT_BUDGET,
     });
-    await user.click(screen.getByText(/高级配置/));
-    expect(screen.getByLabelText("模型名称（可选）")).toHaveValue("prefill-model");
-    expect(mockedCreateTask).not.toHaveBeenCalled();
+    expect(await screen.findByText("task:new-id")).toBeInTheDocument();
+  });
+
+  it("retains input and shows a 422 error alert", async () => {
+    vi.mocked(getModelSettings).mockResolvedValue(modelSettingsResponse());
+    vi.mocked(createDraft).mockRejectedValue(
+      new ApiClientError(422, "invalid_request", "source directory does not exist"),
+    );
+    const user = userEvent.setup();
+    renderCreate("/app/tasks/new");
+    await screen.findByLabelText(/^来源仓库路径/);
+    await user.type(screen.getByLabelText(/^来源仓库路径/), "/missing/repo");
+    await user.type(screen.getByLabelText(/^验收契约路径/), "/repo/contract.py");
+    await user.click(screen.getByRole("button", { name: /创建任务/ }));
+    expect(await screen.findByText("source directory does not exist")).toBeInTheDocument();
+    expect((screen.getByLabelText(/^来源仓库路径/) as HTMLInputElement).value).toBe("/missing/repo");
+  });
+
+  it("blocks invalid numeric fields before calling the API", async () => {
+    vi.mocked(getModelSettings).mockResolvedValue(modelSettingsResponse());
+    const user = userEvent.setup();
+    renderCreate("/app/tasks/new");
+    await screen.findByLabelText(/^来源仓库路径/);
+    await user.type(screen.getByLabelText(/^来源仓库路径/), "/repo/demo");
+    await user.type(screen.getByLabelText(/^验收契约路径/), "/repo/contract.py");
+    await user.click(screen.getByRole("button", { name: /高级配置/ }));
+    const timeoutInput = screen.getByLabelText("超时秒数");
+    await user.clear(timeoutInput);
+    await user.type(timeoutInput, "99999");
+    const filesInput = screen.getByLabelText("上下文文件上限");
+    await user.clear(filesInput);
+    await user.type(filesInput, "501");
+    await user.click(screen.getByRole("button", { name: /创建任务/ }));
+    expect(createDraft).not.toHaveBeenCalled();
+    expect(await screen.findByText("请修正表单中的错误后再提交。")).toBeInTheDocument();
+    expect(screen.getByText("超时秒数需在 1–7200 之间")).toBeInTheDocument();
+    expect(screen.getByText("上下文文件上限需为 1–500 的整数")).toBeInTheDocument();
+  });
+
+  it("deletes a draft from edit mode after confirmation", async () => {
+    vi.mocked(getModelSettings).mockResolvedValue(modelSettingsResponse());
+    vi.mocked(getTask).mockResolvedValue(taskResponse({ id: "t-del", status: "pending" }, []));
+    vi.mocked(deleteDraft).mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    renderCreate("/app/tasks/t-del/edit");
+    await screen.findByText("编辑草稿任务");
+    await user.click(screen.getByRole("button", { name: /删除草稿/ }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(deleteDraft).toHaveBeenCalledWith("t-del"));
+    expect(await screen.findByText("工作区首页")).toBeInTheDocument();
   });
 });

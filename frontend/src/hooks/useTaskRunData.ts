@@ -1,0 +1,270 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import {
+  getReviewSummary,
+  getRun,
+  getTask,
+  listEvents,
+} from "../api/endpoints";
+import type {
+  ReviewSummaryResponse,
+  Run,
+  Task,
+  TaskEvent,
+  TaskWorkspaceData,
+} from "../api/types";
+import { errorMessage } from "../lib/api";
+
+const POLL_INTERVAL_MS = 5_000;
+const TERMINAL = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
+const STREAM_ACTIVE = new Set(["queued", "running", "awaiting_confirmation", "paused"]);
+const POLLABLE = new Set(["queued", "running", "awaiting_confirmation", "paused", "interrupted"]);
+
+function mergeEvents(previous: TaskEvent[], incoming: TaskEvent[]): TaskEvent[] {
+  const map = new Map<number, TaskEvent>();
+  for (const event of previous) {
+    map.set(event.id, event);
+  }
+  for (const event of incoming) {
+    map.set(event.id, event);
+  }
+  return [...map.values()].sort((a, b) => a.id - b.id);
+}
+
+/** Loads task/run/events/review data and keeps the selected run fresh. */
+export function useTaskRunData(
+  taskId: string,
+  runQuery: string | null,
+  onTasksChanged?: () => void,
+) {
+  const [task, setTask] = useState<Task | null>(null);
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [run, setRun] = useState<Run | null>(null);
+  const [events, setEvents] = useState<TaskEvent[]>([]);
+  const [review, setReview] = useState<ReviewSummaryResponse | null>(null);
+  const [runMissing, setRunMissing] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [pageError, setPageError] = useState<string | null>(null);
+
+  const selectedRunIdRef = useRef<string | null>(null);
+  const loadedTaskIdRef = useRef<string | null>(null);
+  const requestSeqRef = useRef(0);
+  const debounceRef = useRef<number | null>(null);
+  const statusRef = useRef<string | null>(null);
+  const onTasksChangedRef = useRef(onTasksChanged);
+  const aliveRef = useRef(true);
+
+  useEffect(() => {
+    onTasksChangedRef.current = onTasksChanged;
+  });
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  const refreshRunById = useCallback(async (runId: string) => {
+    const [detailResult, reviewResult] = await Promise.allSettled([
+      getRun(runId),
+      getReviewSummary(runId),
+    ]);
+    if (!aliveRef.current || selectedRunIdRef.current !== runId) {
+      return;
+    }
+    if (detailResult.status === "rejected") {
+      throw detailResult.reason;
+    }
+    const detail = detailResult.value;
+    const previousStatus = statusRef.current;
+    statusRef.current = detail.status;
+    setRun(detail);
+    // Review is best-effort: a failing review endpoint must not hide run state.
+    if (reviewResult.status === "fulfilled") {
+      setReview(reviewResult.value);
+    }
+    if (previousStatus !== null && previousStatus !== detail.status) {
+      onTasksChangedRef.current?.();
+    }
+    if (TERMINAL.has(detail.status)) {
+      try {
+        const history = await listEvents(runId, 0, 1_000);
+        if (selectedRunIdRef.current === runId) {
+          setEvents((prev) => mergeEvents(prev, history));
+        }
+      } catch {
+        // Status update stays even if final event backfill fails.
+      }
+    }
+  }, []);
+
+  const loadAll = useCallback(
+    async (showSpinner: boolean, overrideRunQuery?: string | null) => {
+      const seq = requestSeqRef.current + 1;
+      requestSeqRef.current = seq;
+      const query = overrideRunQuery === undefined ? runQuery : overrideRunQuery;
+      const switchingTask = loadedTaskIdRef.current !== taskId;
+      if (switchingTask) {
+        loadedTaskIdRef.current = taskId;
+        selectedRunIdRef.current = null;
+        statusRef.current = null;
+        setTask(null);
+        setRuns([]);
+        setRun(null);
+        setEvents([]);
+        setReview(null);
+        setRunMissing(false);
+        setPageError(null);
+      }
+      if (showSpinner || switchingTask) {
+        setLoading(true);
+        setPageError(null);
+      }
+      try {
+        const data: TaskWorkspaceData = await getTask(taskId);
+        if (seq !== requestSeqRef.current || !aliveRef.current) {
+          return data;
+        }
+        setTask(data.task);
+        setPageError(null);
+        const sorted = [...data.runs].sort((a, b) => a.attempt - b.attempt);
+        setRuns(sorted);
+        const exact = query ? sorted.find((item) => item.id === query) : undefined;
+        const fallback = sorted[sorted.length - 1] ?? null;
+        const selected = exact ?? fallback;
+        setRunMissing(Boolean(query && !exact && fallback));
+        if (!selected) {
+          selectedRunIdRef.current = null;
+          statusRef.current = null;
+          setRun(null);
+          setEvents([]);
+          setReview(null);
+          return data;
+        }
+        if (selectedRunIdRef.current !== selected.id) {
+          setRun(null);
+          setEvents([]);
+          setReview(null);
+        }
+        selectedRunIdRef.current = selected.id;
+        const [detailResult, eventsResult, reviewResult] = await Promise.allSettled([
+          getRun(selected.id),
+          listEvents(selected.id, 0, 1_000),
+          getReviewSummary(selected.id),
+        ]);
+        if (seq !== requestSeqRef.current || !aliveRef.current) {
+          return data;
+        }
+        if (detailResult.status === "rejected") {
+          setPageError(errorMessage(detailResult.reason, "加载运行状态失败"));
+          setRun(null);
+          return data;
+        }
+        const detail = detailResult.value;
+        setPageError(null);
+        statusRef.current = detail.status;
+        setRun(detail);
+        setEvents(eventsResult.status === "fulfilled" ? eventsResult.value : []);
+        setReview(reviewResult.status === "fulfilled" ? reviewResult.value : null);
+        return data;
+      } catch (caught) {
+        if (seq === requestSeqRef.current && aliveRef.current) {
+          setPageError(errorMessage(caught, "加载任务详情失败"));
+        }
+        return null;
+      } finally {
+        if (seq === requestSeqRef.current && aliveRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [runQuery, taskId],
+  );
+
+  useEffect(() => {
+    void loadAll(true, runQuery);
+    return () => {
+      requestSeqRef.current += 1;
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+    };
+  }, [loadAll, runQuery]);
+
+  const handleStreamEvent = useCallback(
+    (event: TaskEvent) => {
+      setEvents((prev) => mergeEvents(prev, [event]));
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+      }
+      debounceRef.current = window.setTimeout(() => {
+        debounceRef.current = null;
+        const id = selectedRunIdRef.current;
+        if (id) {
+          void refreshRunById(id).catch(() => undefined);
+        }
+      }, 150);
+    },
+    [refreshRunById],
+  );
+
+  const streamActive = Boolean(run && STREAM_ACTIVE.has(run.status));
+  const latestEventId = events.reduce((max, event) => Math.max(max, event.id), 0);
+
+  useEffect(() => {
+    if (!run || !POLLABLE.has(run.status)) {
+      return;
+    }
+    const runId = run.id;
+    const tick = () => {
+      void refreshRunById(runId).catch(() => undefined);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        tick();
+      }
+    };
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        tick();
+      }
+    }, POLL_INTERVAL_MS);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [run, refreshRunById]);
+
+  const reloadLatest = useCallback(async () => {
+    await loadAll(false, null);
+  }, [loadAll]);
+
+  const refreshRun = useCallback(() => {
+    const id = selectedRunIdRef.current;
+    if (id) {
+      void refreshRunById(id).catch(() => undefined);
+    }
+  }, [refreshRunById]);
+
+  return {
+    task,
+    runs,
+    run,
+    events,
+    review,
+    runMissing,
+    loading,
+    pageError,
+    streamActive,
+    latestEventId,
+    handleStreamEvent,
+    refreshRunById,
+    reloadLatest,
+    refreshRun,
+  };
+}

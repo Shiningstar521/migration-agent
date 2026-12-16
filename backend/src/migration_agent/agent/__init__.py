@@ -7,6 +7,8 @@ from migration_agent.agent.model import (
     ModelConfig,
     ModelError,
     ModelReply,
+    OpenAICompatibleChatModel,
+    StreamChunk,
     TokenUsage,
     ToolCall,
 )
@@ -30,6 +32,8 @@ __all__ = [
     "ModelConfig",
     "ModelError",
     "ModelReply",
+    "OpenAICompatibleChatModel",
+    "StreamChunk",
     "TokenUsage",
     "ToolCall",
     "TraceRecorder",

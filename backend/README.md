@@ -2,7 +2,7 @@
 
 Python 后端、Agent 核心与相关工具放在 `src/migration_agent/`，自动化测试放在 `tests/`。
 
-当前实现了仓库检查、迁移基线驱动器、只读 Pydantic 影响分析、阶段 4 的文件工具与隔离验证、阶段 5 的 DeepSeek 客户端、工具协议和 LangGraph 单任务流程、阶段 6 的任务/运行/事件/产物持久化与 Alembic 迁移、LangGraph interrupt、PostgreSQL checkpointer 工厂、`AgentService`/CLI 与 worker 入口、`preflight_resume` 对账、Celery/Redis 调度、心跳租约、幂等恢复、定期对账、trace 入库和协作式取消；阶段 7 已交付 `frontend/` 前端与 7 项 Playwright E2E，并新增 `GET /tasks` 列表接口、`RequestValidationError` 统一错误体、`AgentService` 可选 `checkpointer_factory` 与测试用 `scripts/frontend_e2e_server.py`；前端说明见 `../docs/阶段7/前端与端到端交互.md`。`deepseek-flash` 固定样例已通过真实运行。项目使用 Python 3.12.15，通过 uv 管理依赖与虚拟环境。
+当前实现了仓库检查、迁移基线驱动器、只读 Pydantic 影响分析、阶段 4 的文件工具与隔离验证、阶段 5 的 DeepSeek 客户端、工具协议和 LangGraph 单任务流程、阶段 6 的任务/运行/事件/产物持久化与 Alembic 迁移、LangGraph interrupt、PostgreSQL checkpointer 工厂、`AgentService`/CLI 与 worker 入口、`preflight_resume` 对账、Celery/Redis 调度、心跳租约、幂等恢复、定期对账、trace 入库和协作式取消；阶段 7 交付原版前端与端到端交互；2026-12-16 完成全量改版 P0–P3：迁移 `0004_model_settings`/`0005_drafts_and_pause`/`0006_chat_messages`，新增模型设置（`agent/model_settings.py`、`/settings/model`，逐字段合并页面覆盖 > 环境变量 > 默认值，Key 仅回掩码）、草稿 CRUD 与开始草稿、`paused` 状态与协作式暂停/继续、对话 Agent（`agent/chat*.py`、`/tasks/{id}/messages` 分页与 SSE、进程内单任务锁）、审查汇总（`agent/diff_stats.py`、`GET /runs/{id}/review`）、基于原型重建的 `frontend/`（React 19 + TypeScript + Vite 8 + Tailwind v4 + 本地 Monaco，真实 API/SSE 接入）与测试用 `scripts/frontend_e2e_server.py`（确定性模型、对话模型与多状态 helper）；前端说明见 `../docs/改版说明/全量改版说明.md`。`deepseek-flash` 固定样例已通过真实运行。项目使用 Python 3.12.15，通过 uv 管理依赖与虚拟环境。
 
 ## 安装和检查
 
@@ -12,8 +12,8 @@ Python 后端、Agent 核心与相关工具放在 `src/migration_agent/`，自�
 uv sync --locked
 uv run --locked migration-agent --help
 uv run --locked pytest
-uv run --locked ruff check src tests scripts migrations
-uv run --locked ruff format --check src tests scripts migrations
+uv run --locked ruff check
+uv run --locked ruff format --check
 uv run --locked --env-file .env alembic upgrade head
 uv run --locked --env-file .env alembic current
 uv run --locked --env-file .env alembic check
@@ -59,7 +59,7 @@ FastAPI 契约层在首次请求时惰性创建数据库引擎，导入 `migrati
 
 第 4 步已补齐心跳续租与 `running→queued` 释放、worker 所有权校验、工作区/start_checkpoint/图快照幂等恢复、Celery beat 定期对账重排（重试上限与退避）、trace 关键事件投影到 `events`（`trace:<seq>` 去重）和节点/模型/工具边界的协作式取消；Alembic `0003_run_recovery` 已应用。阶段 7 前置 SSE 端点 `GET /runs/{run_id}/events/stream` 已实现（`after_id`/`Last-Event-ID`、heartbeat、终态或 `interrupted` 关闭、全局鉴权），`run_in_threadpool` 执行同步仓储查询；新增 `POST /runs/{run_id}/resume`（`queued` 预检后投递 start/resume，`interrupted` 按恢复决策重排，其他状态 409 `run_not_resumable`）、请求预算/超时/上下文上限、`MIGRATION_AGENT_ALLOWED_IMAGES` 镜像白名单与 `MIGRATION_AGENT_CORS_ORIGINS` 显式 CORS 配置。outbox、硬超时和跨机器路径映射仍未实现。
 
-API 默认按单用户本机使用设计：uvicorn 未指定 `--host` 时只监听 `127.0.0.1`，请求体不接受 `base_url`，模型地址只由服务端/worker 环境变量决定。`MIGRATION_AGENT_API_TOKEN` 设置后要求 `Authorization: Bearer <token>`（全局中间件同时保护 `/docs`、`/openapi.json`、`/redoc`）；未设置时只允许 loopback 客户端，非 loopback 返回 403，且拒绝带代理头或非本机 `Host` 的请求（403 `proxy_access_requires_token`）。`MIGRATION_AGENT_ALLOWED_ROOTS` 用 `os.pathsep` 分隔允许根目录，未设置时不做路径限制；`MIGRATION_AGENT_ALLOWED_IMAGES` 用逗号分隔允许镜像；`MIGRATION_AGENT_CORS_ORIGINS` 用逗号分隔显式 origin（`*` 被拒绝），未设置时不启用 CORS，本地开发推荐使用 Vite proxy 同源转发；SSE 在前端使用 `fetch` 流式读取以携带 Bearer header（原生 `EventSource` 不能设置请求头）。对外暴露前必须配置 token、路径/镜像白名单，并保持 `--host 127.0.0.1` 或放在受信反向代理后。
+API 默认按单用户本机使用设计：uvicorn 未指定 `--host` 时只监听 `127.0.0.1`；任务创建/运行配置请求体不接受 `base_url`，模型地址只由服务端/worker 环境变量或 `/settings/model` 页面设置（服务端校验后存入本机数据库）决定。`MIGRATION_AGENT_API_TOKEN` 设置后要求 `Authorization: Bearer <token>`（全局中间件同时保护 `/docs`、`/openapi.json`、`/redoc`）；未设置时只允许 loopback 客户端，非 loopback 返回 403，且拒绝带代理头或非本机 `Host` 的请求（403 `proxy_access_requires_token`）。`MIGRATION_AGENT_ALLOWED_ROOTS` 用 `os.pathsep` 分隔允许根目录，未设置时不做路径限制；`MIGRATION_AGENT_ALLOWED_IMAGES` 用逗号分隔允许镜像；`MIGRATION_AGENT_CORS_ORIGINS` 用逗号分隔显式 origin（`*` 被拒绝），未设置时不启用 CORS，本地开发推荐使用 Vite proxy 同源转发；SSE 在前端使用 `fetch` 流式读取以携带 Bearer header（原生 `EventSource` 不能设置请求头）。对外暴露前必须配置 token、路径/镜像白名单，并保持 `--host 127.0.0.1` 或放在受信反向代理后。
 
 真实仓库任务可以用 `--scope-include`、`--scope-exclude`、`--core-file` 和 `--source-commit` 限定范围；范围会写入 `task.json`，并由 `list_files`、`read_file`、`search_text` 和 `apply_patch` 执行。
 

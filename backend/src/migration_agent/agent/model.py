@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -57,6 +57,12 @@ class ModelReply:
     finish_reason: str | None = None
 
 
+@dataclass(frozen=True)
+class StreamChunk:
+    text: str | None = None
+    usage: TokenUsage | None = None
+
+
 class ChatModel(Protocol):
     def complete(
         self,
@@ -75,9 +81,9 @@ class ModelConfig:
     max_retries: int = DEFAULT_MAX_RETRIES
 
     @classmethod
-    def from_env(cls) -> ModelConfig:
+    def from_env(cls, require_key: bool = True) -> ModelConfig:
         api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-        if not api_key:
+        if not api_key and require_key:
             raise ModelError(
                 "DEEPSEEK_API_KEY is not set. Configure it in the environment before running the agent."
             )
@@ -106,11 +112,12 @@ class ModelConfig:
         )
 
 
-class DeepSeekChatModel:
-    """OpenAI-compatible DeepSeek chat client with tool calling enabled."""
+class OpenAICompatibleChatModel:
+    """OpenAI-compatible chat client with tool calling and streaming support."""
 
-    def __init__(self, config: ModelConfig):
+    def __init__(self, config: ModelConfig, *, temperature: float = 0.0):
         self._config = config
+        self._temperature = temperature
         self.max_retries = config.max_retries
         self._client = OpenAI(
             api_key=config.api_key,
@@ -127,7 +134,7 @@ class DeepSeekChatModel:
         request: dict[str, Any] = {
             "model": self._config.model,
             "messages": [dict(message) for message in messages],
-            "temperature": 0,
+            "temperature": self._temperature,
         }
         if tools:
             request["tools"] = [dict(tool) for tool in tools]
@@ -135,9 +142,9 @@ class DeepSeekChatModel:
         try:
             response = self._client.chat.completions.create(**request)
         except Exception as error:
-            raise ModelError(f"DeepSeek request failed: {type(error).__name__}: {error}") from error
+            raise ModelError(f"model request failed: {type(error).__name__}: {error}") from error
         if not response.choices:
-            raise ModelError("DeepSeek returned no choices.")
+            raise ModelError("model returned no choices.")
         choice = response.choices[0]
         message = choice.message
         calls = tuple(
@@ -154,3 +161,53 @@ class DeepSeekChatModel:
             usage=TokenUsage.from_openai(response.usage),
             finish_reason=choice.finish_reason,
         )
+
+    def stream_chat(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        temperature: float = 0.3,
+        max_tokens: int | None = None,
+    ) -> Iterator[StreamChunk]:
+        request: dict[str, Any] = {
+            "model": self._config.model,
+            "messages": [dict(message) for message in messages],
+            "temperature": temperature,
+            "stream": True,
+        }
+        if max_tokens is not None:
+            request["max_tokens"] = max_tokens
+        stream = None
+        try:
+            try:
+                stream = self._client.chat.completions.create(
+                    stream_options={"include_usage": True},
+                    **request,
+                )
+            except Exception as error:
+                if getattr(error, "status_code", None) != 400:
+                    raise
+                stream = self._client.chat.completions.create(**request)
+            for chunk in stream:
+                usage_obj = getattr(chunk, "usage", None)
+                usage = TokenUsage.from_openai(usage_obj) if usage_obj is not None else None
+                text: str | None = None
+                choices = getattr(chunk, "choices", None) or ()
+                if choices:
+                    delta = getattr(choices[0], "delta", None)
+                    if delta is not None:
+                        text = getattr(delta, "content", None)
+                yield StreamChunk(text=text, usage=usage)
+        except Exception as error:
+            raise ModelError(f"model request failed: {type(error).__name__}: {error}") from error
+        finally:
+            if stream is not None:
+                close = getattr(stream, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:
+                        pass
+
+
+DeepSeekChatModel = OpenAICompatibleChatModel

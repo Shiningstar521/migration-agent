@@ -1,82 +1,38 @@
 import { expect, test } from "@playwright/test";
 
-import {
-  createTaskViaUi,
-  fillTaskForm,
-  paths,
-  runStateHelper,
-  waitForStatus,
-} from "./support";
+import { createDraftViaApi, ensureModelConfigured, latestRunId } from "./support";
 
-test("cancels a queued run through the confirmation modal", async ({ page }) => {
-  const ref = runStateHelper("queued");
-  await page.goto(`/tasks/${ref.task_id}`);
-  await waitForStatus(page, "排队中");
-
-  await page.getByRole("button", { name: "取消任务" }).click();
-  await expect(page.getByRole("dialog")).toBeVisible();
-  await page.getByRole("button", { name: "确认取消" }).click();
-  await waitForStatus(page, "已取消");
+test.beforeEach(async ({ page }) => {
+  await ensureModelConfigured(page);
 });
 
-test("resumes an interrupted run and completes after approval", async ({ page }) => {
-  const ref = runStateHelper("interrupted");
-  await page.goto(`/tasks/${ref.task_id}`);
-  await waitForStatus(page, "已中断");
-
-  await page.getByRole("button", { name: "恢复运行" }).click();
-  await waitForStatus(page, "等待确认");
-  await expect(page.locator(".plan-card__summary")).toContainText("Migrate the sample");
-  await page.getByRole("button", { name: "批准并执行" }).click();
-  await waitForStatus(page, "成功");
+test("rejecting a plan ends the run as cancelled/plan_rejected", async ({ page }) => {
+  const taskId = await createDraftViaApi(page, { title: "E2E 拒绝计划" });
+  await page.goto(`/app/tasks/${taskId}`);
+  await page.getByRole("button", { name: "开始任务" }).click();
+  const reject = page.getByRole("button", { name: "拒绝计划" });
+  await expect(reject).toBeVisible({ timeout: 30_000 });
+  await reject.click();
+  await expect(page.getByRole("heading", { name: "计划已拒绝" })).toBeVisible({ timeout: 30_000 });
+  const runId = await latestRunId(page, taskId);
+  const status = await (await page.request.get(`/api/runs/${runId}`)).json();
+  expect(status.run.status).toBe("cancelled");
+  expect(status.run.stop_reason).toBe("plan_rejected");
 });
 
-test("shows a 422 path error and stays on the create page", async ({ page }) => {
-  await page.goto("/tasks/new");
-  await fillTaskForm(page, { source: `${paths.repoRoot}/README.md` });
-  await page.getByRole("button", { name: "提交迁移任务" }).click();
-
-  await expect(page.getByText(/outside the allowed roots/)).toBeVisible();
-  await expect(page).toHaveURL(/\/tasks\/new$/);
-});
-
-test("shows a failed run and prefills a new task from it", async ({ page }) => {
-  await page.goto("/tasks/new");
-  await fillTaskForm(page);
-  await page.getByText(/高级配置/).click();
-  await page.getByLabel("模型调用上限").fill("0");
-  await page.getByRole("button", { name: "提交迁移任务" }).click();
-
-  await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]+$/);
-  await waitForStatus(page, "失败");
-  await expect(page.locator(".run-failure")).toContainText("budget_exhausted");
-  await page.getByRole("link", { name: "新建任务（预填当前配置）" }).click();
-  await expect(page).toHaveURL(/\/tasks\/new\?from=/);
-  await expect(page.getByLabel("来源仓库路径")).toHaveValue(paths.source);
-});
-
-test("sends only one confirmation request while the action is busy", async ({
-  page,
-}) => {
-  let confirmRequests = 0;
-  await page.route("**/api/runs/*/confirm", async (route) => {
-    confirmRequests += 1;
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    await route.continue();
+test("cancelling an awaiting-confirmation task stops it", async ({ page }) => {
+  const taskId = await createDraftViaApi(page, { title: "E2E 取消任务" });
+  await page.goto(`/app/tasks/${taskId}`);
+  await page.getByRole("button", { name: "开始任务" }).click();
+  await expect(page.getByRole("button", { name: "批准并执行" })).toBeVisible({
+    timeout: 30_000,
   });
-
-  await createTaskViaUi(page);
-  await waitForStatus(page, "等待确认");
-  const approve = page.getByRole("button", { name: "批准并执行" });
-  await approve.click();
-  await expect(approve).toBeDisabled();
-  await page.evaluate(() => {
-    const buttons = Array.from(document.querySelectorAll("button"));
-    const target = buttons.find((button) =>
-      button.textContent?.includes("批准并执行"),
-    ) as HTMLButtonElement | undefined;
-    target?.click();
-  });
-  await waitForStatus(page, "成功");
-  expect(confirmRequests).toBe(1);
+  await page.getByRole("button", { name: /取消任务/ }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "确认取消" }).click();
+  await expect(page.getByRole("heading", { name: "任务已取消" })).toBeVisible({ timeout: 30_000 });
+  const runId = await latestRunId(page, taskId);
+  const status = await (await page.request.get(`/api/runs/${runId}`)).json();
+  expect(status.run.status).toBe("cancelled");
 });
