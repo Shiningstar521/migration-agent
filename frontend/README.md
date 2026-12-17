@@ -17,7 +17,7 @@ npm install
 npm run dev        # http://localhost:5173，/api 代理到 VITE_API_TARGET
 npm run lint       # oxlint
 npm run typecheck  # tsc --noEmit
-npm run test       # Vitest（29 files / 158 tests）
+npm run test       # Vitest（31 files / 166 tests）
 npm run build      # tsc --noEmit && vite build
 npm run test:e2e   # Playwright（24 tests；自动启动 8765 确定性后端与 5173 Vite）
 ```
