@@ -101,7 +101,7 @@ uv run --locked --env-file .env celery -A migration_agent.worker.celery_app work
 uv run --locked --env-file .env celery -A migration_agent.worker.celery_app beat --loglevel=info
 ```
 
-API 与 worker 必须加载同一个 `backend/.env`；`MIGRATION_AGENT_REDIS_URL` 未设置时 API 退回 `NullDispatcher`（任务停在 `queued`）。Redis 只做 broker，队列键带 `migration_agent:` 前缀，不要对本机 Redis 执行 `FLUSHALL`。本地没有 Docker CLI，本地 worker 只支持 `validation_mode=host`，docker 模式仍只在 Ubuntu VM 上验证。
+API 与 worker 必须加载同一个 `backend/.env`；`MIGRATION_AGENT_REDIS_URL` 未设置时 API 退回 `NullDispatcher`（任务停在 `queued`）。Redis 只做 broker，队列键带 `migration_agent:` 前缀，不要对本机 Redis 执行 `FLUSHALL`。本地没有 Docker CLI，本地 worker 只支持 `validation_mode=host`；Docker 模式设计支持（validation_mode=docker），已在 Ubuntu VM 历史阶段验证；最终版本未重新做 Ubuntu Docker 验收。
 
 ### 4. 启动前端
 
@@ -210,6 +210,15 @@ npm run test:e2e    # Playwright：24 条；24 passed（2026-12-17 复跑，flow
 E2E 使用系统 Chrome/Edge（`PLAYWRIGHT_BROWSER_PATH` 可覆盖，不下载 Playwright Chromium）；`playwright.config.ts` 自动启动确定性后端 `backend/scripts/frontend_e2e_server.py`（端口 8765，SQLite + InMemorySaver + 脚本化模型 + 真实 host 验收）和 Vite（端口 5173，`VITE_API_TARGET=http://127.0.0.1:8765`）。截图验收可用 `CAPTURE_SCREENSHOTS=1 npx playwright test e2e/visual.spec.ts` 重新生成到 `docs/改版说明/截图/`。完整前端说明见 `frontend/README.md` 与 `docs/改版说明/全量改版说明.md`。Playwright E2E 不在 GitHub Actions 中运行，请按上述命令在本地执行。
 
 项目源码、测试、依赖锁文件和阶段文档纳入 Git 版本管理；虚拟环境、缓存、运行产物和本地配置由 `.gitignore` 排除。`inspect-repo` 可以检查已有提交的本地仓库，详细用法见阶段 2 文档。
+
+## 已知限制与后续计划
+
+- 单用户本机部署，无登录体系；访问令牌可选，`sessionStorage` 保存；页面保存的模型 Key 明文在本机数据库。API 默认仅监听回环地址，对外暴露前必须配置鉴权、路径白名单与镜像白名单。
+- 尚未实现 outbox/事务消息，任务派发失败走补偿取消并返回 503；取消为协作式，阻塞中的模型或验收调用需返回后才停止。
+- 不做跨机器路径映射（worker 与 API 必须同机、路径本地可见）；Windows 本地 worker 必须 `--pool=solo`，不支持 `task_reject_on_worker_lost`，且仅支持 `validation_mode=host`。
+- Docker 模式：设计支持 Docker 模式（validation_mode=docker），已在 Ubuntu VM 历史阶段验证；最终版本未重新做 Ubuntu Docker 验收。
+- C3：任务级 `model_name` 覆盖当前为只读展示 + 引导去设置页/草稿编辑清空；不提供任务页直接清空覆盖入口（需 `PATCH /tasks/{id}`，语义待定）。
+- C6：429 当前按 4xx 统一不自动重试；是否需要按 `Retry-After` 退避重试待产品/接口约定。
 
 ## License
 
