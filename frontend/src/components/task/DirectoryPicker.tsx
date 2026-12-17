@@ -1,12 +1,5 @@
 import { useCallback, useRef, useState, type ChangeEvent } from "react";
-import {
-  ArrowUp,
-  FileText,
-  Folder,
-  FolderOpen,
-  LoaderCircle,
-  MonitorUp,
-} from "lucide-react";
+import { ArrowUp, FileText, Folder, LoaderCircle, MonitorUp } from "lucide-react";
 
 import { browseDirectories, resolveNativePick } from "../../api/endpoints";
 import { Button, Modal } from "../ui";
@@ -37,7 +30,7 @@ function fingerprint(files: FileList | null): { name: string; samples: string[] 
 export function DirectoryPicker({
   value,
   onSelect,
-  label = "浏览文件夹",
+  label = "浏览文件",
   mode = "dir",
   extensions,
 }: {
@@ -76,11 +69,6 @@ export function DirectoryPicker({
       setLoading(false);
     }
   }, []);
-
-  const openManual = () => {
-    setOpen(true);
-    void load(value.trim());
-  };
 
   const handleNative = async (event: ChangeEvent<HTMLInputElement>) => {
     const picked = event.target.files;
@@ -157,28 +145,17 @@ export function DirectoryPicker({
 
   return (
     <>
-      <div className="flex items-center gap-1.5">
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          disabled={resolving}
-          onClick={() => inputRef.current?.click()}
-          title="从本机选择，自动定位到允许目录内的完整路径"
-        >
-          {resolving ? <LoaderCircle size={14} className="animate-spin" /> : <MonitorUp size={14} />}
-          {resolving ? "定位中…" : label}
-        </Button>
-        <button
-          type="button"
-          onClick={openManual}
-          title="手动浏览目录"
-          aria-label="手动浏览"
-          className="hidden rounded-lg border border-line p-2 text-ink3 transition-colors hover:bg-muted hover:text-ink sm:inline-flex"
-        >
-          <FolderOpen size={14} />
-        </button>
-      </div>
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        disabled={resolving}
+        onClick={() => inputRef.current?.click()}
+        title="从本机选择，自动定位到允许目录内的完整路径"
+      >
+        {resolving ? <LoaderCircle size={14} className="animate-spin" /> : <MonitorUp size={14} />}
+        {resolving ? "定位中…" : label}
+      </Button>
       <input
         ref={inputRef}
         type="file"

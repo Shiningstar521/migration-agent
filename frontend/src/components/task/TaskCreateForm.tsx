@@ -107,7 +107,6 @@ export function TaskCreateForm({
             <DirectoryPicker
               value={form.acceptance}
               onSelect={(path) => onChange("acceptance", path)}
-              label="浏览文件"
               mode="file"
               extensions={[".py"]}
             />

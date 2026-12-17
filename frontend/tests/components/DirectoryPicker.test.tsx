@@ -19,34 +19,46 @@ const listing = (path: string) => ({
 
 const nativeInput = () => document.querySelector('input[aria-hidden="true"]') as HTMLInputElement;
 
+/** A native pick that resolves nowhere opens the manual-browse modal as fallback. */
+async function openManualFallback() {
+  vi.mocked(resolveNativePick).mockResolvedValue({ path: "", roots: [], candidates: [] });
+  vi.mocked(browseDirectories).mockResolvedValue(listing("C:\\work"));
+  const file = new File(["x"], "unknown.tmp");
+  Object.defineProperty(file, "webkitRelativePath", { value: "unknown-dir/unknown.tmp" });
+  fireEvent.change(nativeInput(), { target: { files: [file] } });
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "选择当前目录" })).toBeInTheDocument(),
+  );
+}
+
 describe("DirectoryPicker", () => {
   beforeEach(() => {
     vi.mocked(browseDirectories).mockReset();
     vi.mocked(resolveNativePick).mockReset();
   });
 
-  it("picks the current directory via manual browse", async () => {
-    vi.mocked(browseDirectories).mockResolvedValue(listing("C:\\work\\repo"));
+  it("picks the current directory via manual browse fallback", async () => {
     const onSelect = vi.fn();
     const user = userEvent.setup();
-    render(<DirectoryPicker value="C:\\work\\repo" onSelect={onSelect} />);
+    render(<DirectoryPicker value="" onSelect={onSelect} />);
 
-    await user.click(screen.getByRole("button", { name: "手动浏览" }));
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "选择当前目录" })).toBeEnabled(),
-    );
+    await openManualFallback();
     await user.click(screen.getByRole("button", { name: "选择当前目录" }));
-    expect(onSelect).toHaveBeenCalledWith("C:\\work\\repo");
+    expect(onSelect).toHaveBeenCalledWith("C:\\work");
   });
 
-  it("navigates into a child directory in manual browse", async () => {
+  it("navigates into a child directory in manual browse fallback", async () => {
+    vi.mocked(resolveNativePick).mockResolvedValue({ path: "", roots: [], candidates: [] });
     vi.mocked(browseDirectories)
+      .mockResolvedValueOnce(listing("C:\\work"))
       .mockResolvedValueOnce(listing("C:\\work"))
       .mockResolvedValueOnce(listing("C:\\work\\repo"));
     const user = userEvent.setup();
     render(<DirectoryPicker value="" onSelect={vi.fn()} />);
 
-    await user.click(screen.getByRole("button", { name: "手动浏览" }));
+    const file = new File(["x"], "unknown.tmp");
+    Object.defineProperty(file, "webkitRelativePath", { value: "unknown-dir/unknown.tmp" });
+    fireEvent.change(nativeInput(), { target: { files: [file] } });
     await waitFor(() => expect(screen.getByText("repo")).toBeInTheDocument());
     await user.click(screen.getByText("repo"));
     await waitFor(() =>
@@ -54,7 +66,8 @@ describe("DirectoryPicker", () => {
     );
   });
 
-  it("filters files by extension and selects a file path via manual browse", async () => {
+  it("filters files by extension and selects a file path via manual browse fallback", async () => {
+    vi.mocked(resolveNativePick).mockResolvedValue({ path: "", roots: [], candidates: [] });
     vi.mocked(browseDirectories).mockResolvedValue(listing("C:\\work\\acceptance"));
     const onSelect = vi.fn();
     const user = userEvent.setup();
@@ -67,7 +80,8 @@ describe("DirectoryPicker", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "手动浏览" }));
+    const file = new File(["x"], "unknown.tmp");
+    fireEvent.change(nativeInput(), { target: { files: [file] } });
     await waitFor(() => expect(screen.getByText("contract.py")).toBeInTheDocument());
     expect(screen.queryByText("notes.txt")).not.toBeInTheDocument();
     await user.click(screen.getByText("contract.py"));
