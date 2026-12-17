@@ -19,7 +19,7 @@ npm run lint       # oxlint
 npm run typecheck  # tsc --noEmit
 npm run test       # Vitest（41 files / 227 tests；2026-12-17 全量运行结果，以 CI 为准）
 npm run build      # tsc --noEmit && vite build
-npm run test:e2e   # Playwright（24 tests；历史记录 23 passed / 1 failed，flow 8 固定预算数据已修复待重跑，来源待确认，本轮未复跑，以 CI 为准）
+npm run test:e2e   # Playwright（24 tests；2026-12-17 复跑 24 passed，flow 8 已通过，以 CI 为准）
 ```
 
 环境变量见 `.env.example`：
