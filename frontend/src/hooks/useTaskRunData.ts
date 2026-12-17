@@ -16,9 +16,26 @@ import type {
 import { errorMessage } from "../lib/api";
 
 const POLL_INTERVAL_MS = 5_000;
+const EVENT_PAGE_SIZE = 1_000;
+const MAX_EVENT_PAGES = 10;
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 const STREAM_ACTIVE = new Set(["queued", "running", "awaiting_confirmation", "paused"]);
 const POLLABLE = new Set(["queued", "running", "awaiting_confirmation", "paused", "interrupted"]);
+
+/** Load the run's events in ascending order, following `after_id` pages. */
+async function listAllEvents(runId: string): Promise<TaskEvent[]> {
+  const events: TaskEvent[] = [];
+  let afterId = 0;
+  for (let page = 0; page < MAX_EVENT_PAGES; page += 1) {
+    const batch = await listEvents(runId, afterId, EVENT_PAGE_SIZE);
+    events.push(...batch);
+    if (batch.length < EVENT_PAGE_SIZE) {
+      break;
+    }
+    afterId = batch[batch.length - 1].id;
+  }
+  return events;
+}
 
 function mergeEvents(previous: TaskEvent[], incoming: TaskEvent[]): TaskEvent[] {
   const map = new Map<number, TaskEvent>();
@@ -89,7 +106,7 @@ export function useTaskRunData(
     }
     const [reviewResult, historyResult] = await Promise.allSettled([
       getReviewSummary(runId),
-      listEvents(runId, 0, 1_000),
+      listAllEvents(runId),
     ]);
     if (
       !aliveRef.current ||
@@ -160,7 +177,7 @@ export function useTaskRunData(
         selectedRunIdRef.current = selected.id;
         const [detailResult, eventsResult, reviewResult] = await Promise.allSettled([
           getRun(selected.id),
-          listEvents(selected.id, 0, 1_000),
+          listAllEvents(selected.id),
           getReviewSummary(selected.id),
         ]);
         if (seq !== requestSeqRef.current || !aliveRef.current) {

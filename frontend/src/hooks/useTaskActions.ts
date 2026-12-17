@@ -87,7 +87,12 @@ export function useTaskActions({
       try {
         await confirmRun(targetId, true);
       } catch (caught) {
-        setActionError(errorPayload(caught, "批准计划失败"));
+        const code = errorCodeOf(caught);
+        setActionError(
+          code === "model_not_configured"
+            ? { code, message: "模型未配置，请先完成模型设置" }
+            : errorPayload(caught, "批准计划失败"),
+        );
         await refreshRunById(targetId).catch(() => undefined);
         return;
       }

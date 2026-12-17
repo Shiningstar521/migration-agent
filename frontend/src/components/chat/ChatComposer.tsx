@@ -139,6 +139,10 @@ export function ChatComposer({
           value={input}
           onChange={(event) => onInputChange(event.target.value)}
           onKeyDown={(event) => {
+            // Do not send while an IME composition (e.g. Chinese pinyin) is active.
+            if (event.nativeEvent.isComposing || event.keyCode === 229) {
+              return;
+            }
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
               void handleSend();

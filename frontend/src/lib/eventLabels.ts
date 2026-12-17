@@ -102,6 +102,14 @@ const STATUS_LABELS: Record<string, string> = {
   lease_lost: "租约丢失",
   recovery_unavailable: "恢复不可用",
   recovery_exhausted: "恢复次数耗尽",
+  preflight_failed: "预检未通过",
+  workspace_error: "工作区异常",
+  service_error: "服务内部错误",
+  model_not_configured: "模型未配置",
+  tool_loop_limit: "工具调用循环",
+  run_not_resumable: "运行不可恢复",
+  run_not_queued: "运行未排队",
+  invalid_artifact: "产物无效",
   unknown: "未知状态",
 };
 

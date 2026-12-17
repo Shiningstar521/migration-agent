@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -122,6 +122,20 @@ describe("ChatPanel", () => {
     await user.click(stop);
     expect(onStop).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("button", { name: "发送消息" })).not.toBeInTheDocument();
+  });
+
+  it("does not send on Enter while an IME composition is active", async () => {
+    vi.mocked(getModelSettings).mockResolvedValue(modelSettingsResponse());
+    const onSend = vi.fn(async () => true);
+    renderChat(props({ run: runWith("running"), onSend }));
+    const input = await screen.findByPlaceholderText(/问问 Agent/);
+    fireEvent.change(input, { target: { value: "迁移计划" } });
+
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(onSend).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("迁移计划"));
   });
 
   it("renders markdown code blocks and inline alerts including the model settings shortcut", async () => {

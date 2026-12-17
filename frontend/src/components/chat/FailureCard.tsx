@@ -19,8 +19,11 @@ export function FailureCard({ run, onNewTask }: { run: Run; onNewTask: () => voi
           <p className="mt-1 text-[13px] leading-6 text-ink2">{run.errorMessage ?? "任务未能完成。"}</p>
           <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
             {run.errorCode ? (
-              <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-danger">
-                错误码 {run.errorCode}
+              <span
+                className="rounded bg-surface px-1.5 py-0.5 font-mono text-danger"
+                title={run.errorCode}
+              >
+                错误码 {statusLabel(run.errorCode)}
               </span>
             ) : null}
             {run.stopReason ? (
