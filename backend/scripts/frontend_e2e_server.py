@@ -291,6 +291,19 @@ def task_payload(work_dir: Path) -> dict[str, Any]:
     }
 
 
+E2E_FIXTURE_BUDGET = AgentBudget(
+    max_model_calls=12,
+    max_tool_calls=30,
+    max_repair_rounds=2,
+    max_tokens=200_000,
+    max_seconds=600,
+    max_execute_turns=10,
+    max_plan_attempts=2,
+    max_tool_failures=4,
+    max_context_chars=120_000,
+)
+
+
 def _run_config(work_dir: Path) -> AgentRunConfig:
     return AgentRunConfig(
         source=SOURCE,
@@ -299,7 +312,7 @@ def _run_config(work_dir: Path) -> AgentRunConfig:
         validation_mode="host",
         target_project=TARGET,
         timeout_seconds=120.0,
-        budget=AgentBudget(),
+        budget=E2E_FIXTURE_BUDGET,
         max_context_files=5,
         max_context_bytes=10_000,
     )
