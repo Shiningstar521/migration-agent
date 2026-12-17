@@ -26,7 +26,7 @@ from migration_agent.tools import create_checkpoint, generate_diff
 OMITTED_TOOL_RESULT = "[earlier tool result omitted to bound context]"
 # Read-only tools and acceptance runs are the realistic loop sources; mutating
 # tools are left to the tool-failure budget so patch retries still work.
-LOOP_TRACKED_TOOLS = frozenset({"read_file", "list_files", "read_many", "run_tests"})
+LOOP_TRACKED_TOOLS = frozenset({"read_file", "list_files", "search_text", "run_tests"})
 
 
 def _tool_reference(call_id: str, refs: dict[str, tuple[str, str]]) -> str:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -1515,6 +1516,116 @@ def test_reconcile_dispatch_failure_cancels_requeued_run(worker_factory, monkeyp
     assert "run_cancelled" in event_types
 
 
+def test_reconcile_transient_dispatch_failure_keeps_run_queued(worker_factory, monkeypatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    from sqlalchemy import update
+
+    from migration_agent.storage.models import Run
+
+    harness = worker_factory([], eager=True)
+    prepared = harness.service.prepare_start(harness.config())
+    claimed = harness.repository.claim_run(
+        prepared["run_id"],
+        worker_id="dead-worker",
+        lease_seconds=60,
+    )
+    assert claimed is not None
+    with harness.database.sessions.begin() as session:
+        session.execute(
+            update(Run)
+            .where(Run.id == claimed.id)
+            .values(lease_expires_at=datetime.now(UTC) - timedelta(seconds=5))
+        )
+
+    def failing_dispatch(_self, _run_id, *, countdown=None) -> None:
+        raise RedisConnectionError("broker temporarily unavailable")
+
+    monkeypatch.setattr(CeleryDispatcher, "enqueue_start", failing_dispatch)
+
+    result = harness.app.tasks[TASK_RECONCILE].apply()
+
+    assert result.result["actions"] == [{"run_id": prepared["run_id"], "action": "start"}]
+    run = harness.repository.get_run(prepared["run_id"])
+    assert run.status == RunStatus.QUEUED.value
+    task = harness.repository.get_task(prepared["task_id"])
+    assert task.status == "queued"
+    events = harness.repository.list_events(run_id=run.id)
+    event_types = [event.type for event in events]
+    assert "reconcile_dispatch_failed" in event_types
+    assert "run_cancelled" not in event_types
+    failed = [event for event in events if event.type == "reconcile_dispatch_failed"]
+    assert failed[-1].payload["transient"] is True
+
+
+def test_worker_logs_database_task_id_separately_from_request_id(worker_factory, caplog) -> None:
+    harness = worker_factory([_plan_reply()], eager=False)
+    prepared = harness.service.prepare_start(harness.config())
+
+    with caplog.at_level(logging.INFO, logger="migration_agent.worker.tasks"):
+        result = harness.app.tasks[TASK_EXECUTE_START].apply(args=[prepared["run_id"]])
+
+    received = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("worker task received:")
+    ]
+    assert received
+    assert f"run_id={prepared['run_id']}" in received[0]
+    assert f"task_id={prepared['task_id']}" in received[0]
+    assert "request_id=" in received[0]
+    assert result.result["task_id"] == prepared["task_id"]
+
+
+def test_worker_rejects_task_outside_allowed_roots(worker_factory, monkeypatch, tmp_path) -> None:
+    harness = worker_factory([_plan_reply()], eager=False)
+    prepared = harness.service.prepare_start(harness.config())
+    monkeypatch.setenv("MIGRATION_AGENT_ALLOWED_ROOTS", str(tmp_path / "only-allowed"))
+
+    result = harness.app.tasks[TASK_EXECUTE_START].apply(args=[prepared["run_id"]])
+
+    assert result.result["status"] == "service_error"
+    run = harness.repository.get_run(prepared["run_id"])
+    assert run.status == RunStatus.FAILED.value
+    assert run.error_code == "path_not_allowed"
+    assert harness.model.requests == []
+    assert not Path(run.workspace_path).exists()
+
+
+@pytest.mark.parametrize(
+    ("confirmation", "confirmed_at"),
+    [(None, None), ("approved", None)],
+)
+def test_resume_requires_recorded_confirmation(worker_factory, confirmation, confirmed_at) -> None:
+    from sqlalchemy import update
+
+    from migration_agent.storage.models import Run, Task
+
+    harness = worker_factory([_plan_reply(), _patch_reply(), _done_reply()], eager=False)
+    prepared = harness.service.prepare_start(harness.config())
+    started = harness.service.execute_start(prepared["run_id"])
+    assert started["status"] == "awaiting_confirmation"
+    with harness.database.sessions.begin() as session:
+        session.execute(
+            update(Run)
+            .where(Run.id == UUID(prepared["run_id"]))
+            .values(status="queued", confirmation=confirmation, confirmed_at=confirmed_at)
+        )
+        session.execute(
+            update(Task).where(Task.id == UUID(prepared["task_id"])).values(status="queued")
+        )
+    calls_before = len(harness.model.requests)
+
+    result = harness.app.tasks[TASK_EXECUTE_RESUME].apply(args=[prepared["run_id"]])
+
+    assert result.result["status"] == "service_error"
+    run = harness.repository.get_run(prepared["run_id"])
+    assert run.status == RunStatus.FAILED.value
+    assert run.error_code == "confirmation_required"
+    assert len(harness.model.requests) == calls_before
+
+
 def test_graph_continue_detects_pending_tasks_without_next() -> None:
     from migration_agent.agent.service import AgentService
 
@@ -1535,6 +1646,8 @@ def test_budget_restores_counters_from_trace_after_crash() -> None:
     )
     trace.record("tool_call", name="read_file", ok=True)
     trace.record("tool_call", name="replace_text", ok=True)
+    trace.events[0]["at"] = "2026-01-01T00:00:00+00:00"
+    trace.events[-1]["at"] = "2026-01-01T01:00:00+00:00"
     config = SimpleNamespace(
         budget=AgentBudget(max_model_calls=10, max_tool_calls=10, max_tokens=10_000)
     )
@@ -1543,6 +1656,7 @@ def test_budget_restores_counters_from_trace_after_crash() -> None:
     assert restored.model_calls == 1
     assert restored.tool_calls == 2
     assert restored.usage.total_tokens == 120
+    assert restored.elapsed_seconds() < 1.0
 
     # A persisted snapshot that is ahead of the trace stays authoritative.
     stored = {"model_calls": 4, "tool_calls": 9, "total_tokens": 900, "elapsed_seconds": 12.5}
@@ -1550,6 +1664,12 @@ def test_budget_restores_counters_from_trace_after_crash() -> None:
     assert kept.model_calls == 4
     assert kept.tool_calls == 9
     assert kept.elapsed_seconds() >= 12.5
+
+    stored_elapsed = {"model_calls": 0, "tool_calls": 0, "elapsed_seconds": 7.5}
+    restored_elapsed = AgentService._restore_budget(
+        config, SimpleNamespace(usage=stored_elapsed), trace
+    )
+    assert 7.5 <= restored_elapsed.elapsed_seconds() < 8.5
 
 
 # --------------------------------------------------- real Redis (opt-in only)

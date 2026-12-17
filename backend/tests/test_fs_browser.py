@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from migration_agent.api import fs_browser
 from migration_agent.api.app import create_app
 from migration_agent.api.security import ALLOWED_ROOTS_ENV
 
@@ -176,3 +179,106 @@ def test_resolve_native_never_returns_paths_outside_roots(
     finally:
         (outside / "pyproject.toml").unlink(missing_ok=True)
         outside.rmdir()
+
+
+def _make_dir_link(link: Path, target: Path) -> bool:
+    if os.name == "nt":
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.returncode == 0
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        return False
+    return True
+
+
+def _remove_dir_link(link: Path) -> None:
+    if link.is_symlink():
+        link.unlink()
+    elif link.exists():
+        link.rmdir()
+
+
+def test_browse_filters_hidden_directories_and_files(client: TestClient, tmp_path: Path) -> None:
+    (tmp_path / "visible").mkdir()
+    (tmp_path / ".hidden-dir").mkdir()
+    (tmp_path / "visible.txt").write_text("x", encoding="utf-8")
+    (tmp_path / ".hidden.txt").write_text("x", encoding="utf-8")
+
+    response = client.get("/fs/browse", params={"path": str(tmp_path)})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["directories"] == ["visible"]
+    assert body["files"] == ["visible.txt"]
+
+    hidden = fs_browser.browse(str(tmp_path), include_hidden=True)
+    assert hidden["directories"] == ["visible"]
+    assert ".hidden.txt" in hidden["files"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junctions require mklink /J")
+def test_windows_junction_is_filtered_from_browse_and_resolve(
+    client: TestClient, tmp_path: Path
+) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-outside-junction"
+    target = outside / "project"
+    target.mkdir(parents=True)
+    (target / "marker.txt").write_text("x", encoding="utf-8")
+    link = tmp_path / "link"
+    if not _make_dir_link(link, outside):
+        shutil.rmtree(outside, ignore_errors=True)
+        pytest.skip("could not create junction")
+    try:
+        listing = client.get("/fs/browse", params={"path": str(tmp_path)})
+        assert listing.status_code == 200
+        assert "link" not in listing.json()["directories"]
+
+        direct = client.get("/fs/browse", params={"path": str(link)})
+        assert direct.status_code == 422
+        assert direct.json()["error"]["code"] == "path_not_allowed"
+
+        response = client.post(
+            "/fs/resolve-native",
+            json={"name": "project", "kind": "dir", "samples": ["marker.txt"]},
+        )
+        assert response.status_code == 200
+        assert response.json()["candidates"] == []
+    finally:
+        _remove_dir_link(link)
+        shutil.rmtree(outside, ignore_errors=True)
+
+
+def test_resolve_native_rejects_candidate_resolved_outside_roots(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-outside-resolve"
+    target = outside / "project"
+    target.mkdir(parents=True)
+    (target / "marker.txt").write_text("x", encoding="utf-8")
+    link = tmp_path / "link"
+    if not _make_dir_link(link, outside):
+        shutil.rmtree(outside, ignore_errors=True)
+        pytest.skip("could not create directory link")
+    try:
+        lexical = link / "project"
+        with monkeypatch.context() as patcher:
+            patcher.setattr(
+                fs_browser.os,
+                "walk",
+                lambda _root, followlinks=False: [(str(lexical), [], ["marker.txt"])],
+            )
+            response = client.post(
+                "/fs/resolve-native",
+                json={"name": "project", "kind": "dir", "samples": ["marker.txt"]},
+            )
+        assert response.status_code == 200
+        assert response.json()["candidates"] == []
+    finally:
+        _remove_dir_link(link)
+        shutil.rmtree(outside, ignore_errors=True)

@@ -28,6 +28,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+from migration_agent.paths import is_link as _is_link
 from migration_agent.scope import ScopeError, TaskScope, load_task_scope
 
 
@@ -137,10 +138,6 @@ def _task_scope(root: Path) -> TaskScope | None:
         return load_task_scope(root)
     except ScopeError as error:
         raise ToolError("invalid_task_scope", str(error)) from error
-
-
-def _is_link(path: Path) -> bool:
-    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
 
 
 def _safe_path(root: Path, relative: str, *, allow_missing: bool = False) -> Path:
@@ -593,7 +590,7 @@ def _apply_file_patch(
     output: list[str] = []
     cursor = 0
     for hunk in patch_file.hunks:
-        start = max(hunk.old_start - 1, 0)
+        start = hunk.old_start if hunk.old_count == 0 else max(hunk.old_start - 1, 0)
         if start < cursor or start > len(source_lines):
             raise ToolError("patch_mismatch", f"Hunk starts outside {patch_file.old_path}.")
         output.extend(source_lines[cursor:start])
@@ -656,20 +653,30 @@ def apply_patch(root: Path, patch: str) -> ToolResult:
                     "unsupported_rename", "File renames are not supported by this patch tool."
                 )
             changes.append((target, payload, relative))
-        written: list[str] = []
+        pending: list[tuple[Path, bytes | None, str, bytes | None, int | None]] = []
         for target, payload, relative in changes:
+            if target.exists():
+                original = _read_bytes(target, MAX_READ_BYTES)
+                mode = stat.S_IMODE(target.stat().st_mode)
+            else:
+                original = None
+                mode = None
+            pending.append((target, payload, relative, original, mode))
+        written: list[str] = []
+        applied: list[tuple[str, Path, bytes | None, int | None]] = []
+        for target, payload, relative, original, mode in pending:
             try:
                 if payload is None:
                     if target.exists():
                         target.unlink()
                 else:
                     target.parent.mkdir(parents=False, exist_ok=True)
-                    mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
+                    file_mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
                     fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
                     try:
                         with os.fdopen(fd, "wb") as stream:
                             stream.write(payload)
-                        os.chmod(temporary, mode)
+                        os.chmod(temporary, file_mode)
                         os.replace(temporary, target)
                     finally:
                         try:
@@ -678,12 +685,28 @@ def apply_patch(root: Path, patch: str) -> ToolResult:
                         except OSError:
                             pass
             except OSError as error:
+                rollback_errors: list[str] = []
+                for prev_relative, prev_target, prev_original, prev_mode in reversed(applied):
+                    try:
+                        if prev_original is None:
+                            if prev_target.exists():
+                                prev_target.unlink()
+                        else:
+                            prev_target.write_bytes(prev_original)
+                            if prev_mode is not None:
+                                os.chmod(prev_target, prev_mode)
+                    except OSError as rollback_error:
+                        rollback_errors.append(f"{prev_relative}: {rollback_error}")
+                details: dict[str, object] = {"path": relative, "written": written}
+                if rollback_errors:
+                    details["rollback_errors"] = rollback_errors
                 raise ToolError(
                     "write_error",
                     f"Could not write {relative}: {error}",
-                    details={"path": relative, "written": written},
+                    details=details,
                 ) from error
             written.append(relative)
+            applied.append((relative, target, original, mode))
         return _success("apply_patch", changed_files=[relative for _, _, relative in changes])
     except ToolError as error:
         return _failure("apply_patch", error)

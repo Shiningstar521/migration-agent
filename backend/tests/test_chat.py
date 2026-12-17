@@ -117,7 +117,8 @@ def test_chat_context_includes_snapshots_events_guide_and_trimmed_history(env) -
     assert "run_start" in system
     assert "worker started" in system
     assert "任务状态含义" in system
-    assert "提高预算并重试" in system
+    assert "budget_topup" in system
+    assert "原地续跑" in system
     assert "migration_agent_chat" not in system
     # history: last 20 messages kept, oldest dropped, current user always last
     history_messages = messages[1:-1]

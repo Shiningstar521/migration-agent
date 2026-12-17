@@ -482,7 +482,7 @@ def test_preflight_reports_expired_lease_and_reconciles(service, tmp_path: Path)
     assert first["run_id"] in interrupted
     after = service_object.preflight_resume(first["run_id"])
     assert after["resumable"] is True
-    assert after["required_action"] == "requeue"
+    assert after["required_action"] == "start"
     assert service_object.repository.get_run(first["run_id"]).status == (
         RunStatus.INTERRUPTED.value
     )

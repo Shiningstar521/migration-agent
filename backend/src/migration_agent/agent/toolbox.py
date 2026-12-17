@@ -28,6 +28,7 @@ from migration_agent.tools import (
 )
 
 MAX_TOOL_RESULT_CHARS = 20_000
+MAX_TRACE_ARGUMENT_CHARS = 500
 
 
 def _bounded_tool_text(
@@ -469,4 +470,17 @@ class Toolbox:
         if name == "apply_patch":
             patch = str(arguments.get("patch", ""))
             return {"patch_chars": len(patch)}
-        return dict(arguments)
+        if name == "replace_text":
+            return {
+                "path": arguments.get("path"),
+                "old_chars": len(str(arguments.get("old", ""))),
+                "new_chars": len(str(arguments.get("new", ""))),
+                "replace_all": bool(arguments.get("replace_all", False)),
+            }
+        summary: dict[str, Any] = {}
+        for key, value in arguments.items():
+            if isinstance(value, str) and len(value) > MAX_TRACE_ARGUMENT_CHARS:
+                summary[key] = f"<{len(value)} chars>"
+            else:
+                summary[key] = value
+        return summary

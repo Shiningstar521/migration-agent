@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -147,6 +148,39 @@ def test_patch_rejects_test_infrastructure_changes(tmp_path: Path):
     assert not result.ok
     assert result.error.code == "test_infrastructure_change"
     assert existing.read_bytes() == b"original\n"
+
+
+def test_patch_pure_insertion_after_line_one(tmp_path: Path):
+    _mark_managed_task(tmp_path)
+    target = tmp_path / "app.py"
+    target.write_bytes(b"line1\nline2\n")
+    patch = "--- a/app.py\n+++ b/app.py\n@@ -1,0 +2 @@\n+INSERTED\n"
+
+    _data(apply_patch(tmp_path, patch))
+
+    assert target.read_bytes() == b"line1\nINSERTED\nline2\n"
+
+
+def test_patch_pure_insertion_at_start(tmp_path: Path):
+    _mark_managed_task(tmp_path)
+    target = tmp_path / "app.py"
+    target.write_bytes(b"line1\nline2\n")
+    patch = "--- a/app.py\n+++ b/app.py\n@@ -0,0 +1 @@\n+INSERTED\n"
+
+    _data(apply_patch(tmp_path, patch))
+
+    assert target.read_bytes() == b"INSERTED\nline1\nline2\n"
+
+
+def test_patch_pure_insertion_after_nth_line(tmp_path: Path):
+    _mark_managed_task(tmp_path)
+    target = tmp_path / "app.py"
+    target.write_bytes(b"a\nb\nc\n")
+    patch = "--- a/app.py\n+++ b/app.py\n@@ -2,0 +3 @@\n+INSERTED\n"
+
+    _data(apply_patch(tmp_path, patch))
+
+    assert target.read_bytes() == b"a\nb\nINSERTED\nc\n"
 
 
 def test_patch_added_line_without_trailing_newline_stays_separate(tmp_path: Path):
@@ -302,6 +336,43 @@ def test_apply_patch_returns_write_error(tmp_path: Path, monkeypatch):
     assert not result.ok
     assert result.error.code == "write_error"
     assert target.read_bytes() == b"value = 1\n"
+
+
+def test_apply_patch_rolls_back_written_files_on_later_failure(tmp_path: Path, monkeypatch):
+    _mark_managed_task(tmp_path)
+    first = tmp_path / "first.py"
+    second = tmp_path / "second.py"
+    first.write_bytes(b"first = 1\n")
+    second.write_bytes(b"second = 1\n")
+    patch = (
+        "--- a/first.py\n"
+        "+++ b/first.py\n"
+        "@@ -1 +1 @@\n"
+        "-first = 1\n"
+        "+first = 2\n"
+        "--- a/second.py\n"
+        "+++ b/second.py\n"
+        "@@ -1 +1 @@\n"
+        "-second = 1\n"
+        "+second = 2\n"
+    )
+    real_replace = os.replace
+
+    def fail_second(source, destination):
+        if Path(destination).name == "second.py":
+            raise OSError("disk full")
+        return real_replace(source, destination)
+
+    monkeypatch.setattr("migration_agent.tools.os.replace", fail_second)
+
+    result = apply_patch(tmp_path, patch)
+
+    assert not result.ok
+    assert result.error.code == "write_error"
+    assert result.error.details["path"] == "second.py"
+    assert result.error.details["written"] == ["first.py"]
+    assert first.read_bytes() == b"first = 1\n"
+    assert second.read_bytes() == b"second = 1\n"
 
 
 def test_docker_command_rejects_comma_in_task_path(tmp_path: Path):
@@ -465,7 +536,7 @@ def test_task_workspace_checkpoint_and_restore_leave_source_unchanged(tmp_path: 
 
 
 def test_checkpoint_refuses_non_task_repository(tmp_path: Path):
-    if os.name == "nt" and not Path("E:/App/git/Git/bin/git.exe").exists():
+    if os.name == "nt" and shutil.which("git") is None:
         return
     ordinary = tmp_path / "ordinary"
     ordinary.mkdir()

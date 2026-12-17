@@ -350,6 +350,45 @@ def test_toolbox_run_tests_uses_injected_validation(tmp_path: Path):
     assert called
 
 
+def test_toolbox_trace_summarizes_large_arguments(tmp_path: Path):
+    source = tmp_path / "repo"
+    source.mkdir()
+    (source / ".git").mkdir()
+    (tmp_path / "task.json").write_text('{"task_id":"test"}', encoding="utf-8")
+    (source / "app.py").write_text("value = 1\n", encoding="utf-8")
+    trace = TraceRecorder()
+    toolbox = Toolbox(
+        source,
+        ValidationConfig(mode="host", target_project=tmp_path),
+        tmp_path / "artifacts",
+        capture_snapshot(source),
+        trace,
+    )
+    old = "value = 1"
+    new = "x" * 1000
+
+    payload = json.loads(
+        toolbox.execute(
+            "replace_text",
+            json.dumps({"path": "app.py", "old": old, "new": new}),
+        )
+    )
+
+    assert payload["ok"] is True
+    trace_event = trace.events[-1]
+    assert trace_event["event"] == "tool_call"
+    arguments = trace_event["arguments"]
+    assert arguments["path"] == "app.py"
+    assert arguments["old_chars"] == len(old)
+    assert arguments["new_chars"] == len(new)
+    assert "old" not in arguments and "new" not in arguments
+    assert "x" * 100 not in json.dumps(trace_event)
+
+    long_query = "q" * 1_000
+    summarized = toolbox._arguments_summary("search_text", {"query": long_query})
+    assert summarized == {"query": "<1000 chars>"}
+
+
 def test_toolbox_large_read_returns_valid_truncated_json(tmp_path: Path):
     source = tmp_path / "source"
     source.mkdir()

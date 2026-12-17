@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from celery import Task, shared_task
+from kombu.exceptions import OperationalError as KombuOperationalError
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
@@ -36,6 +37,12 @@ RETRYABLE_ERRORS = (
     RedisConnectionError,
     RedisTimeoutError,
 )
+TRANSIENT_DISPATCH_ERRORS = (
+    *RETRYABLE_ERRORS,
+    KombuOperationalError,
+    ConnectionError,
+    TimeoutError,
+)
 
 TASK_OPTIONS: dict[str, Any] = {
     "bind": True,
@@ -54,14 +61,20 @@ def _execute(task: Task, kind: str, run_id: Any) -> dict[str, Any]:
     run_id = str(run_id)
     request_id = getattr(task.request, "id", None)
     retries = getattr(task.request, "retries", 0)
+    service = runtime.get_service()
+    db_task_id: str | None = None
+    try:
+        db_task_id = str(service.repository.get_run(run_id).task_id)
+    except Exception:
+        db_task_id = None
     logger.info(
-        "worker task received: kind=%s run_id=%s task_id=%s retries=%s",
+        "worker task received: kind=%s run_id=%s task_id=%s request_id=%s retries=%s",
         kind,
         run_id,
+        db_task_id,
         request_id,
         retries,
     )
-    service = runtime.get_service()
     if kind == "start":
         result = service.execute_start(run_id)
     else:
@@ -70,16 +83,17 @@ def _execute(task: Task, kind: str, run_id: Any) -> dict[str, Any]:
         result = {}
     compact = {
         "run_id": result.get("run_id") or run_id,
-        "task_id": result.get("task_id"),
+        "task_id": result.get("task_id") or db_task_id,
         "thread_id": result.get("thread_id"),
         "status": result.get("status"),
         "claimed": result.get("claimed", True),
         "stop_reason": result.get("stop_reason"),
     }
     logger.info(
-        "worker task finished: kind=%s run_id=%s task_id=%s status=%s claimed=%s",
+        "worker task finished: kind=%s run_id=%s task_id=%s request_id=%s status=%s claimed=%s",
         kind,
         compact["run_id"],
+        compact["task_id"],
         request_id,
         compact["status"],
         compact["claimed"],
@@ -138,19 +152,34 @@ def reconcile_runs(self: Task) -> dict[str, Any]:
                     enqueue(run_id, countdown=delay)
                 else:
                     enqueue(run_id)
-            except Exception:
-                logger.exception(
-                    "failed to dispatch recovered %s job for run %s",
-                    action,
-                    run_id,
-                )
+            except Exception as error:
+                transient = isinstance(error, TRANSIENT_DISPATCH_ERRORS)
+                if transient:
+                    logger.warning(
+                        "transient dispatch failure for recovered %s job for run %s: %s: %s",
+                        action,
+                        run_id,
+                        type(error).__name__,
+                        error,
+                    )
+                else:
+                    logger.exception(
+                        "failed to dispatch recovered %s job for run %s",
+                        action,
+                        run_id,
+                    )
                 try:
                     run = service.repository.get_run(run_id)
                     try:
                         service.repository.append_event(
                             run.task_id,
                             "reconcile_dispatch_failed",
-                            {"run_id": run_id, "action": action},
+                            {
+                                "run_id": run_id,
+                                "action": action,
+                                "transient": transient,
+                                "error": type(error).__name__,
+                            },
                             run_id=run.id,
                         )
                     except Exception:
@@ -158,7 +187,8 @@ def reconcile_runs(self: Task) -> dict[str, Any]:
                             "failed to record reconcile dispatch failure for run %s",
                             run_id,
                         )
-                    service.repository.cancel_task(run.task_id)
+                    if not transient:
+                        service.repository.cancel_task(run.task_id)
                 except Exception:
                     logger.exception(
                         "failed to compensate requeued run %s after dispatch error",

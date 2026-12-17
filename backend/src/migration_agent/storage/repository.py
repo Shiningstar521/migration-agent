@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -1174,7 +1174,13 @@ class TaskRepository:
             session.refresh(run)
             return run
 
-    def requeue_paused(self, run_id: UUID | str, *, action: str = "resume") -> Run:
+    def requeue_paused(
+        self,
+        run_id: UUID | str,
+        *,
+        action: str = "resume",
+        budget_increments: Mapping[str, int | float] | None = None,
+    ) -> Run:
         identifier = _uuid(run_id)
         now = _now()
         with self._sessions.begin() as session:
@@ -1209,6 +1215,21 @@ class TaskRepository:
                     "run state changed during paused requeue",
                     code="run_state_conflict",
                 )
+            if budget_increments:
+                task = session.get(Task, run.task_id, with_for_update=True)
+                if task is None:
+                    raise NotFoundError(f"task not found: {run.task_id}")
+                budget = dict(task.budget or {})
+                for key, amount in budget_increments.items():
+                    current = budget.get(key)
+                    if not isinstance(current, (int, float)) or isinstance(current, bool):
+                        continue
+                    if current < 0:
+                        continue
+                    budget[key] = max(current + amount, 0)
+                task.budget = budget
+                task.updated_at = now
+                session.flush()
             self._set_task_status(
                 session,
                 run.task_id,
@@ -1439,6 +1460,47 @@ class TaskRepository:
                 statement = statement.where(Event.id > after_id)
             statement = statement.order_by(Event.id).limit(max(1, min(limit, 1000)))
             return list(session.scalars(statement))
+
+    def aggregate_run_usage(self, run_id: UUID | str) -> dict[str, int]:
+        """Aggregate live usage counters per run directly in SQL."""
+
+        identifier = _uuid(run_id)
+        model = Event.type == "model_response"
+        payload = Event.payload
+        model_calls = case((model, 1), else_=0)
+        tool_calls = case((Event.type == "tool_call", 1), else_=0)
+        prompt_tokens = case(
+            (model, payload["usage"]["prompt_tokens"].as_integer()),
+            else_=0,
+        )
+        completion_tokens = case(
+            (model, payload["usage"]["completion_tokens"].as_integer()),
+            else_=0,
+        )
+        total_tokens = case(
+            (model, payload["usage"]["total_tokens"].as_integer()),
+            else_=0,
+        )
+        with self._sessions() as session:
+            row = session.execute(
+                select(
+                    func.coalesce(func.sum(model_calls), 0),
+                    func.coalesce(func.sum(tool_calls), 0),
+                    func.coalesce(func.sum(prompt_tokens), 0),
+                    func.coalesce(func.sum(completion_tokens), 0),
+                    func.coalesce(func.sum(total_tokens), 0),
+                ).where(
+                    Event.run_id == identifier,
+                    Event.type.in_(("model_response", "tool_call")),
+                )
+            ).one()
+        return {
+            "model_calls": int(row[0] or 0),
+            "tool_calls": int(row[1] or 0),
+            "prompt_tokens": int(row[2] or 0),
+            "completion_tokens": int(row[3] or 0),
+            "total_tokens": int(row[4] or 0),
+        }
 
     def list_recent_events(
         self,

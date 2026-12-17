@@ -15,10 +15,12 @@ Step 2 splits the request path from execution:
 
 Allowlist re-validation (``validate_allowed_task``) guards the actions that
 start or resume execution (``start_task``, ``start_draft``, approving a plan,
-``resume_run`` and budget topups).  Containment actions (pause, cancel,
-rejecting a plan) and read-only queries stay available when a persisted task
-falls outside a tightened allowlist, so operators can always stop and inspect
-existing tasks.
+``resume_run`` and budget topups).  A budget topup completes allowlist,
+preflight and model-configuration checks first, then applies the budget
+increment and requeues the paused run in one repository transaction.
+Containment actions (pause, cancel, rejecting a plan) and read-only queries
+stay available when a persisted task falls outside a tightened allowlist, so
+operators can always stop and inspect existing tasks.
 """
 
 from __future__ import annotations
@@ -418,19 +420,31 @@ def topup_budget(
     increments = {key: value for key, value in request.model_dump().items() if value > 0}
     if not increments:
         raise ApiError(422, "empty_topup", "at least one budget increment must be positive")
-    service.repository.raise_task_budget(run.task_id, increments)
-    return resume_run(service, run_id, dispatcher)
+    try:
+        return resume_run(service, run_id, dispatcher, budget_increments=increments)
+    except ServiceError as error:
+        if error.code == "run_not_budget_paused":
+            raise ApiError(
+                409, "run_not_budget_paused", "run is not paused for a budget topup"
+            ) from error
+        raise
+    except (ConflictError, InvalidTransitionError) as error:
+        raise ApiError(
+            409, "run_not_budget_paused", "run is not paused for a budget topup"
+        ) from error
 
 
 def resume_run(
     service: AgentService,
     run_id: UUID,
     dispatcher: JobDispatcher,
+    *,
+    budget_increments: dict[str, int | float] | None = None,
 ) -> QueuedResponse:
     run = service.repository.get_run(run_id)
     validate_allowed_task(service.repository.get_task(run.task_id))
     was_paused = run.status == "paused"
-    prepared = service.request_resume(run_id)
+    prepared = service.request_resume(run_id, budget_increments=budget_increments)
     action = prepared["enqueued"]
     enqueue_method = dispatcher.enqueue_start if action == "start" else dispatcher.enqueue_resume
     on_failure: Callable[[], bool] | None = None

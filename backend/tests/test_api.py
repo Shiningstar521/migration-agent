@@ -341,6 +341,49 @@ def test_status_reports_live_usage_during_run(api_factory) -> None:
     assert status["run"]["usage"]["limits"]["max_model_calls"] == 10
 
 
+def test_status_live_usage_is_not_truncated_to_recent_events(api_factory) -> None:
+    from uuid import UUID as _UUID
+
+    from migration_agent.storage.models import Event as EventModel
+
+    harness = api_factory([_plan_reply()])
+    started = harness.start()
+    run_id = started["run_id"]
+    harness.execute_start(run_id)
+    task_uuid = _UUID(started["task_id"])
+    run_uuid = _UUID(run_id)
+    with harness.database.sessions.begin() as session:
+        session.add_all(
+            [
+                EventModel(
+                    task_id=task_uuid,
+                    run_id=run_uuid,
+                    type="model_response",
+                    payload={
+                        "usage": {
+                            "prompt_tokens": 2,
+                            "completion_tokens": 3,
+                            "total_tokens": 5,
+                        }
+                    },
+                )
+                for _ in range(1_100)
+            ]
+            + [
+                EventModel(task_id=task_uuid, run_id=run_uuid, type="tool_call", payload={})
+                for _ in range(3)
+            ]
+        )
+
+    status = harness.client.get(f"/runs/{run_id}/status").json()
+
+    usage = status["run"]["usage"]
+    assert usage["model_calls"] == 1_101
+    assert usage["tool_calls"] == 3
+    assert usage["total_tokens"] == 7 + 1_100 * 5
+    assert len(status["events"]) == 1_000
+
+
 def test_task_run_and_terminal_preflight_views(api_factory) -> None:
     harness = api_factory([_plan_reply(), _patch_reply(), _done_reply()])
     started = harness.start()
@@ -711,6 +754,25 @@ def test_confirm_approval_requires_model_configuration(api_factory, monkeypatch)
     assert response.json()["error"]["code"] == "model_not_configured"
     assert harness.repository.get_run(run_id).status == "awaiting_confirmation"
     assert harness.dispatcher.resumes == []
+
+
+def test_resume_queued_approved_run_requires_model_configuration(api_factory, monkeypatch) -> None:
+    harness = api_factory([_plan_reply(), _patch_reply(), _done_reply()])
+    run_id = harness.start()["run_id"]
+    harness.execute_start(run_id)
+    approved = harness.client.post(f"/runs/{run_id}/confirm", json={"approved": True})
+    assert approved.status_code == 202, approved.text
+    harness.service.model = None
+    harness.repository.delete_app_settings()
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    resumes_before = list(harness.dispatcher.resumes)
+
+    response = harness.client.post(f"/runs/{run_id}/resume")
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "model_not_configured"
+    assert harness.repository.get_run(run_id).status == "queued"
+    assert harness.dispatcher.resumes == resumes_before
 
 
 def test_confirm_approval_enqueues_resume_and_worker_completes(api_factory) -> None:
@@ -1140,8 +1202,10 @@ def test_blank_required_paths_are_rejected(api_factory) -> None:
     "overrides",
     [
         {"timeout_seconds": 99_999},
-        {"max_context_files": 10_000},
-        {"max_context_bytes": 99_999_999},
+        {"max_context_files": 101},
+        {"max_context_bytes": 1_000_001},
+        {"max_context_bytes": 200_000},
+        {"budget": {"max_context_chars": 10_000}, "max_context_bytes": 10_001},
         {"budget": {"max_model_calls": 100_000}},
         {"budget": {"max_seconds": 99_999}},
         {"image": "bad image name"},
@@ -1154,6 +1218,23 @@ def test_task_create_request_enforces_resource_limits(api_factory, overrides) ->
 
     assert response.status_code == 422, response.text
     assert response.json()["error"]["code"] == "invalid_request"
+    assert harness.dispatcher.starts == []
+
+
+def test_task_create_request_rejects_context_bytes_over_chars(api_factory) -> None:
+    harness = api_factory([])
+
+    response = harness.client.post(
+        "/tasks",
+        json=harness.payload(max_context_bytes=200_000),
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert (
+        "max_context_bytes must not be greater than budget.max_context_chars"
+        in (response.json()["error"]["message"])
+    )
     assert harness.dispatcher.starts == []
 
 
@@ -1414,3 +1495,100 @@ def test_budget_topup_rejects_non_budget_paused_run(api_factory) -> None:
 
     topup = harness.client.post(f"/runs/{started['run_id']}/budget-topup", json={"max_tokens": 100})
     assert topup.status_code == 409
+
+
+def _budget_paused_harness(api_factory) -> tuple[ApiHarness, dict]:
+    harness = api_factory([_plan_reply()])
+    started = harness.start(budget={"max_model_calls": 0, "max_tokens": 100_000})
+    result = harness.execute_start(started["run_id"])
+    assert result["status"] == "paused"
+    assert harness.repository.get_run(started["run_id"]).stop_reason.startswith("budget_topup")
+    harness.dispatcher.starts.clear()
+    harness.dispatcher.resumes.clear()
+    return harness, started
+
+
+def test_budget_topup_preflight_failure_leaves_budget_unchanged(api_factory) -> None:
+    harness, started = _budget_paused_harness(api_factory)
+    run = harness.repository.get_run(started["run_id"])
+    snapshot = Path(run.workspace_path).parent / "artifacts" / "initial-snapshot.json"
+    snapshot.unlink()
+    before = dict(harness.repository.get_task(started["task_id"]).budget)
+
+    response = harness.client.post(
+        f"/runs/{started['run_id']}/budget-topup",
+        json={"max_tokens": 1000},
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "preflight_failed"
+    assert harness.repository.get_task(started["task_id"]).budget == before
+    assert harness.repository.get_run(started["run_id"]).status == "paused"
+    assert harness.dispatcher.starts == [] and harness.dispatcher.resumes == []
+
+
+def test_budget_topup_model_not_configured_leaves_budget_unchanged(
+    api_factory, monkeypatch
+) -> None:
+    harness, started = _budget_paused_harness(api_factory)
+    monkeypatch.setattr(harness.service, "model_configured", lambda: False)
+    before = dict(harness.repository.get_task(started["task_id"]).budget)
+
+    response = harness.client.post(
+        f"/runs/{started['run_id']}/budget-topup",
+        json={"max_tokens": 1000},
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "model_not_configured"
+    assert harness.repository.get_task(started["task_id"]).budget == before
+    assert harness.repository.get_run(started["run_id"]).status == "paused"
+
+
+def test_budget_topup_allowlist_rejection_leaves_budget_unchanged(
+    api_factory, monkeypatch, tmp_path
+) -> None:
+    harness, started = _budget_paused_harness(api_factory)
+    before = dict(harness.repository.get_task(started["task_id"]).budget)
+    monkeypatch.setenv("MIGRATION_AGENT_ALLOWED_ROOTS", str(tmp_path / "only"))
+
+    response = harness.client.post(
+        f"/runs/{started['run_id']}/budget-topup",
+        json={"max_tokens": 1000},
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "path_not_allowed"
+    assert harness.repository.get_task(started["task_id"]).budget == before
+    assert harness.repository.get_run(started["run_id"]).status == "paused"
+
+
+def test_concurrent_budget_topups_do_not_double_increment(api_factory) -> None:
+    harness, started = _budget_paused_harness(api_factory)
+    app = harness.client.app
+    barrier = threading.Barrier(2)
+    results: list[tuple[int, dict]] = []
+    results_lock = threading.Lock()
+
+    def request_topup() -> None:
+        client = TestClient(app)
+        barrier.wait(timeout=5)
+        response = client.post(
+            f"/runs/{started['run_id']}/budget-topup",
+            json={"max_tokens": 1000},
+        )
+        with results_lock:
+            results.append((response.status_code, response.json()))
+        client.close()
+
+    threads = [threading.Thread(target=request_topup) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=15)
+
+    statuses = sorted(code for code, _ in results)
+    assert statuses == [202, 409]
+    assert harness.repository.get_task(started["task_id"]).budget["max_tokens"] == 101_000
+    assert harness.dispatcher.starts == [started["run_id"]]
+    assert harness.dispatcher.resumes == []

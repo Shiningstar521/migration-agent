@@ -285,6 +285,28 @@ def test_start_draft_requires_model_configuration(draft_env) -> None:
     assert env["dispatcher"].starts == []
 
 
+@pytest.mark.parametrize("field", ["source", "acceptance"])
+def test_start_draft_rejects_missing_source_or_acceptance(draft_env, field: str) -> None:
+    env = draft_env
+    missing = env["tmp_path"] / f"missing-{field}"
+    created = env["client"].post(
+        "/tasks/drafts",
+        json=env["payload"](**{field: str(missing)}),
+    )
+    assert created.status_code == 201, created.text
+    task_id = created.json()["id"]
+
+    response = env["client"].post(f"/tasks/{task_id}/start")
+
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert field in response.json()["error"]["message"]
+    detail = env["client"].get(f"/tasks/{task_id}").json()
+    assert detail["task"]["status"] == "pending"
+    assert detail["runs"] == []
+    assert env["dispatcher"].starts == []
+
+
 def test_validation_environment_issue_checks_host_environment(tmp_path, monkeypatch) -> None:
     from migration_agent.agent import validation
 

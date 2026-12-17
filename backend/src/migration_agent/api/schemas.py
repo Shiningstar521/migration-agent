@@ -5,9 +5,15 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from migration_agent.context import MAX_BYTES_LIMIT, MAX_FILES_LIMIT
 from migration_agent.timeutil import iso_utc
+
+
+def _check_context_budget_consistency(max_context_bytes: int, max_context_chars: int) -> None:
+    if max_context_bytes > max_context_chars:
+        raise ValueError("max_context_bytes must not be greater than budget.max_context_chars")
 
 
 class BudgetRequest(BaseModel):
@@ -49,8 +55,8 @@ class TaskCreateRequest(BaseModel):
     )
     timeout_seconds: float = Field(default=300.0, gt=0, le=7_200)
     budget: BudgetRequest = Field(default_factory=BudgetRequest)
-    max_context_files: int = Field(default=12, ge=1, le=500)
-    max_context_bytes: int = Field(default=40_000, ge=1, le=5_000_000)
+    max_context_files: int = Field(default=12, ge=1, le=MAX_FILES_LIMIT)
+    max_context_bytes: int = Field(default=40_000, ge=1, le=MAX_BYTES_LIMIT)
     model_name: str | None = None
     scope_include: list[str] = Field(default_factory=list)
     scope_exclude: list[str] = Field(default_factory=list)
@@ -72,6 +78,14 @@ class TaskCreateRequest(BaseModel):
             return None
         stripped = value.strip()
         return stripped or None
+
+    @model_validator(mode="after")
+    def _context_limits_consistent(self) -> TaskCreateRequest:
+        _check_context_budget_consistency(
+            self.max_context_bytes,
+            self.budget.max_context_chars,
+        )
+        return self
 
 
 class TaskDraftCreateRequest(TaskCreateRequest):
@@ -101,8 +115,8 @@ class TaskDraftUpdateRequest(BaseModel):
     )
     timeout_seconds: float | None = Field(default=None, gt=0, le=7_200)
     budget: BudgetRequest | None = None
-    max_context_files: int | None = Field(default=None, ge=1, le=500)
-    max_context_bytes: int | None = Field(default=None, ge=1, le=5_000_000)
+    max_context_files: int | None = Field(default=None, ge=1, le=MAX_FILES_LIMIT)
+    max_context_bytes: int | None = Field(default=None, ge=1, le=MAX_BYTES_LIMIT)
     model_name: str | None = None
     scope_include: list[str] | None = None
     scope_exclude: list[str] | None = None
@@ -126,6 +140,15 @@ class TaskDraftUpdateRequest(BaseModel):
             return None
         stripped = value.strip()
         return stripped or None
+
+    @model_validator(mode="after")
+    def _context_limits_consistent(self) -> TaskDraftUpdateRequest:
+        if self.max_context_bytes is not None and self.budget is not None:
+            _check_context_budget_consistency(
+                self.max_context_bytes,
+                self.budget.max_context_chars,
+            )
+        return self
 
 
 class ConfirmRequest(BaseModel):

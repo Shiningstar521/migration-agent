@@ -39,6 +39,7 @@ from migration_agent.agent.validation import (
 )
 from migration_agent.analysis import AnalysisError, AnalysisReport, analyze_directory
 from migration_agent.context import ContextBundle, ContextError, select_context
+from migration_agent.paths import is_link
 from migration_agent.scope import ScopeError, TaskScope
 from migration_agent.tools import (
     TASK_EXCLUDES,
@@ -110,12 +111,16 @@ def _source_fingerprint(root: Path) -> tuple[dict[str, str], tuple[str, ...]]:
     errors: list[str] = []
     for directory, directories, files in os.walk(root, followlinks=False):
         base = Path(directory)
-        directories[:] = sorted(name for name in directories if name not in SOURCE_HASH_EXCLUDES)
+        directories[:] = sorted(
+            name
+            for name in directories
+            if name not in SOURCE_HASH_EXCLUDES and not is_link(base / name)
+        )
         for name in sorted(files):
             if name in SOURCE_HASH_EXCLUDES:
                 continue
             path = base / name
-            if path.is_symlink():
+            if is_link(path):
                 continue
             relative = path.relative_to(root)
             try:
@@ -133,20 +138,28 @@ def _repository_summary(root: Path, scope: TaskScope | None) -> str:
     counts: dict[str, int] = {}
     in_scope: dict[str, int] = {}
     top_files = 0
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.is_symlink():
-            continue
-        relative = path.relative_to(root)
-        if any(part in TASK_EXCLUDES for part in relative.parts):
-            continue
-        allowed = scope is None or scope.allows(relative.as_posix())
-        if len(relative.parts) == 1:
-            top_files += 1
-            continue
-        name = relative.parts[0]
-        counts[name] = counts.get(name, 0) + 1
-        if allowed:
-            in_scope[name] = in_scope.get(name, 0) + 1
+    for directory, directories, files in os.walk(root, followlinks=False):
+        base = Path(directory)
+        directories[:] = sorted(
+            name for name in directories if name not in TASK_EXCLUDES and not is_link(base / name)
+        )
+        for name in sorted(files):
+            if name in TASK_EXCLUDES:
+                continue
+            path = base / name
+            if is_link(path) or not path.is_file():
+                continue
+            relative = path.relative_to(root)
+            if any(part in TASK_EXCLUDES for part in relative.parts):
+                continue
+            allowed = scope is None or scope.allows(relative.as_posix())
+            if len(relative.parts) == 1:
+                top_files += 1
+                continue
+            name = relative.parts[0]
+            counts[name] = counts.get(name, 0) + 1
+            if allowed:
+                in_scope[name] = in_scope.get(name, 0) + 1
     lines = ["Repository summary (full copy):"]
     for name in sorted(counts, key=lambda item: (-counts[item], item))[:10]:
         lines.append(f"- {name}/: {counts[name]} files ({in_scope.get(name, 0)} in scope)")

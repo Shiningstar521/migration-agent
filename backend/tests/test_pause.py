@@ -539,3 +539,85 @@ def test_api_paused_resume_dispatch_failure_reverts_to_paused(env) -> None:
         assert repo.get_run(run_id).status == RunStatus.QUEUED.value
     finally:
         client.close()
+
+
+def _create_interrupted_run(env, tmp_path: Path, *, start_checkpoint: str | None) -> str:
+    repo = env["repository"]
+    task = repo.create_task(
+        source_path=str(tmp_path / "source"),
+        acceptance_path=str(tmp_path / "test_contract.py"),
+        workspace_root=str(tmp_path / "tasks"),
+        budget={},
+        run_config={},
+    )
+    run = repo.create_run(
+        task.id,
+        workspace_path=str(tmp_path / "tasks" / str(task.id) / "repo"),
+        start_checkpoint=start_checkpoint,
+    )
+    repo.claim_run(run.id, worker_id="dead-worker", lease_seconds=60)
+    repo.interrupt_expired_leases(now=datetime.now(UTC) + timedelta(seconds=120))
+    return str(run.id)
+
+
+def test_interrupted_preflight_reports_start_without_graph_checkpoint(env, tmp_path: Path) -> None:
+    from migration_agent.tools import create_task_workspace
+
+    service = env["service"]
+    repo = env["repository"]
+    config = env["config"]
+    prepared = service.prepare_start(config)
+    run_id = prepared["run_id"]
+    task_id = prepared["task_id"]
+    created = create_task_workspace(config.source, config.workspace_root, task_id=task_id)
+    assert created.ok and created.data is not None
+    task_directory = config.workspace_root / task_id
+    artifacts = task_directory / "artifacts"
+    artifacts.mkdir(parents=True)
+    (artifacts / "initial-snapshot.json").write_text("{}", encoding="utf-8")
+    repo.claim_run(run_id, worker_id="dead-worker", lease_seconds=60)
+    checkpoint = str(created.data["initial_checkpoint"])
+    repo.set_run_start_checkpoint(run_id, checkpoint=checkpoint, worker_id="dead-worker")
+    repo.interrupt_expired_leases(now=datetime.now(UTC) + timedelta(seconds=120))
+
+    run = repo.get_run(run_id)
+    assert run.status == RunStatus.INTERRUPTED.value
+    assert run.confirmation is None
+
+    preflight = service.preflight_resume(run_id)
+
+    assert preflight["required_action"] == "start"
+    assert preflight["resumable"] is True
+    assert preflight["errors"] == []
+
+
+def test_interrupted_preflight_reports_exhausted_attempts(env, tmp_path: Path) -> None:
+    service = env["service"]
+    repo = env["repository"]
+    run_id = _create_interrupted_run(env, tmp_path, start_checkpoint="a" * 40)
+
+    for _ in range(service.recovery_max_attempts):
+        repo.requeue_run(run_id)
+        repo.claim_run(run_id, worker_id="dead-worker", lease_seconds=60)
+        repo.interrupt_expired_leases(now=datetime.now(UTC) + timedelta(seconds=120))
+
+    run = repo.get_run(run_id)
+    assert run.status == RunStatus.INTERRUPTED.value
+    assert run.recovery_attempts == service.recovery_max_attempts
+
+    preflight = service.preflight_resume(run_id)
+
+    assert preflight["required_action"] == "exhausted"
+    assert preflight["resumable"] is False
+    assert "recovery_attempts" in preflight["errors"]
+
+
+def test_interrupted_preflight_reports_failed_when_workspace_missing(env, tmp_path: Path) -> None:
+    service = env["service"]
+    run_id = _create_interrupted_run(env, tmp_path, start_checkpoint="a" * 40)
+
+    preflight = service.preflight_resume(run_id)
+
+    assert preflight["required_action"] == "failed"
+    assert preflight["resumable"] is False
+    assert "recovery" in preflight["errors"]

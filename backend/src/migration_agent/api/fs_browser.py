@@ -13,6 +13,7 @@ from pathlib import Path
 
 from migration_agent.api.errors import ApiError
 from migration_agent.api.security import ALLOWED_ROOTS_ENV
+from migration_agent.paths import is_link
 
 HIDDEN_DIRS = frozenset({".git", ".venv", ".cache", "__pycache__", "node_modules"})
 
@@ -31,7 +32,7 @@ def _within(path: Path, roots: list[Path]) -> bool:
     return any(path == root or path.is_relative_to(root) for root in roots)
 
 
-def browse(path: str | None) -> dict[str, object]:
+def browse(path: str | None, *, include_hidden: bool = False) -> dict[str, object]:
     """List immediate child directories and file names of ``path`` within the allowed boundary.
 
     An empty ``path`` returns the allowed roots (or the home directory), which
@@ -59,11 +60,17 @@ def browse(path: str | None) -> dict[str, object]:
         raise ApiError(422, "invalid_path", "path is not an existing directory")
 
     try:
-        children = [child for child in resolved.iterdir() if not child.is_symlink()]
+        children = [child for child in resolved.iterdir() if not is_link(child)]
         directories = sorted(
-            child.name for child in children if child.is_dir() and child.name not in HIDDEN_DIRS
+            child.name
+            for child in children
+            if child.is_dir() and child.name not in HIDDEN_DIRS and not child.name.startswith(".")
         )
-        files = sorted(child.name for child in children if child.is_file())
+        files = sorted(
+            child.name
+            for child in children
+            if child.is_file() and (include_hidden or not child.name.startswith("."))
+        )
     except OSError as error:
         raise ApiError(422, "invalid_path", "directory could not be read") from error
 
@@ -118,7 +125,7 @@ def resolve_picked(
             dirnames[:] = [
                 child
                 for child in dirnames
-                if child not in HIDDEN_DIRS and not (current / child).is_symlink()
+                if child not in HIDDEN_DIRS and not is_link(current / child)
             ]
             visited += 1
             if visited > MAX_RESOLVE_DIRS:
@@ -143,7 +150,7 @@ def resolve_picked(
                 if wanted_name not in filenames:
                     continue
                 picked = current / wanted_name
-                if picked.is_symlink():
+                if is_link(picked):
                     continue
                 if file_size is not None:
                     try:
@@ -152,6 +159,14 @@ def resolve_picked(
                     except OSError:
                         continue
                 resolved = str(picked)
+
+            try:
+                resolved_path = Path(resolved).resolve()
+            except (OSError, RuntimeError):
+                continue
+            if not _within(resolved_path, roots):
+                continue
+            resolved = str(resolved_path)
 
             if all(resolved != existing for existing, _ in candidates):
                 candidates.append((resolved, depth))

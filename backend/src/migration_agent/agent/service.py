@@ -201,10 +201,15 @@ class AgentService:
             task.id
         ):
             raise ServiceError("task has already started", code="task_already_started")
-        if not self.model_configured():
-            raise ServiceError("model is not configured", code="model_not_configured")
         config = self._config_from_task(task)
         source = config.source.expanduser().resolve()
+        acceptance = config.acceptance.expanduser().resolve()
+        if not source.is_dir():
+            raise ValueError(f"source directory does not exist: {source}")
+        if not acceptance.is_file():
+            raise ValueError(f"acceptance contract does not exist: {acceptance}")
+        if not self.model_configured():
+            raise ServiceError("model is not configured", code="model_not_configured")
         workspace_root = config.workspace_root.expanduser().resolve()
         self._validate_workspace_root(source, workspace_root)
         issue = validation_environment_issue(
@@ -275,6 +280,9 @@ class AgentService:
         config: AgentRunConfig | None = None
         try:
             task = self.repository.get_task(claimed.task_id)
+            from migration_agent.api.security import validate_allowed_task
+
+            validate_allowed_task(task)
             source = Path(task.source_path)
             trace = self._trace_for_run(claimed, artifacts_dir)
             config = self._config_from_task(task)
@@ -557,7 +565,12 @@ class AgentService:
             "status": updated.status,
         }
 
-    def request_resume(self, run_id) -> dict[str, Any]:
+    def request_resume(
+        self,
+        run_id,
+        *,
+        budget_increments: Mapping[str, int | float] | None = None,
+    ) -> dict[str, Any]:
         """Validate and requeue a queued or interrupted run for a worker.
 
         The caller dispatches the returned ``enqueued`` action (``start`` or
@@ -568,8 +581,18 @@ class AgentService:
         """
 
         run = self.repository.get_run(run_id)
+        if budget_increments is not None and (
+            run.status != RunStatus.PAUSED.value
+            or not str(run.stop_reason or "").startswith("budget_topup")
+        ):
+            raise ServiceError(
+                f"run {run.id} is not paused for a budget topup",
+                code="run_not_budget_paused",
+            )
         if run.status == RunStatus.QUEUED.value:
             if run.confirmation == "approved":
+                if not self.model_configured():
+                    raise ServiceError("model is not configured", code="model_not_configured")
                 if not run.start_checkpoint:
                     raise ServiceError(
                         f"run {run.id} is approved but has no start checkpoint",
@@ -602,7 +625,11 @@ class AgentService:
                 raise ServiceError("model is not configured", code="model_not_configured")
             self._require_preflight(preflight, action)
             self._apply_preflight_repairs(run.id, preflight)
-            run = self.repository.requeue_paused(run.id, action=action)
+            run = self.repository.requeue_paused(
+                run.id,
+                action=action,
+                budget_increments=budget_increments,
+            )
         elif run.status == RunStatus.INTERRUPTED.value:
             attempts = run.recovery_attempts or 0
             if attempts >= self.recovery_max_attempts:
@@ -717,6 +744,14 @@ class AgentService:
         snapshot = None
         try:
             task = self.repository.get_task(claimed.task_id)
+            from migration_agent.api.security import validate_allowed_task
+
+            validate_allowed_task(task)
+            if claimed.confirmation != "approved" or claimed.confirmed_at is None:
+                raise ServiceError(
+                    "run is not approved for resume",
+                    code="confirmation_required",
+                )
             source = Path(task.source_path)
             trace = self._trace_for_run(claimed, artifacts_dir)
             config = self._config_from_task(task)
@@ -1275,7 +1310,45 @@ class AgentService:
                 )
             required_action = action
         elif run.status == RunStatus.INTERRUPTED.value:
-            required_action = "requeue"
+            attempts = run.recovery_attempts or 0
+            if attempts >= self.recovery_max_attempts:
+                record(
+                    "recovery_attempts",
+                    False,
+                    {"attempts": attempts, "max_attempts": self.recovery_max_attempts},
+                )
+                return self._preflight_result(
+                    run,
+                    checks,
+                    errors,
+                    repairs,
+                    required_action="exhausted",
+                    graph=None,
+                )
+            decision = self._recovery_decision(run)
+            if decision is None:
+                record(
+                    "recovery",
+                    False,
+                    {"action": "failed", "reason": "graph_inspect_error"},
+                )
+                return self._preflight_result(
+                    run,
+                    checks,
+                    errors,
+                    repairs,
+                    required_action="failed",
+                    graph=None,
+                )
+            record("recovery", decision != "failed", {"action": decision})
+            return self._preflight_result(
+                run,
+                checks,
+                errors,
+                repairs,
+                required_action=decision,
+                graph=None,
+            )
         else:
             record("db_status_action", False, {"status": run.status})
             required_action = "none"
@@ -1517,8 +1590,11 @@ class AgentService:
             "status": run.status,
             "resumable": not errors
             and (
-                required_action in {"confirm", "resume", "requeue"}
-                or (required_action == "start" and run.status == RunStatus.PAUSED.value)
+                required_action in {"confirm", "resume"}
+                or (
+                    required_action == "start"
+                    and run.status in {RunStatus.PAUSED.value, RunStatus.INTERRUPTED.value}
+                )
             ),
             "required_action": required_action,
             "checks": checks,
@@ -1677,50 +1753,25 @@ class AgentService:
 
     # ------------------------------------------------------------------ status
 
-    @staticmethod
-    def _live_usage(run, events: list) -> dict[str, Any]:
+    def _live_usage(self, run, events: list | None = None) -> dict[str, Any]:
         """Aggregate usage from projected events so running progress is current.
 
         ``run.usage`` is only persisted at terminal/pause transitions, while
-        model_response/tool_call events are written after every call. Summing
-        those events gives the frontend an up-to-date counter during execution.
+        model_response/tool_call events are written after every call. Aggregating
+        those events in SQL gives the frontend an up-to-date counter during
+        execution without depending on how many recent events were loaded.
         """
+        del events
         stored = dict(run.usage or {})
         limits = dict(stored.get("limits") or {})
-        model_calls = 0
-        tool_calls = 0
-        prompt_tokens = 0
-        completion_tokens = 0
-        total_tokens = 0
-        saw_model = False
-        for event in events:
-            # list_events is task-scoped; a retried task has multiple runs whose
-            # counters must not be mixed together.
-            if str(getattr(event, "run_id", "") or "") != str(run.id):
-                continue
-            payload = event.payload if isinstance(event.payload, dict) else {}
-            if event.type == "model_response":
-                usage = payload.get("usage")
-                if not isinstance(usage, dict):
-                    continue
-                saw_model = True
-                model_calls += 1
-                prompt_tokens += int(usage.get("prompt_tokens") or 0)
-                completion_tokens += int(usage.get("completion_tokens") or 0)
-                total_tokens += int(usage.get("total_tokens") or 0)
-            elif event.type == "tool_call":
-                tool_calls += 1
-        if not saw_model:
+        counts = self.repository.aggregate_run_usage(run.id)
+        if counts["model_calls"] == 0:
             return stored
         # Keep the terminal snapshot when it is more advanced than projections.
-        if int(stored.get("model_calls") or 0) > model_calls:
+        if int(stored.get("model_calls") or 0) > counts["model_calls"]:
             return stored
         return {
-            "model_calls": model_calls,
-            "tool_calls": tool_calls,
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "total_tokens": total_tokens,
+            **counts,
             "elapsed_seconds": stored.get("elapsed_seconds", 0.0),
             "limits": limits,
         }
@@ -1735,7 +1786,7 @@ class AgentService:
         task = self.repository.get_task(run.task_id)
         events = self.repository.list_recent_events(run_id=run.id, limit=1_000)
         artifacts = self.repository.list_artifacts(run.id)
-        usage = self._live_usage(run, events)
+        usage = self._live_usage(run)
         payload = {
             "run": {
                 "id": str(run.id),
@@ -1796,7 +1847,6 @@ class AgentService:
     def _budget_snapshot_from_trace(events: list[dict[str, Any]]) -> dict[str, Any]:
         """Rebuild budget counters from trace events after an unclean stop."""
         model_calls = tool_calls = prompt = completion = total = 0
-        timestamps: list[datetime] = []
         for event in events:
             kind = event.get("event")
             if kind == "model_response":
@@ -1808,25 +1858,13 @@ class AgentService:
                     total += int(usage.get("total_tokens") or 0)
             elif kind == "tool_call":
                 tool_calls += 1
-            at = event.get("at")
-            if isinstance(at, str):
-                try:
-                    timestamps.append(datetime.fromisoformat(at))
-                except ValueError:
-                    continue
-        elapsed = 0.0
-        if len(timestamps) >= 2:
-            try:
-                elapsed = max(0.0, (timestamps[-1] - timestamps[0]).total_seconds())
-            except TypeError:
-                elapsed = 0.0
         return {
             "model_calls": model_calls,
             "tool_calls": tool_calls,
             "prompt_tokens": prompt,
             "completion_tokens": completion,
             "total_tokens": total,
-            "elapsed_seconds": elapsed,
+            "elapsed_seconds": 0.0,
         }
 
     @classmethod
@@ -1837,13 +1875,11 @@ class AgentService:
         stored_models = int(snapshot.get("model_calls") or 0)
         stored_tools = int(snapshot.get("tool_calls") or 0)
         if derived["model_calls"] > stored_models or derived["tool_calls"] > stored_tools:
-            # Keep a persisted elapsed value (it excludes paused time) when present;
-            # a crash before the first snapshot has no elapsed value yet.
             stored_elapsed = float(snapshot.get("elapsed_seconds") or 0.0)
             snapshot = {
                 **snapshot,
                 **derived,
-                "elapsed_seconds": stored_elapsed or derived["elapsed_seconds"],
+                "elapsed_seconds": stored_elapsed,
             }
         return BudgetTracker.from_snapshot(config.budget, snapshot)
 
@@ -1888,9 +1924,7 @@ class AgentService:
             return self.model
         resolved = resolve_model_config(self.repository)
         if not resolved.configured:
-            raise ModelError(
-                "DEEPSEEK_API_KEY is not set. Configure it in the environment before running the agent."
-            )
+            raise ModelError("模型未配置，请先在设置页配置模型。")
         base = resolved.to_model_config()
         if config.model_name or config.base_url:
             base = dataclasses.replace(
