@@ -1,0 +1,2318 @@
+{
+  "schema_version": 1,
+  "run_id": "20261216T084129Z-e3e398bb",
+  "generated_at": "2026-12-16T08:41:29.008389+00:00",
+  "methodology": {
+    "task_sources": "constructed fixtures and one registered historical repository",
+    "acceptance": "external pytest contract in fixed target env (pydantic 2.10.6)",
+    "model": "deepseek-flash",
+    "temperature": 0.0,
+    "repeats_model_methods": 3,
+    "repeats_deterministic_methods": 1,
+    "confirmation": "agent runs set auto_confirm=True for repeatability; production UI requires one human plan confirmation per task. manual_takeover_rate = failed runs / total.",
+    "one_shot": "single response with all in-scope Python files; returns full modified files; no tools, acceptance feedback or repair",
+    "cost_basis": {
+      "model": "deepseek-flash",
+      "currency": "CNY",
+      "source": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "checked_on": "2026-12-16",
+      "basis": "cache-miss input token rate; actual invoices may be lower when prompt cache hits. Peak hours: 01:00-04:00 and 06:00-10:00 UTC Mon-Fri; other times are off-peak.",
+      "off_peak_per_million": {
+        "input": 1.0,
+        "output": 4.0
+      },
+      "peak_per_million": {
+        "input": 2.0,
+        "output": 8.0
+      }
+    },
+    "failure_taxonomy": {
+      "pass": "独立验收契约通过且固定源输入保持不变",
+      "no_change": "候选方案没有修改任何文件",
+      "syntax_or_import_error": "目标环境中导入或收集失败（含已移除 API、语法错误）",
+      "behavior_failure": "代码可导入运行，但独立行为契约断言失败",
+      "conversion_failed": "转换工具退出码非 0",
+      "output_invalid": "一次性模型输出不是合法 JSON 或包含非法路径/类型",
+      "output_truncated": "一次性模型输出因长度限制被截断",
+      "model_error": "模型 API 请求失败",
+      "budget_exhausted": "Agent 预算耗尽（保留 stop_reason，如 token_limit/model_call_limit）",
+      "tool_failure_limit": "Agent 连续工具失败达到上限",
+      "validation_failed": "Agent 修复轮次用尽后独立验收仍失败",
+      "workflow_error": "Agent 工作流/输入环境错误",
+      "internal_error": "未预期内部错误",
+      "source_modified": "运行修改了固定源目录（完整性失败）",
+      "harness_error": "评测驱动或 pytest 配置错误",
+      "timeout": "验收或方法执行超时"
+    },
+    "base_url": "https://api.deepseek.com"
+  },
+  "platform": "Windows-11-10.0.22631-SP0",
+  "driver_python": "3.12.15 (main, Oct 14 2026, 01:08:45) [MSC v.1944 64 bit (AMD64)]",
+  "environment_locks": {
+    "source": "e63298f59c3b62ca74c577734f09f92a01cc3755ca578ad202e1ef268c73f15c",
+    "target": "ba15dbc48798bc831ca0a2719382ae37aeed2d77b4448feb580a15ff183c04c4",
+    "codemod": "b8ed6025fceb8e6ba8a2fd081fffd8cd0d1bd9ea0795800ce737935ef63f4cc8"
+  },
+  "acceptance_hashes": {
+    "test_catalog_contract.py": "4b008ddaecfc94f056309a4ae02205aedc4d2e683242778ef44695feb602fd64",
+    "test_ledger_contract.py": "bb89d41d232950540b13caecc261cb447c81a20c8625854172761fabe0475e5d",
+    "test_pagination_contract.py": "12a9d753ede4b897492c3c438935856ae96f9ff5ab8341764818bc7335a83643",
+    "test_sample_contract.py": "c600c0b5c169f2e43239a6da6f574a16518378784261d7eeb80fcf62c8a50b70"
+  },
+  "fixture_hashes": {
+    "sample": {
+      "sample_app/__init__.py": "d966e9b6e4a786c3e915f4dbb657944f09f863f32781074ef2d603f7fa4835a6",
+      "sample_app/models.py": "3fe0e76569d7c8d32bd08ad24ba6b4459bfd46eade2b334ff9b59c7c6fcf5830",
+      "sample_app/service.py": "57c504b74e8091a7bf7818668405cc703a4dff46156163e25f9330361333cdf7"
+    },
+    "ledger": {
+      "ledger_app/__init__.py": "4bd2c056958207efcfc9313c108c1846091b370d4a9a95332efd428dfec2204e",
+      "ledger_app/currency.py": "580138d70a856d2c30f9c0e763a5b4dcf25964130248db5c06cd12e5af7ea67d",
+      "ledger_app/models.py": "e4b1b922664403f6caee8cf3a4172874073b884ed2e1a4378baede08eb05a4a4",
+      "ledger_app/service.py": "dc537fea852a5873ae3e982a0433ab520378a8ed9112305bb7d71e6dc3da6029"
+    },
+    "catalog": {
+      "catalog_app/__init__.py": "a593099c4bf4d09f679d42e78fa2229dc5a56902d68ad59463aa59c89dd5cea5",
+      "catalog_app/models.py": "6068e1d9071e2a960e1ce61fa141eaae73a61267ebbb0fee1ae63a017db1331b",
+      "catalog_app/service.py": "e00fa3267c351347ca7a233be54a1ef901327a80bfc834aa496c5787aaab7fec"
+    }
+  },
+  "tasks": [
+    {
+      "name": "sample",
+      "origin": {
+        "kind": "constructed_fixture",
+        "difficulty": "easy",
+        "description": "aliases, optional defaults, each_item validation, mutable defaults"
+      },
+      "contract": "benchmarks/pydantic-v2/acceptance/test_sample_contract.py",
+      "package": "sample_app",
+      "scope_include": [
+        "sample_app/**"
+      ],
+      "scope_exclude": [],
+      "core_files": [
+        "sample_app/models.py",
+        "sample_app/service.py"
+      ],
+      "budget_profile": "small",
+      "budget": {
+        "max_model_calls": 16,
+        "max_tool_calls": 40,
+        "max_repair_rounds": 2,
+        "max_tokens": 300000,
+        "max_seconds": 600.0,
+        "max_execute_turns": 14,
+        "max_plan_attempts": 2,
+        "max_tool_failures": 6,
+        "max_context_chars": 120000
+      },
+      "context_limits": {
+        "max_files": 12,
+        "max_bytes": 40000
+      },
+      "archive": {},
+      "source_fingerprint": {
+        "tree_sha256": "be91764030d36e781a58a58e625d7662ec513cddcb86f802ff538906c3f6241e",
+        "files": 3
+      }
+    },
+    {
+      "name": "ledger",
+      "origin": {
+        "kind": "constructed_fixture",
+        "difficulty": "medium",
+        "description": "custom __get_validators__ type, Field constraints, pre validator, root_validator, Config string/assignment options"
+      },
+      "contract": "benchmarks/pydantic-v2/acceptance/test_ledger_contract.py",
+      "package": "ledger_app",
+      "scope_include": [
+        "ledger_app/**"
+      ],
+      "scope_exclude": [],
+      "core_files": [
+        "ledger_app/currency.py",
+        "ledger_app/models.py",
+        "ledger_app/service.py"
+      ],
+      "budget_profile": "medium",
+      "budget": {
+        "max_model_calls": 30,
+        "max_tool_calls": 70,
+        "max_repair_rounds": 2,
+        "max_tokens": 600000,
+        "max_seconds": 600.0,
+        "max_execute_turns": 20,
+        "max_plan_attempts": 2,
+        "max_tool_failures": 8,
+        "max_context_chars": 120000
+      },
+      "context_limits": {
+        "max_files": 12,
+        "max_bytes": 40000
+      },
+      "archive": {},
+      "source_fingerprint": {
+        "tree_sha256": "1dfb672ffadf871c07417259997864f42de1665b1c588663e6406b43b2d2f923",
+        "files": 4
+      }
+    },
+    {
+      "name": "catalog",
+      "origin": {
+        "kind": "constructed_fixture",
+        "difficulty": "medium-hard",
+        "description": "GenericModel envelope, recursive forward refs, each_item validators, ORM loading, __fields__ introspection"
+      },
+      "contract": "benchmarks/pydantic-v2/acceptance/test_catalog_contract.py",
+      "package": "catalog_app",
+      "scope_include": [
+        "catalog_app/**"
+      ],
+      "scope_exclude": [],
+      "core_files": [
+        "catalog_app/models.py",
+        "catalog_app/service.py"
+      ],
+      "budget_profile": "medium",
+      "budget": {
+        "max_model_calls": 30,
+        "max_tool_calls": 70,
+        "max_repair_rounds": 2,
+        "max_tokens": 600000,
+        "max_seconds": 600.0,
+        "max_execute_turns": 20,
+        "max_plan_attempts": 2,
+        "max_tool_failures": 8,
+        "max_context_chars": 120000
+      },
+      "context_limits": {
+        "max_files": 12,
+        "max_bytes": 40000
+      },
+      "archive": {},
+      "source_fingerprint": {
+        "tree_sha256": "3c8844d6171c3217be72070a42e149e2e0a606d6e5e12f9061f2aeecbada0ffd",
+        "files": 3
+      }
+    },
+    {
+      "name": "pagination",
+      "origin": {
+        "kind": "historical_repository",
+        "url": "https://github.com/uriyyo/fastapi-pagination.git",
+        "commit": "9c47b84e2af9dcca70c349e7567808d7ea5fc9c6",
+        "archive_url": "https://codeload.github.com/uriyyo/fastapi-pagination/zip/9c47b84e2af9dcca70c349e7567808d7ea5fc9c6",
+        "archive_sha256": "d19b662e36a736f33395d16f83ff166570654a8fa8abe343be388b1a745fbbe6",
+        "scope": "core pagination package only; optional integrations excluded"
+      },
+      "contract": "benchmarks/pydantic-v2/acceptance/test_pagination_contract.py",
+      "package": "fastapi_pagination",
+      "scope_include": [
+        "fastapi_pagination/**"
+      ],
+      "scope_exclude": [
+        "fastapi_pagination/ext/**"
+      ],
+      "core_files": [
+        "fastapi_pagination/__init__.py",
+        "fastapi_pagination/api.py",
+        "fastapi_pagination/bases.py",
+        "fastapi_pagination/default.py"
+      ],
+      "budget_profile": "large",
+      "budget": {
+        "max_model_calls": 40,
+        "max_tool_calls": 80,
+        "max_repair_rounds": 2,
+        "max_tokens": 1200000,
+        "max_seconds": 600.0,
+        "max_execute_turns": 25,
+        "max_plan_attempts": 2,
+        "max_tool_failures": 8,
+        "max_context_chars": 120000
+      },
+      "context_limits": {
+        "max_files": 20,
+        "max_bytes": 80000
+      },
+      "archive": {
+        "archive_url": "https://codeload.github.com/uriyyo/fastapi-pagination/zip/9c47b84e2af9dcca70c349e7567808d7ea5fc9c6",
+        "archive_sha256": "d19b662e36a736f33395d16f83ff166570654a8fa8abe343be388b1a745fbbe6"
+      },
+      "source_fingerprint": {
+        "tree_sha256": "a52c3351aaf888ac82733f31e695346d637420c898412529e20c86981046b52b",
+        "files": 120
+      }
+    }
+  ],
+  "runs": [
+    {
+      "task": "sample",
+      "method": "direct_upgrade",
+      "repetition": null,
+      "status": "verification_failed",
+      "passed": false,
+      "failure_category": "behavior_failure",
+      "elapsed_seconds": 0.718,
+      "contract": {
+        "status": "verification_failed",
+        "returncode": 1,
+        "timed_out": false,
+        "seconds": 0.718,
+        "tests": 10,
+        "failures": 2,
+        "errors": 0
+      },
+      "changed_files": [],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "contract": "contract.log"
+      },
+      "artifacts": {},
+      "model_calls": 0,
+      "tool_calls": 0,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "total_tokens": 0,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.0,
+        "peak_cny": 0.0
+      },
+      "attempt_dir": "runs/sample/direct_upgrade/run-01"
+    },
+    {
+      "task": "sample",
+      "method": "codemod",
+      "repetition": null,
+      "status": "passed",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 3.797,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "seconds": 0.593,
+        "tests": 10,
+        "failures": 0,
+        "errors": 0
+      },
+      "changed_files": [],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "conversion": "conversion.log",
+        "contract": "contract.log"
+      },
+      "artifacts": {},
+      "model_calls": 0,
+      "tool_calls": 0,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "total_tokens": 0,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.0,
+        "peak_cny": 0.0
+      },
+      "extra": {
+        "conversion_returncode": 0
+      },
+      "attempt_dir": "runs/sample/codemod/run-01"
+    },
+    {
+      "task": "sample",
+      "method": "one_shot",
+      "repetition": 1,
+      "status": "passed",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 12.641,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "seconds": 0.625,
+        "tests": 10,
+        "failures": 0,
+        "errors": 0
+      },
+      "changed_files": [
+        "sample_app/models.py",
+        "sample_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "response": "one-shot-response.txt",
+        "contract": "contract.log"
+      },
+      "artifacts": {
+        "diff": "candidate.diff"
+      },
+      "model_calls": 1,
+      "tool_calls": 0,
+      "prompt_tokens": 483,
+      "completion_tokens": 3417,
+      "total_tokens": 3900,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.014151,
+        "peak_cny": 0.028302
+      },
+      "extra": {
+        "input_files": 3,
+        "finish_reason": "stop"
+      },
+      "attempt_dir": "runs/sample/one_shot/run-01"
+    },
+    {
+      "task": "sample",
+      "method": "one_shot",
+      "repetition": 2,
+      "status": "passed",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 15.828,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "seconds": 0.625,
+        "tests": 10,
+        "failures": 0,
+        "errors": 0
+      },
+      "changed_files": [
+        "sample_app/models.py",
+        "sample_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "response": "one-shot-response.txt",
+        "contract": "contract.log"
+      },
+      "artifacts": {
+        "diff": "candidate.diff"
+      },
+      "model_calls": 1,
+      "tool_calls": 0,
+      "prompt_tokens": 483,
+      "completion_tokens": 4097,
+      "total_tokens": 4580,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.016871,
+        "peak_cny": 0.033742
+      },
+      "extra": {
+        "input_files": 3,
+        "finish_reason": "stop"
+      },
+      "attempt_dir": "runs/sample/one_shot/run-02"
+    },
+    {
+      "task": "sample",
+      "method": "one_shot",
+      "repetition": 3,
+      "status": "passed",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 13.782,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "seconds": 0.61,
+        "tests": 10,
+        "failures": 0,
+        "errors": 0
+      },
+      "changed_files": [
+        "sample_app/models.py",
+        "sample_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "response": "one-shot-response.txt",
+        "contract": "contract.log"
+      },
+      "artifacts": {
+        "diff": "candidate.diff"
+      },
+      "model_calls": 1,
+      "tool_calls": 0,
+      "prompt_tokens": 483,
+      "completion_tokens": 3708,
+      "total_tokens": 4191,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.015315,
+        "peak_cny": 0.03063
+      },
+      "extra": {
+        "input_files": 3,
+        "finish_reason": "stop"
+      },
+      "attempt_dir": "runs/sample/one_shot/run-03"
+    },
+    {
+      "task": "sample",
+      "method": "agent",
+      "repetition": 1,
+      "status": "success",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 14.39,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "mode": "host"
+      },
+      "changed_files": [
+        "sample_app/models.py",
+        "sample_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {},
+      "artifacts": {},
+      "model_calls": 7,
+      "tool_calls": 6,
+      "prompt_tokens": 35206,
+      "completion_tokens": 3052,
+      "total_tokens": 38258,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.047414,
+        "peak_cny": 0.094828
+      },
+      "extra": {
+        "stop_reason": "validation_passed",
+        "repair_round": 0,
+        "confirmed": true,
+        "confirmation_mode": "auto_approved",
+        "model": "deepseek-flash",
+        "budget_profile": "small",
+        "budget": {
+          "max_model_calls": 16,
+          "max_tool_calls": 40,
+          "max_repair_rounds": 2,
+          "max_tokens": 300000,
+          "max_seconds": 600.0,
+          "max_execute_turns": 14,
+          "max_plan_attempts": 2,
+          "max_tool_failures": 6,
+          "max_context_chars": 120000
+        },
+        "max_context_files": 12,
+        "max_context_bytes": 40000,
+        "task_directory": "workspace/75e66d04318742d287370f2b0ac5f719"
+      },
+      "attempt_dir": "runs/sample/agent/run-01"
+    },
+    {
+      "task": "sample",
+      "method": "agent",
+      "repetition": 2,
+      "status": "success",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 33.797,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "mode": "host"
+      },
+      "changed_files": [
+        "sample_app/models.py",
+        "sample_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {},
+      "artifacts": {},
+      "model_calls": 7,
+      "tool_calls": 8,
+      "prompt_tokens": 46822,
+      "completion_tokens": 9506,
+      "total_tokens": 56328,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.084846,
+        "peak_cny": 0.169692
+      },
+      "extra": {
+        "stop_reason": "validation_passed",
+        "repair_round": 0,
+        "confirmed": true,
+        "confirmation_mode": "auto_approved",
+        "model": "deepseek-flash",
+        "budget_profile": "small",
+        "budget": {
+          "max_model_calls": 16,
+          "max_tool_calls": 40,
+          "max_repair_rounds": 2,
+          "max_tokens": 300000,
+          "max_seconds": 600.0,
+          "max_execute_turns": 14,
+          "max_plan_attempts": 2,
+          "max_tool_failures": 6,
+          "max_context_chars": 120000
+        },
+        "max_context_files": 12,
+        "max_context_bytes": 40000,
+        "task_directory": "workspace/7a66bfd117ed460e9b78041e7ac0ccce"
+      },
+      "attempt_dir": "runs/sample/agent/run-02"
+    },
+    {
+      "task": "sample",
+      "method": "agent",
+      "repetition": 3,
+      "status": "success",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 17.875,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "mode": "host"
+      },
+      "changed_files": [
+        "sample_app/models.py",
+        "sample_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {},
+      "artifacts": {},
+      "model_calls": 6,
+      "tool_calls": 4,
+      "prompt_tokens": 25901,
+      "completion_tokens": 4311,
+      "total_tokens": 30212,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.043145,
+        "peak_cny": 0.08629
+      },
+      "extra": {
+        "stop_reason": "validation_passed",
+        "repair_round": 0,
+        "confirmed": true,
+        "confirmation_mode": "auto_approved",
+        "model": "deepseek-flash",
+        "budget_profile": "small",
+        "budget": {
+          "max_model_calls": 16,
+          "max_tool_calls": 40,
+          "max_repair_rounds": 2,
+          "max_tokens": 300000,
+          "max_seconds": 600.0,
+          "max_execute_turns": 14,
+          "max_plan_attempts": 2,
+          "max_tool_failures": 6,
+          "max_context_chars": 120000
+        },
+        "max_context_files": 12,
+        "max_context_bytes": 40000,
+        "task_directory": "workspace/be3a6f62f4864239b7564e7d290ee659"
+      },
+      "attempt_dir": "runs/sample/agent/run-03"
+    },
+    {
+      "task": "ledger",
+      "method": "direct_upgrade",
+      "repetition": null,
+      "status": "collection_error",
+      "passed": false,
+      "failure_category": "syntax_or_import_error",
+      "elapsed_seconds": 0.734,
+      "contract": {
+        "status": "collection_error",
+        "returncode": 2,
+        "timed_out": false,
+        "seconds": 0.734,
+        "tests": 0,
+        "failures": 0,
+        "collection_errors": 1
+      },
+      "changed_files": [],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "contract": "contract.log"
+      },
+      "artifacts": {},
+      "model_calls": 0,
+      "tool_calls": 0,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "total_tokens": 0,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.0,
+        "peak_cny": 0.0
+      },
+      "attempt_dir": "runs/ledger/direct_upgrade/run-01"
+    },
+    {
+      "task": "ledger",
+      "method": "codemod",
+      "repetition": null,
+      "status": "collection_error",
+      "passed": false,
+      "failure_category": "syntax_or_import_error",
+      "elapsed_seconds": 4.438,
+      "contract": {
+        "status": "collection_error",
+        "returncode": 2,
+        "timed_out": false,
+        "seconds": 0.75,
+        "tests": 0,
+        "failures": 0,
+        "collection_errors": 1
+      },
+      "changed_files": [],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "conversion": "conversion.log",
+        "contract": "contract.log"
+      },
+      "artifacts": {},
+      "model_calls": 0,
+      "tool_calls": 0,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "total_tokens": 0,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.0,
+        "peak_cny": 0.0
+      },
+      "extra": {
+        "conversion_returncode": 0
+      },
+      "attempt_dir": "runs/ledger/codemod/run-01"
+    },
+    {
+      "task": "ledger",
+      "method": "one_shot",
+      "repetition": 1,
+      "status": "verification_failed",
+      "passed": false,
+      "failure_category": "behavior_failure",
+      "elapsed_seconds": 130.625,
+      "contract": {
+        "status": "verification_failed",
+        "returncode": 1,
+        "timed_out": false,
+        "seconds": 0.703,
+        "tests": 9,
+        "failures": 1,
+        "errors": 0
+      },
+      "changed_files": [
+        "ledger_app/currency.py",
+        "ledger_app/models.py",
+        "ledger_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "response": "one-shot-response.txt",
+        "contract": "contract.log"
+      },
+      "artifacts": {
+        "diff": "candidate.diff"
+      },
+      "model_calls": 1,
+      "tool_calls": 0,
+      "prompt_tokens": 950,
+      "completion_tokens": 35976,
+      "total_tokens": 36926,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.144854,
+        "peak_cny": 0.289708
+      },
+      "extra": {
+        "input_files": 4,
+        "finish_reason": "stop"
+      },
+      "attempt_dir": "runs/ledger/one_shot/run-01"
+    },
+    {
+      "task": "ledger",
+      "method": "one_shot",
+      "repetition": 2,
+      "status": "passed",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 47.578,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "seconds": 0.641,
+        "tests": 9,
+        "failures": 0,
+        "errors": 0
+      },
+      "changed_files": [
+        "ledger_app/currency.py",
+        "ledger_app/models.py",
+        "ledger_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "response": "one-shot-response.txt",
+        "contract": "contract.log"
+      },
+      "artifacts": {
+        "diff": "candidate.diff"
+      },
+      "model_calls": 1,
+      "tool_calls": 0,
+      "prompt_tokens": 950,
+      "completion_tokens": 14548,
+      "total_tokens": 15498,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.059142,
+        "peak_cny": 0.118284
+      },
+      "extra": {
+        "input_files": 4,
+        "finish_reason": "stop"
+      },
+      "attempt_dir": "runs/ledger/one_shot/run-02"
+    },
+    {
+      "task": "ledger",
+      "method": "one_shot",
+      "repetition": 3,
+      "status": "passed",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 57.047,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "seconds": 0.656,
+        "tests": 9,
+        "failures": 0,
+        "errors": 0
+      },
+      "changed_files": [
+        "ledger_app/currency.py",
+        "ledger_app/models.py",
+        "ledger_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "response": "one-shot-response.txt",
+        "contract": "contract.log"
+      },
+      "artifacts": {
+        "diff": "candidate.diff"
+      },
+      "model_calls": 1,
+      "tool_calls": 0,
+      "prompt_tokens": 950,
+      "completion_tokens": 16384,
+      "total_tokens": 17334,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.066486,
+        "peak_cny": 0.132972
+      },
+      "extra": {
+        "input_files": 4,
+        "finish_reason": "stop"
+      },
+      "attempt_dir": "runs/ledger/one_shot/run-03"
+    },
+    {
+      "task": "ledger",
+      "method": "agent",
+      "repetition": 1,
+      "status": "success",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 28.594,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "mode": "host"
+      },
+      "changed_files": [
+        "ledger_app/currency.py",
+        "ledger_app/models.py",
+        "ledger_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {},
+      "artifacts": {},
+      "model_calls": 12,
+      "tool_calls": 10,
+      "prompt_tokens": 81572,
+      "completion_tokens": 6676,
+      "total_tokens": 88248,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.108276,
+        "peak_cny": 0.216552
+      },
+      "extra": {
+        "stop_reason": "validation_passed",
+        "repair_round": 0,
+        "confirmed": true,
+        "confirmation_mode": "auto_approved",
+        "model": "deepseek-flash",
+        "budget_profile": "medium",
+        "budget": {
+          "max_model_calls": 30,
+          "max_tool_calls": 70,
+          "max_repair_rounds": 2,
+          "max_tokens": 600000,
+          "max_seconds": 600.0,
+          "max_execute_turns": 20,
+          "max_plan_attempts": 2,
+          "max_tool_failures": 8,
+          "max_context_chars": 120000
+        },
+        "max_context_files": 12,
+        "max_context_bytes": 40000,
+        "task_directory": "workspace/3524b9dca7c24dbd970d3ccf55f3c5e5"
+      },
+      "attempt_dir": "runs/ledger/agent/run-01"
+    },
+    {
+      "task": "ledger",
+      "method": "agent",
+      "repetition": 2,
+      "status": "success",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 17.187,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "mode": "host"
+      },
+      "changed_files": [
+        "ledger_app/currency.py",
+        "ledger_app/models.py",
+        "ledger_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {},
+      "artifacts": {},
+      "model_calls": 6,
+      "tool_calls": 7,
+      "prompt_tokens": 33306,
+      "completion_tokens": 4268,
+      "total_tokens": 37574,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.050378,
+        "peak_cny": 0.100756
+      },
+      "extra": {
+        "stop_reason": "validation_passed",
+        "repair_round": 0,
+        "confirmed": true,
+        "confirmation_mode": "auto_approved",
+        "model": "deepseek-flash",
+        "budget_profile": "medium",
+        "budget": {
+          "max_model_calls": 30,
+          "max_tool_calls": 70,
+          "max_repair_rounds": 2,
+          "max_tokens": 600000,
+          "max_seconds": 600.0,
+          "max_execute_turns": 20,
+          "max_plan_attempts": 2,
+          "max_tool_failures": 8,
+          "max_context_chars": 120000
+        },
+        "max_context_files": 12,
+        "max_context_bytes": 40000,
+        "task_directory": "workspace/378f5ad7db3745dca77f53096683387a"
+      },
+      "attempt_dir": "runs/ledger/agent/run-02"
+    },
+    {
+      "task": "ledger",
+      "method": "agent",
+      "repetition": 3,
+      "status": "success",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 32.813,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "mode": "host"
+      },
+      "changed_files": [
+        "ledger_app/currency.py",
+        "ledger_app/models.py",
+        "ledger_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {},
+      "artifacts": {},
+      "model_calls": 7,
+      "tool_calls": 13,
+      "prompt_tokens": 52495,
+      "completion_tokens": 9063,
+      "total_tokens": 61558,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.088747,
+        "peak_cny": 0.177494
+      },
+      "extra": {
+        "stop_reason": "validation_passed",
+        "repair_round": 0,
+        "confirmed": true,
+        "confirmation_mode": "auto_approved",
+        "model": "deepseek-flash",
+        "budget_profile": "medium",
+        "budget": {
+          "max_model_calls": 30,
+          "max_tool_calls": 70,
+          "max_repair_rounds": 2,
+          "max_tokens": 600000,
+          "max_seconds": 600.0,
+          "max_execute_turns": 20,
+          "max_plan_attempts": 2,
+          "max_tool_failures": 8,
+          "max_context_chars": 120000
+        },
+        "max_context_files": 12,
+        "max_context_bytes": 40000,
+        "task_directory": "workspace/b5132c2829f8479e911e34ec4847d0cf"
+      },
+      "attempt_dir": "runs/ledger/agent/run-03"
+    },
+    {
+      "task": "catalog",
+      "method": "direct_upgrade",
+      "repetition": null,
+      "status": "verification_failed",
+      "passed": false,
+      "failure_category": "behavior_failure",
+      "elapsed_seconds": 0.734,
+      "contract": {
+        "status": "verification_failed",
+        "returncode": 1,
+        "timed_out": false,
+        "seconds": 0.734,
+        "tests": 8,
+        "failures": 1,
+        "errors": 0
+      },
+      "changed_files": [],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "contract": "contract.log"
+      },
+      "artifacts": {},
+      "model_calls": 0,
+      "tool_calls": 0,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "total_tokens": 0,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.0,
+        "peak_cny": 0.0
+      },
+      "attempt_dir": "runs/catalog/direct_upgrade/run-01"
+    },
+    {
+      "task": "catalog",
+      "method": "codemod",
+      "repetition": null,
+      "status": "collection_error",
+      "passed": false,
+      "failure_category": "syntax_or_import_error",
+      "elapsed_seconds": 4.766,
+      "contract": {
+        "status": "collection_error",
+        "returncode": 2,
+        "timed_out": false,
+        "seconds": 0.859,
+        "tests": 0,
+        "failures": 0,
+        "collection_errors": 1
+      },
+      "changed_files": [],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "conversion": "conversion.log",
+        "contract": "contract.log"
+      },
+      "artifacts": {},
+      "model_calls": 0,
+      "tool_calls": 0,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "total_tokens": 0,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.0,
+        "peak_cny": 0.0
+      },
+      "extra": {
+        "conversion_returncode": 0
+      },
+      "attempt_dir": "runs/catalog/codemod/run-01"
+    },
+    {
+      "task": "catalog",
+      "method": "one_shot",
+      "repetition": 1,
+      "status": "passed",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 40.75,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "seconds": 0.688,
+        "tests": 8,
+        "failures": 0,
+        "errors": 0
+      },
+      "changed_files": [
+        "catalog_app/models.py",
+        "catalog_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "response": "one-shot-response.txt",
+        "contract": "contract.log"
+      },
+      "artifacts": {
+        "diff": "candidate.diff"
+      },
+      "model_calls": 1,
+      "tool_calls": 0,
+      "prompt_tokens": 650,
+      "completion_tokens": 10509,
+      "total_tokens": 11159,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.042686,
+        "peak_cny": 0.085372
+      },
+      "extra": {
+        "input_files": 3,
+        "finish_reason": "stop"
+      },
+      "attempt_dir": "runs/catalog/one_shot/run-01"
+    },
+    {
+      "task": "catalog",
+      "method": "one_shot",
+      "repetition": 2,
+      "status": "passed",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 15.297,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "seconds": 0.625,
+        "tests": 8,
+        "failures": 0,
+        "errors": 0
+      },
+      "changed_files": [
+        "catalog_app/models.py",
+        "catalog_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "response": "one-shot-response.txt",
+        "contract": "contract.log"
+      },
+      "artifacts": {
+        "diff": "candidate.diff"
+      },
+      "model_calls": 1,
+      "tool_calls": 0,
+      "prompt_tokens": 650,
+      "completion_tokens": 4212,
+      "total_tokens": 4862,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.017498,
+        "peak_cny": 0.034996
+      },
+      "extra": {
+        "input_files": 3,
+        "finish_reason": "stop"
+      },
+      "attempt_dir": "runs/catalog/one_shot/run-02"
+    },
+    {
+      "task": "catalog",
+      "method": "one_shot",
+      "repetition": 3,
+      "status": "passed",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 35.281,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "seconds": 0.641,
+        "tests": 8,
+        "failures": 0,
+        "errors": 0
+      },
+      "changed_files": [
+        "catalog_app/models.py",
+        "catalog_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "response": "one-shot-response.txt",
+        "contract": "contract.log"
+      },
+      "artifacts": {
+        "diff": "candidate.diff"
+      },
+      "model_calls": 1,
+      "tool_calls": 0,
+      "prompt_tokens": 650,
+      "completion_tokens": 10473,
+      "total_tokens": 11123,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.042542,
+        "peak_cny": 0.085084
+      },
+      "extra": {
+        "input_files": 3,
+        "finish_reason": "stop"
+      },
+      "attempt_dir": "runs/catalog/one_shot/run-03"
+    },
+    {
+      "task": "catalog",
+      "method": "agent",
+      "repetition": 1,
+      "status": "success",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 136.469,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "mode": "host"
+      },
+      "changed_files": [
+        "catalog_app/models.py",
+        "catalog_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {},
+      "artifacts": {},
+      "model_calls": 5,
+      "tool_calls": 10,
+      "prompt_tokens": 27169,
+      "completion_tokens": 4483,
+      "total_tokens": 31652,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.045101,
+        "peak_cny": 0.090202
+      },
+      "extra": {
+        "stop_reason": "validation_passed",
+        "repair_round": 0,
+        "confirmed": true,
+        "confirmation_mode": "auto_approved",
+        "model": "deepseek-flash",
+        "budget_profile": "medium",
+        "budget": {
+          "max_model_calls": 30,
+          "max_tool_calls": 70,
+          "max_repair_rounds": 2,
+          "max_tokens": 600000,
+          "max_seconds": 600.0,
+          "max_execute_turns": 20,
+          "max_plan_attempts": 2,
+          "max_tool_failures": 8,
+          "max_context_chars": 120000
+        },
+        "max_context_files": 12,
+        "max_context_bytes": 40000,
+        "task_directory": "workspace/583e1481ec9a46e4817db19322dc9b5b"
+      },
+      "attempt_dir": "runs/catalog/agent/run-01"
+    },
+    {
+      "task": "catalog",
+      "method": "agent",
+      "repetition": 2,
+      "status": "success",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 19.593,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "mode": "host"
+      },
+      "changed_files": [
+        "catalog_app/models.py",
+        "catalog_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {},
+      "artifacts": {},
+      "model_calls": 5,
+      "tool_calls": 4,
+      "prompt_tokens": 25616,
+      "completion_tokens": 5377,
+      "total_tokens": 30993,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.047124,
+        "peak_cny": 0.094248
+      },
+      "extra": {
+        "stop_reason": "validation_passed",
+        "repair_round": 0,
+        "confirmed": true,
+        "confirmation_mode": "auto_approved",
+        "model": "deepseek-flash",
+        "budget_profile": "medium",
+        "budget": {
+          "max_model_calls": 30,
+          "max_tool_calls": 70,
+          "max_repair_rounds": 2,
+          "max_tokens": 600000,
+          "max_seconds": 600.0,
+          "max_execute_turns": 20,
+          "max_plan_attempts": 2,
+          "max_tool_failures": 8,
+          "max_context_chars": 120000
+        },
+        "max_context_files": 12,
+        "max_context_bytes": 40000,
+        "task_directory": "workspace/e6665fcd94eb439294e06efd46dfa563"
+      },
+      "attempt_dir": "runs/catalog/agent/run-02"
+    },
+    {
+      "task": "catalog",
+      "method": "agent",
+      "repetition": 3,
+      "status": "success",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 40.954,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "mode": "host"
+      },
+      "changed_files": [
+        "catalog_app/models.py",
+        "catalog_app/service.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {},
+      "artifacts": {},
+      "model_calls": 12,
+      "tool_calls": 10,
+      "prompt_tokens": 102339,
+      "completion_tokens": 12211,
+      "total_tokens": 114550,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.151183,
+        "peak_cny": 0.302366
+      },
+      "extra": {
+        "stop_reason": "validation_passed",
+        "repair_round": 0,
+        "confirmed": true,
+        "confirmation_mode": "auto_approved",
+        "model": "deepseek-flash",
+        "budget_profile": "medium",
+        "budget": {
+          "max_model_calls": 30,
+          "max_tool_calls": 70,
+          "max_repair_rounds": 2,
+          "max_tokens": 600000,
+          "max_seconds": 600.0,
+          "max_execute_turns": 20,
+          "max_plan_attempts": 2,
+          "max_tool_failures": 8,
+          "max_context_chars": 120000
+        },
+        "max_context_files": 12,
+        "max_context_bytes": 40000,
+        "task_directory": "workspace/6421e264b7a64de484db6532d52a1cf7"
+      },
+      "attempt_dir": "runs/catalog/agent/run-03"
+    },
+    {
+      "task": "pagination",
+      "method": "direct_upgrade",
+      "repetition": null,
+      "status": "collection_error",
+      "passed": false,
+      "failure_category": "syntax_or_import_error",
+      "elapsed_seconds": 1.172,
+      "contract": {
+        "status": "collection_error",
+        "returncode": 2,
+        "timed_out": false,
+        "seconds": 1.156,
+        "tests": 0,
+        "failures": 0,
+        "collection_errors": 1
+      },
+      "changed_files": [],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "contract": "contract.log"
+      },
+      "artifacts": {},
+      "model_calls": 0,
+      "tool_calls": 0,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "total_tokens": 0,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.0,
+        "peak_cny": 0.0
+      },
+      "attempt_dir": "runs/pagination/direct_upgrade/run-01"
+    },
+    {
+      "task": "pagination",
+      "method": "codemod",
+      "repetition": null,
+      "status": "collection_error",
+      "passed": false,
+      "failure_category": "syntax_or_import_error",
+      "elapsed_seconds": 10.64,
+      "contract": {
+        "status": "collection_error",
+        "returncode": 2,
+        "timed_out": false,
+        "seconds": 1.156,
+        "tests": 0,
+        "failures": 0,
+        "collection_errors": 1
+      },
+      "changed_files": [],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "conversion": "conversion.log",
+        "contract": "contract.log"
+      },
+      "artifacts": {},
+      "model_calls": 0,
+      "tool_calls": 0,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "total_tokens": 0,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.0,
+        "peak_cny": 0.0
+      },
+      "extra": {
+        "conversion_returncode": 0
+      },
+      "attempt_dir": "runs/pagination/codemod/run-01"
+    },
+    {
+      "task": "pagination",
+      "method": "one_shot",
+      "repetition": 1,
+      "status": "verification_failed",
+      "passed": false,
+      "failure_category": "behavior_failure",
+      "elapsed_seconds": 90.547,
+      "contract": {
+        "status": "verification_failed",
+        "returncode": 1,
+        "timed_out": false,
+        "seconds": 1.156,
+        "tests": 8,
+        "failures": 1,
+        "errors": 0
+      },
+      "changed_files": [
+        "fastapi_pagination/bases.py",
+        "fastapi_pagination/default.py",
+        "fastapi_pagination/iterables.py",
+        "fastapi_pagination/limit_offset.py",
+        "fastapi_pagination/links/bases.py",
+        "fastapi_pagination/links/default.py",
+        "fastapi_pagination/links/limmit_offset.py",
+        "fastapi_pagination/types.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "response": "one-shot-response.txt",
+        "contract": "contract.log"
+      },
+      "artifacts": {
+        "diff": "candidate.diff"
+      },
+      "model_calls": 1,
+      "tool_calls": 0,
+      "prompt_tokens": 7105,
+      "completion_tokens": 28146,
+      "total_tokens": 35251,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.119689,
+        "peak_cny": 0.239378
+      },
+      "extra": {
+        "input_files": 14,
+        "finish_reason": "stop"
+      },
+      "attempt_dir": "runs/pagination/one_shot/run-01"
+    },
+    {
+      "task": "pagination",
+      "method": "one_shot",
+      "repetition": 2,
+      "status": "collection_error",
+      "passed": false,
+      "failure_category": "syntax_or_import_error",
+      "elapsed_seconds": 108.375,
+      "contract": {
+        "status": "collection_error",
+        "returncode": 2,
+        "timed_out": false,
+        "seconds": 1.093,
+        "tests": 0,
+        "failures": 0,
+        "collection_errors": 1
+      },
+      "changed_files": [
+        "fastapi_pagination/bases.py",
+        "fastapi_pagination/default.py",
+        "fastapi_pagination/iterables.py",
+        "fastapi_pagination/limit_offset.py",
+        "fastapi_pagination/links/bases.py",
+        "fastapi_pagination/links/default.py",
+        "fastapi_pagination/links/limmit_offset.py",
+        "fastapi_pagination/types.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "response": "one-shot-response.txt",
+        "contract": "contract.log"
+      },
+      "artifacts": {
+        "diff": "candidate.diff"
+      },
+      "model_calls": 1,
+      "tool_calls": 0,
+      "prompt_tokens": 7105,
+      "completion_tokens": 34471,
+      "total_tokens": 41576,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.144989,
+        "peak_cny": 0.289978
+      },
+      "extra": {
+        "input_files": 14,
+        "finish_reason": "stop"
+      },
+      "attempt_dir": "runs/pagination/one_shot/run-02"
+    },
+    {
+      "task": "pagination",
+      "method": "one_shot",
+      "repetition": 3,
+      "status": "collection_error",
+      "passed": false,
+      "failure_category": "syntax_or_import_error",
+      "elapsed_seconds": 111.25,
+      "contract": {
+        "status": "collection_error",
+        "returncode": 2,
+        "timed_out": false,
+        "seconds": 1.078,
+        "tests": 0,
+        "failures": 0,
+        "collection_errors": 1
+      },
+      "changed_files": [
+        "fastapi_pagination/bases.py",
+        "fastapi_pagination/default.py",
+        "fastapi_pagination/iterables.py",
+        "fastapi_pagination/limit_offset.py",
+        "fastapi_pagination/links/bases.py",
+        "fastapi_pagination/links/default.py",
+        "fastapi_pagination/links/limmit_offset.py",
+        "fastapi_pagination/types.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {
+        "response": "one-shot-response.txt",
+        "contract": "contract.log"
+      },
+      "artifacts": {
+        "diff": "candidate.diff"
+      },
+      "model_calls": 1,
+      "tool_calls": 0,
+      "prompt_tokens": 7105,
+      "completion_tokens": 34114,
+      "total_tokens": 41219,
+      "estimated_cost_cny": {
+        "off_peak_cny": 0.143561,
+        "peak_cny": 0.287122
+      },
+      "extra": {
+        "input_files": 14,
+        "finish_reason": "stop"
+      },
+      "attempt_dir": "runs/pagination/one_shot/run-03"
+    },
+    {
+      "task": "pagination",
+      "method": "agent",
+      "repetition": 1,
+      "status": "success",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 231.328,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "mode": "host"
+      },
+      "changed_files": [
+        "fastapi_pagination/bases.py",
+        "fastapi_pagination/cursor.py",
+        "fastapi_pagination/default.py",
+        "fastapi_pagination/iterables.py",
+        "fastapi_pagination/limit_offset.py",
+        "fastapi_pagination/links/bases.py",
+        "fastapi_pagination/links/default.py",
+        "fastapi_pagination/links/limmit_offset.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {},
+      "artifacts": {},
+      "model_calls": 24,
+      "tool_calls": 52,
+      "prompt_tokens": 1200532,
+      "completion_tokens": 60116,
+      "total_tokens": 1260648,
+      "estimated_cost_cny": {
+        "off_peak_cny": 1.440996,
+        "peak_cny": 2.881992
+      },
+      "extra": {
+        "stop_reason": "validation_passed",
+        "repair_round": 0,
+        "confirmed": true,
+        "confirmation_mode": "auto_approved",
+        "model": "deepseek-flash",
+        "budget_profile": "large",
+        "budget": {
+          "max_model_calls": 40,
+          "max_tool_calls": 80,
+          "max_repair_rounds": 2,
+          "max_tokens": 1200000,
+          "max_seconds": 600.0,
+          "max_execute_turns": 25,
+          "max_plan_attempts": 2,
+          "max_tool_failures": 8,
+          "max_context_chars": 120000
+        },
+        "max_context_files": 20,
+        "max_context_bytes": 80000,
+        "task_directory": "workspace/b995d52069514b0eba37886c426e680a"
+      },
+      "attempt_dir": "runs/pagination/agent/run-01"
+    },
+    {
+      "task": "pagination",
+      "method": "agent",
+      "repetition": 2,
+      "status": "success",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 229.391,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "mode": "host"
+      },
+      "changed_files": [
+        "fastapi_pagination/bases.py",
+        "fastapi_pagination/default.py",
+        "fastapi_pagination/iterables.py",
+        "fastapi_pagination/limit_offset.py",
+        "fastapi_pagination/links/bases.py",
+        "fastapi_pagination/links/default.py",
+        "fastapi_pagination/links/limmit_offset.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {},
+      "artifacts": {},
+      "model_calls": 25,
+      "tool_calls": 32,
+      "prompt_tokens": 1140600,
+      "completion_tokens": 62054,
+      "total_tokens": 1202654,
+      "estimated_cost_cny": {
+        "off_peak_cny": 1.388816,
+        "peak_cny": 2.777632
+      },
+      "extra": {
+        "stop_reason": "validation_passed",
+        "repair_round": 0,
+        "confirmed": true,
+        "confirmation_mode": "auto_approved",
+        "model": "deepseek-flash",
+        "budget_profile": "large",
+        "budget": {
+          "max_model_calls": 40,
+          "max_tool_calls": 80,
+          "max_repair_rounds": 2,
+          "max_tokens": 1200000,
+          "max_seconds": 600.0,
+          "max_execute_turns": 25,
+          "max_plan_attempts": 2,
+          "max_tool_failures": 8,
+          "max_context_chars": 120000
+        },
+        "max_context_files": 20,
+        "max_context_bytes": 80000,
+        "task_directory": "workspace/a7f895a596c4437392295ba279ef2307"
+      },
+      "attempt_dir": "runs/pagination/agent/run-02"
+    },
+    {
+      "task": "pagination",
+      "method": "agent",
+      "repetition": 3,
+      "status": "success",
+      "passed": true,
+      "failure_category": "pass",
+      "elapsed_seconds": 189.094,
+      "contract": {
+        "status": "passed",
+        "returncode": 0,
+        "timed_out": false,
+        "mode": "host"
+      },
+      "changed_files": [
+        "fastapi_pagination/api.py",
+        "fastapi_pagination/bases.py",
+        "fastapi_pagination/cursor.py",
+        "fastapi_pagination/default.py",
+        "fastapi_pagination/iterables.py",
+        "fastapi_pagination/limit_offset.py",
+        "fastapi_pagination/links/bases.py",
+        "fastapi_pagination/links/default.py",
+        "fastapi_pagination/links/limmit_offset.py"
+      ],
+      "source_unchanged": true,
+      "errors": [],
+      "logs": {},
+      "artifacts": {},
+      "model_calls": 24,
+      "tool_calls": 59,
+      "prompt_tokens": 958935,
+      "completion_tokens": 45296,
+      "total_tokens": 1004231,
+      "estimated_cost_cny": {
+        "off_peak_cny": 1.140119,
+        "peak_cny": 2.280238
+      },
+      "extra": {
+        "stop_reason": "validation_passed",
+        "repair_round": 0,
+        "confirmed": true,
+        "confirmation_mode": "auto_approved",
+        "model": "deepseek-flash",
+        "budget_profile": "large",
+        "budget": {
+          "max_model_calls": 40,
+          "max_tool_calls": 80,
+          "max_repair_rounds": 2,
+          "max_tokens": 1200000,
+          "max_seconds": 600.0,
+          "max_execute_turns": 25,
+          "max_plan_attempts": 2,
+          "max_tool_failures": 8,
+          "max_context_chars": 120000
+        },
+        "max_context_files": 20,
+        "max_context_bytes": 80000,
+        "task_directory": "workspace/9c656f7f598f4fe396b5a87efe39f706"
+      },
+      "attempt_dir": "runs/pagination/agent/run-03"
+    }
+  ],
+  "status": "completed",
+  "summary": {
+    "by_task_method": {
+      "sample": {
+        "direct_upgrade": {
+          "runs": 1,
+          "passed": 0,
+          "pass_rate": 0.0,
+          "manual_takeover_rate": 1.0,
+          "mean_elapsed_seconds": 0.718,
+          "median_elapsed_seconds": 0.718,
+          "mean_model_calls": 0.0,
+          "mean_tool_calls": 0.0,
+          "mean_prompt_tokens": 0.0,
+          "mean_completion_tokens": 0.0,
+          "mean_total_tokens": 0.0,
+          "total_tokens": 0,
+          "estimated_cost_cny": {
+            "off_peak_total": 0.0,
+            "peak_total": 0.0,
+            "off_peak_mean": 0.0,
+            "peak_mean": 0.0
+          },
+          "failure_categories": {
+            "behavior_failure": 1
+          },
+          "human_confirmation_per_run_production": 1,
+          "human_confirmation_per_run_benchmark": 0
+        },
+        "codemod": {
+          "runs": 1,
+          "passed": 1,
+          "pass_rate": 1.0,
+          "manual_takeover_rate": 0.0,
+          "mean_elapsed_seconds": 3.797,
+          "median_elapsed_seconds": 3.797,
+          "mean_model_calls": 0.0,
+          "mean_tool_calls": 0.0,
+          "mean_prompt_tokens": 0.0,
+          "mean_completion_tokens": 0.0,
+          "mean_total_tokens": 0.0,
+          "total_tokens": 0,
+          "estimated_cost_cny": {
+            "off_peak_total": 0.0,
+            "peak_total": 0.0,
+            "off_peak_mean": 0.0,
+            "peak_mean": 0.0
+          },
+          "failure_categories": {
+            "pass": 1
+          },
+          "human_confirmation_per_run_production": 1,
+          "human_confirmation_per_run_benchmark": 0
+        },
+        "one_shot": {
+          "runs": 3,
+          "passed": 3,
+          "pass_rate": 1.0,
+          "manual_takeover_rate": 0.0,
+          "mean_elapsed_seconds": 14.084,
+          "median_elapsed_seconds": 13.782,
+          "mean_model_calls": 1.0,
+          "mean_tool_calls": 0.0,
+          "mean_prompt_tokens": 483.0,
+          "mean_completion_tokens": 3740.667,
+          "mean_total_tokens": 4223.667,
+          "total_tokens": 12671,
+          "estimated_cost_cny": {
+            "off_peak_total": 0.04634,
+            "peak_total": 0.09267,
+            "off_peak_mean": 0.01545,
+            "peak_mean": 0.03089
+          },
+          "failure_categories": {
+            "pass": 3
+          },
+          "human_confirmation_per_run_production": 1,
+          "human_confirmation_per_run_benchmark": 0
+        },
+        "agent": {
+          "runs": 3,
+          "passed": 3,
+          "pass_rate": 1.0,
+          "manual_takeover_rate": 0.0,
+          "mean_elapsed_seconds": 22.021,
+          "median_elapsed_seconds": 17.875,
+          "mean_model_calls": 6.667,
+          "mean_tool_calls": 6.0,
+          "mean_prompt_tokens": 35976.333,
+          "mean_completion_tokens": 5623.0,
+          "mean_total_tokens": 41599.333,
+          "total_tokens": 124798,
+          "estimated_cost_cny": {
+            "off_peak_total": 0.17541,
+            "peak_total": 0.35081,
+            "off_peak_mean": 0.05847,
+            "peak_mean": 0.11694
+          },
+          "failure_categories": {
+            "pass": 3
+          },
+          "human_confirmation_per_run_production": 1,
+          "human_confirmation_per_run_benchmark": 0
+        }
+      },
+      "ledger": {
+        "direct_upgrade": {
+          "runs": 1,
+          "passed": 0,
+          "pass_rate": 0.0,
+          "manual_takeover_rate": 1.0,
+          "mean_elapsed_seconds": 0.734,
+          "median_elapsed_seconds": 0.734,
+          "mean_model_calls": 0.0,
+          "mean_tool_calls": 0.0,
+          "mean_prompt_tokens": 0.0,
+          "mean_completion_tokens": 0.0,
+          "mean_total_tokens": 0.0,
+          "total_tokens": 0,
+          "estimated_cost_cny": {
+            "off_peak_total": 0.0,
+            "peak_total": 0.0,
+            "off_peak_mean": 0.0,
+            "peak_mean": 0.0
+          },
+          "failure_categories": {
+            "syntax_or_import_error": 1
+          },
+          "human_confirmation_per_run_production": 1,
+          "human_confirmation_per_run_benchmark": 0
+        },
+        "codemod": {
+          "runs": 1,
+          "passed": 0,
+          "pass_rate": 0.0,
+          "manual_takeover_rate": 1.0,
+          "mean_elapsed_seconds": 4.438,
+          "median_elapsed_seconds": 4.438,
+          "mean_model_calls": 0.0,
+          "mean_tool_calls": 0.0,
+          "mean_prompt_tokens": 0.0,
+          "mean_completion_tokens": 0.0,
+          "mean_total_tokens": 0.0,
+          "total_tokens": 0,
+          "estimated_cost_cny": {
+            "off_peak_total": 0.0,
+            "peak_total": 0.0,
+            "off_peak_mean": 0.0,
+            "peak_mean": 0.0
+          },
+          "failure_categories": {
+            "syntax_or_import_error": 1
+          },
+          "human_confirmation_per_run_production": 1,
+          "human_confirmation_per_run_benchmark": 0
+        },
+        "one_shot": {
+          "runs": 3,
+          "passed": 2,
+          "pass_rate": 0.6667,
+          "manual_takeover_rate": 0.3333,
+          "mean_elapsed_seconds": 78.417,
+          "median_elapsed_seconds": 57.047,
+          "mean_model_calls": 1.0,
+          "mean_tool_calls": 0.0,
+          "mean_prompt_tokens": 950.0,
+          "mean_completion_tokens": 22302.667,
+          "mean_total_tokens": 23252.667,
+          "total_tokens": 69758,
+          "estimated_cost_cny": {
+            "off_peak_total": 0.27048,
+            "peak_total": 0.54096,
+            "off_peak_mean": 0.09016,
+            "peak_mean": 0.18032
+          },
+          "failure_categories": {
+            "behavior_failure": 1,
+            "pass": 2
+          },
+          "human_confirmation_per_run_production": 1,
+          "human_confirmation_per_run_benchmark": 0
+        },
+        "agent": {
+          "runs": 3,
+          "passed": 3,
+          "pass_rate": 1.0,
+          "manual_takeover_rate": 0.0,
+          "mean_elapsed_seconds": 26.198,
+          "median_elapsed_seconds": 28.594,
+          "mean_model_calls": 8.333,
+          "mean_tool_calls": 10.0,
+          "mean_prompt_tokens": 55791.0,
+          "mean_completion_tokens": 6669.0,
+          "mean_total_tokens": 62460.0,
+          "total_tokens": 187380,
+          "estimated_cost_cny": {
+            "off_peak_total": 0.2474,
+            "peak_total": 0.4948,
+            "off_peak_mean": 0.08247,
+            "peak_mean": 0.16493
+          },
+          "failure_categories": {
+            "pass": 3
+          },
+          "human_confirmation_per_run_production": 1,
+          "human_confirmation_per_run_benchmark": 0
+        }
+      },
+      "catalog": {
+        "direct_upgrade": {
+          "runs": 1,
+          "passed": 0,
+          "pass_rate": 0.0,
+          "manual_takeover_rate": 1.0,
+          "mean_elapsed_seconds": 0.734,
+          "median_elapsed_seconds": 0.734,
+          "mean_model_calls": 0.0,
+          "mean_tool_calls": 0.0,
+          "mean_prompt_tokens": 0.0,
+          "mean_completion_tokens": 0.0,
+          "mean_total_tokens": 0.0,
+          "total_tokens": 0,
+          "estimated_cost_cny": {
+            "off_peak_total": 0.0,
+            "peak_total": 0.0,
+            "off_peak_mean": 0.0,
+            "peak_mean": 0.0
+          },
+          "failure_categories": {
+            "behavior_failure": 1
+          },
+          "human_confirmation_per_run_production": 1,
+          "human_confirmation_per_run_benchmark": 0
+        },
+        "codemod": {
+          "runs": 1,
+          "passed": 0,
+          "pass_rate": 0.0,
+          "manual_takeover_rate": 1.0,
+          "mean_elapsed_seconds": 4.766,
+          "median_elapsed_seconds": 4.766,
+          "mean_model_calls": 0.0,
+          "mean_tool_calls": 0.0,
+          "mean_prompt_tokens": 0.0,
+          "mean_completion_tokens": 0.0,
+          "mean_total_tokens": 0.0,
+          "total_tokens": 0,
+          "estimated_cost_cny": {
+            "off_peak_total": 0.0,
+            "peak_total": 0.0,
+            "off_peak_mean": 0.0,
+            "peak_mean": 0.0
+          },
+          "failure_categories": {
+            "syntax_or_import_error": 1
+          },
+          "human_confirmation_per_run_production": 1,
+          "human_confirmation_per_run_benchmark": 0
+        },
+        "one_shot": {
+          "runs": 3,
+          "passed": 3,
+          "pass_rate": 1.0,
+          "manual_takeover_rate": 0.0,
+          "mean_elapsed_seconds": 30.443,
+          "median_elapsed_seconds": 35.281,
+          "mean_model_calls": 1.0,
+          "mean_tool_calls": 0.0,
+          "mean_prompt_tokens": 650.0,
+          "mean_completion_tokens": 8398.0,
+          "mean_total_tokens": 9048.0,
+          "total_tokens": 27144,
+          "estimated_cost_cny": {
+            "off_peak_total": 0.10273,
+            "peak_total": 0.20545,
+            "off_peak_mean": 0.03424,
+            "peak_mean": 0.06848
+          },
+          "failure_categories": {
+            "pass": 3
+          },
+          "human_confirmation_per_run_production": 1,
+          "human_confirmation_per_run_benchmark": 0
+        },
+        "agent": {
+          "runs": 3,
+          "passed": 3,
+          "pass_rate": 1.0,
+          "manual_takeover_rate": 0.0,
+          "mean_elapsed_seconds": 65.672,
+          "median_elapsed_seconds": 40.954,
+          "mean_model_calls": 7.333,
+          "mean_tool_calls": 8.0,
+          "mean_prompt_tokens": 51708.0,
+          "mean_completion_tokens": 7357.0,
+          "mean_total_tokens": 59065.0,
+          "total_tokens": 177195,
+          "estimated_cost_cny": {
+            "off_peak_total": 0.24341,
+            "peak_total": 0.48682,
+            "off_peak_mean": 0.08114,
+            "peak_mean": 0.16227
+          },
+          "failure_categories": {
+            "pass": 3
+          },
+          "human_confirmation_per_run_production": 1,
+          "human_confirmation_per_run_benchmark": 0
+        }
+      },
+      "pagination": {
+        "direct_upgrade": {
+          "runs": 1,
+          "passed": 0,
+          "pass_rate": 0.0,
+          "manual_takeover_rate": 1.0,
+          "mean_elapsed_seconds": 1.172,
+          "median_elapsed_seconds": 1.172,
+          "mean_model_calls": 0.0,
+          "mean_tool_calls": 0.0,
+          "mean_prompt_tokens": 0.0,
+          "mean_completion_tokens": 0.0,
+          "mean_total_tokens": 0.0,
+          "total_tokens": 0,
+          "estimated_cost_cny": {
+            "off_peak_total": 0.0,
+            "peak_total": 0.0,
+            "off_peak_mean": 0.0,
+            "peak_mean": 0.0
+          },
+          "failure_categories": {
+            "syntax_or_import_error": 1
+          },
+          "human_confirmation_per_run_production": 1,
+          "human_confirmation_per_run_benchmark": 0
+        },
+        "codemod": {
+          "runs": 1,
+          "passed": 0,
+          "pass_rate": 0.0,
+          "manual_takeover_rate": 1.0,
+          "mean_elapsed_seconds": 10.64,
+          "median_elapsed_seconds": 10.64,
+          "mean_model_calls": 0.0,
+          "mean_tool_calls": 0.0,
+          "mean_prompt_tokens": 0.0,
+          "mean_completion_tokens": 0.0,
+          "mean_total_tokens": 0.0,
+          "total_tokens": 0,
+          "estimated_cost_cny": {
+            "off_peak_total": 0.0,
+            "peak_total": 0.0,
+            "off_peak_mean": 0.0,
+            "peak_mean": 0.0
+          },
+          "failure_categories": {
+            "syntax_or_import_error": 1
+          },
+          "human_confirmation_per_run_production": 1,
+          "human_confirmation_per_run_benchmark": 0
+        },
+        "one_shot": {
+          "runs": 3,
+          "passed": 0,
+          "pass_rate": 0.0,
+          "manual_takeover_rate": 1.0,
+          "mean_elapsed_seconds": 103.391,
+          "median_elapsed_seconds": 108.375,
+          "mean_model_calls": 1.0,
+          "mean_tool_calls": 0.0,
+          "mean_prompt_tokens": 7105.0,
+          "mean_completion_tokens": 32243.667,
+          "mean_total_tokens": 39348.667,
+          "total_tokens": 118046,
+          "estimated_cost_cny": {
+            "off_peak_total": 0.40824,
+            "peak_total": 0.81648,
+            "off_peak_mean": 0.13608,
+            "peak_mean": 0.27216
+          },
+          "failure_categories": {
+            "behavior_failure": 1,
+            "syntax_or_import_error": 2
+          },
+          "human_confirmation_per_run_production": 1,
+          "human_confirmation_per_run_benchmark": 0
+        },
+        "agent": {
+          "runs": 3,
+          "passed": 3,
+          "pass_rate": 1.0,
+          "manual_takeover_rate": 0.0,
+          "mean_elapsed_seconds": 216.604,
+          "median_elapsed_seconds": 229.391,
+          "mean_model_calls": 24.333,
+          "mean_tool_calls": 47.667,
+          "mean_prompt_tokens": 1100022.333,
+          "mean_completion_tokens": 55822.0,
+          "mean_total_tokens": 1155844.333,
+          "total_tokens": 3467533,
+          "estimated_cost_cny": {
+            "off_peak_total": 3.96993,
+            "peak_total": 7.93986,
+            "off_peak_mean": 1.32331,
+            "peak_mean": 2.64662
+          },
+          "failure_categories": {
+            "pass": 3
+          },
+          "human_confirmation_per_run_production": 1,
+          "human_confirmation_per_run_benchmark": 0
+        }
+      }
+    },
+    "overall_by_method": {
+      "direct_upgrade": {
+        "runs": 4,
+        "passed": 0,
+        "pass_rate": 0.0,
+        "manual_takeover_rate": 1.0,
+        "mean_elapsed_seconds": 0.839,
+        "median_elapsed_seconds": 0.734,
+        "mean_model_calls": 0.0,
+        "mean_tool_calls": 0.0,
+        "mean_prompt_tokens": 0.0,
+        "mean_completion_tokens": 0.0,
+        "mean_total_tokens": 0.0,
+        "total_tokens": 0,
+        "estimated_cost_cny": {
+          "off_peak_total": 0.0,
+          "peak_total": 0.0,
+          "off_peak_mean": 0.0,
+          "peak_mean": 0.0
+        },
+        "failure_categories": {
+          "behavior_failure": 2,
+          "syntax_or_import_error": 2
+        },
+        "human_confirmation_per_run_production": 1,
+        "human_confirmation_per_run_benchmark": 0
+      },
+      "codemod": {
+        "runs": 4,
+        "passed": 1,
+        "pass_rate": 0.25,
+        "manual_takeover_rate": 0.75,
+        "mean_elapsed_seconds": 5.91,
+        "median_elapsed_seconds": 4.602,
+        "mean_model_calls": 0.0,
+        "mean_tool_calls": 0.0,
+        "mean_prompt_tokens": 0.0,
+        "mean_completion_tokens": 0.0,
+        "mean_total_tokens": 0.0,
+        "total_tokens": 0,
+        "estimated_cost_cny": {
+          "off_peak_total": 0.0,
+          "peak_total": 0.0,
+          "off_peak_mean": 0.0,
+          "peak_mean": 0.0
+        },
+        "failure_categories": {
+          "pass": 1,
+          "syntax_or_import_error": 3
+        },
+        "human_confirmation_per_run_production": 1,
+        "human_confirmation_per_run_benchmark": 0
+      },
+      "one_shot": {
+        "runs": 12,
+        "passed": 8,
+        "pass_rate": 0.6667,
+        "manual_takeover_rate": 0.3333,
+        "mean_elapsed_seconds": 56.583,
+        "median_elapsed_seconds": 44.164,
+        "mean_model_calls": 1.0,
+        "mean_tool_calls": 0.0,
+        "mean_prompt_tokens": 2297.0,
+        "mean_completion_tokens": 16671.25,
+        "mean_total_tokens": 18968.25,
+        "total_tokens": 227619,
+        "estimated_cost_cny": {
+          "off_peak_total": 0.82778,
+          "peak_total": 1.65557,
+          "off_peak_mean": 0.06898,
+          "peak_mean": 0.13796
+        },
+        "failure_categories": {
+          "pass": 8,
+          "behavior_failure": 2,
+          "syntax_or_import_error": 2
+        },
+        "human_confirmation_per_run_production": 1,
+        "human_confirmation_per_run_benchmark": 0
+      },
+      "agent": {
+        "runs": 12,
+        "passed": 12,
+        "pass_rate": 1.0,
+        "manual_takeover_rate": 0.0,
+        "mean_elapsed_seconds": 82.624,
+        "median_elapsed_seconds": 33.305,
+        "mean_model_calls": 11.667,
+        "mean_tool_calls": 17.917,
+        "mean_prompt_tokens": 310874.417,
+        "mean_completion_tokens": 18867.75,
+        "mean_total_tokens": 329742.167,
+        "total_tokens": 3956906,
+        "estimated_cost_cny": {
+          "off_peak_total": 4.63614,
+          "peak_total": 9.27229,
+          "off_peak_mean": 0.38635,
+          "peak_mean": 0.77269
+        },
+        "failure_categories": {
+          "pass": 12
+        },
+        "human_confirmation_per_run_production": 1,
+        "human_confirmation_per_run_benchmark": 0
+      }
+    }
+  },
+  "acceptance_unchanged": true,
+  "fixture_unchanged": true,
+  "source_integrity": {
+    "sample": true,
+    "ledger": true,
+    "catalog": true,
+    "pagination": true
+  }
+}

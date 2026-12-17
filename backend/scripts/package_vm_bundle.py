@@ -15,7 +15,9 @@ from tarfile import TarInfo
 BACKEND = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT = BACKEND / "work" / "vm-deployment" / "migration-agent-backend.tar.gz"
 
-INCLUDED_FILES = (
+PACKAGE_ROOT = Path("src/migration_agent")
+
+REQUIRED_FILES = (
     Path(".dockerignore"),
     Path("README.md"),
     Path("pyproject.toml"),
@@ -25,25 +27,6 @@ INCLUDED_FILES = (
     Path("scripts/run_agent_sample.py"),
     Path("scripts/run_sample_workflow.py"),
     Path("scripts/smoke_deepseek.py"),
-    Path("src/migration_agent/__init__.py"),
-    Path("src/migration_agent/__main__.py"),
-    Path("src/migration_agent/agent/__init__.py"),
-    Path("src/migration_agent/agent/budget.py"),
-    Path("src/migration_agent/agent/graph.py"),
-    Path("src/migration_agent/agent/model.py"),
-    Path("src/migration_agent/agent/runner.py"),
-    Path("src/migration_agent/agent/state.py"),
-    Path("src/migration_agent/agent/toolbox.py"),
-    Path("src/migration_agent/agent/trace.py"),
-    Path("src/migration_agent/agent/validation.py"),
-    Path("src/migration_agent/analysis.py"),
-    Path("src/migration_agent/cli.py"),
-    Path("src/migration_agent/context.py"),
-    Path("src/migration_agent/reference_index.py"),
-    Path("src/migration_agent/repository.py"),
-    Path("src/migration_agent/scope.py"),
-    Path("src/migration_agent/source_index.py"),
-    Path("src/migration_agent/tools.py"),
     Path("benchmarks/pydantic-v2/acceptance/test_sample_contract.py"),
     Path("benchmarks/pydantic-v2/source/sample_app/__init__.py"),
     Path("benchmarks/pydantic-v2/source/sample_app/models.py"),
@@ -51,6 +34,17 @@ INCLUDED_FILES = (
     Path("benchmarks/pydantic-v2/environments/target/pyproject.toml"),
     Path("benchmarks/pydantic-v2/environments/target/uv.lock"),
 )
+
+
+def included_files() -> tuple[Path, ...]:
+    """Return explicit deployment assets plus the complete package tree."""
+
+    package_files = sorted(
+        path.relative_to(BACKEND)
+        for path in (BACKEND / PACKAGE_ROOT).rglob("*.py")
+        if "__pycache__" not in path.parts
+    )
+    return (*REQUIRED_FILES, *package_files)
 
 
 def _check_declared_readme(payloads: dict[str, bytes]) -> None:
@@ -75,7 +69,7 @@ def create_bundle(output: Path) -> dict[str, object]:
     output = output.expanduser().resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     payloads: dict[str, bytes] = {}
-    for relative in INCLUDED_FILES:
+    for relative in included_files():
         source = BACKEND / relative
         if not source.is_file():
             raise FileNotFoundError(f"Required deployment file is missing: {source}")

@@ -166,7 +166,6 @@ def _wait_for(check: Callable[[], Any], timeout: float, label: str) -> Any:
 def _start_worker(
     mode: str, replies: Path, state: Path, log: Path, lease: float
 ) -> subprocess.Popen:
-    handle = log.open("ab")
     command = [
         sys.executable,
         str(BACKEND / "scripts/fault_worker.py"),
@@ -181,9 +180,10 @@ def _start_worker(
         "--heartbeat",
         str(lease / 4),
     ]
-    return subprocess.Popen(
-        command, cwd=BACKEND, env=os.environ.copy(), stdout=handle, stderr=handle
-    )
+    with log.open("ab") as handle:
+        return subprocess.Popen(
+            command, cwd=BACKEND, env=os.environ.copy(), stdout=handle, stderr=handle
+        )
 
 
 def _git_dirty(workspace: Path) -> bool:

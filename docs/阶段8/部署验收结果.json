@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-16",
+  "step": "阶段8部署与真实业务流程验收",
+  "deployment": {
+    "platform": "Windows 11 local dev + Ubuntu VM PostgreSQL 16.16",
+    "services": {
+      "postgresql": "<postgres-host>:5432/migration_agent (Ubuntu VM hm-postgres; connection from backend/.env, credentials not recorded)",
+      "redis": "127.0.0.1:6379 (broker only, migration_agent: prefix)",
+      "api": "uvicorn migration_agent.api.app:app --host 127.0.0.1 --port 8010",
+      "worker": "celery --pool=solo -Q migration.start,migration.resume,migration.maintenance",
+      "beat": "celery beat, reconcile every 60s",
+      "frontend": "Vite dev server 127.0.0.1:5174 with VITE_API_TARGET=http://127.0.0.1:8010"
+    },
+    "migrations": {
+      "alembic_current": "0006_chat_messages (head)",
+      "alembic_check": "no new upgrade operations detected",
+      "checkpointer": "LangGraph checkpointer tables ready"
+    }
+  },
+  "real_business_flow": {
+    "entry": "browser UI create draft -> start task -> human confirm plan -> wait succeeded -> review overlay",
+    "task_id": "dc76628d-55f0-44cf-a24f-f01979ae9d17",
+    "run_id": "87714227-4510-4a25-9372-611df8f3009c",
+    "task_title": "阶段8真实部署验收",
+    "source": "backend/benchmarks/pydantic-v2/source",
+    "acceptance": "backend/benchmarks/pydantic-v2/acceptance/test_sample_contract.py",
+    "model": "deepseek-flash",
+    "confirmation": "human approved plan in UI",
+    "final_status": "succeeded",
+    "stop_reason": "validation_passed",
+    "source_unchanged": true,
+    "validation": {
+      "passed": true,
+      "returncode": 0,
+      "summary": "10 passed"
+    },
+    "usage": {
+      "model_calls": 6,
+      "tool_calls": 4,
+      "prompt_tokens": 26628,
+      "completion_tokens": 3774,
+      "total_tokens": 30402,
+      "elapsed_seconds": 16.781
+    },
+    "review": {
+      "changed_files": [
+        "sample_app/models.py",
+        "sample_app/service.py"
+      ],
+      "total_additions": 19,
+      "total_deletions": 14,
+      "artifacts": 7
+    },
+    "screenshot": "docs/阶段8/部署验收-结果审查.png",
+    "historical_e2e_run_preserved": "5d02131c-dbb2-4c18-a4b0-f85989acaf98",
+    "historical_e2e_task_id": "2c945a7b-0559-4a3e-975f-ae512dd3f097"
+  },
+  "backup_restore_verification": {
+    "script": "backend/scripts/backup_restore_check.py",
+    "method": "PostgreSQL COPY export of all public tables + SHA-256 manifest check + restore into temporary schema + row count and order-independent content checksum comparison",
+    "run_id": "20261216T084445Z-7c4fae",
+    "status": "passed",
+    "tables": 11,
+    "failed_tables": [],
+    "key_table_rows": {
+      "tasks": 19,
+      "runs": 19,
+      "events": 660
+    },
+    "backup_artifact_directory_ignored": "backend/work/backups/stage8/20261216T084445Z-7c4fae/"
+  }
+}

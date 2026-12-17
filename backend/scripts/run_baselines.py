@@ -21,11 +21,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.request import urlopen
 
+from migration_agent.tools import sanitized_env
+
 BACKEND = Path(__file__).resolve().parents[1]
 BENCHMARK = BACKEND / "benchmarks" / "pydantic-v2"
 PAGINATION_URL = "https://github.com/uriyyo/fastapi-pagination.git"
 PAGINATION_COMMIT = "9c47b84e2af9dcca70c349e7567808d7ea5fc9c6"
 PAGINATION_ARCHIVE_SHA256 = "d19b662e36a736f33395d16f83ff166570654a8fa8abe343be388b1a745fbbe6"
+MAX_SOURCE_ARCHIVE_EXTRACTED_BYTES = 50_000_000
 
 
 def obtain_pagination(destination: Path) -> dict:
@@ -43,6 +46,7 @@ def obtain_pagination(destination: Path) -> dict:
         raise RuntimeError("Source archive hash differs from the registered historical baseline")
     prefix = f"fastapi-pagination-{PAGINATION_COMMIT}/"
     destination.mkdir()
+    extracted_bytes = 0
     with zipfile.ZipFile(archive) as bundle:
         for member in bundle.infolist():
             if not member.filename.startswith(prefix):
@@ -50,11 +54,19 @@ def obtain_pagination(destination: Path) -> dict:
             relative = member.filename[len(prefix) :]
             if not relative or member.is_dir():
                 continue
+            if member.file_size < 0 or (
+                extracted_bytes + member.file_size > MAX_SOURCE_ARCHIVE_EXTRACTED_BYTES
+            ):
+                raise RuntimeError("Source archive exceeds the extracted size limit")
             target = (destination / relative).resolve()
             if not target.is_relative_to(destination.resolve()):
                 raise RuntimeError("Source archive contains an escaping path")
+            data = bundle.read(member)
+            extracted_bytes += len(data)
+            if extracted_bytes > MAX_SOURCE_ARCHIVE_EXTRACTED_BYTES:
+                raise RuntimeError("Source archive exceeds the extracted size limit")
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(bundle.read(member))
+            target.write_bytes(data)
     return {"archive_url": url, "archive_sha256": digest}
 
 
@@ -160,7 +172,7 @@ def main() -> int:
     )
     run.mkdir(parents=True)
     (run / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
-    env = dict(os.environ)
+    env = sanitized_env(os.environ)
     env.update(
         {
             "UV_CACHE_DIR": str(BACKEND / ".cache/uv"),
