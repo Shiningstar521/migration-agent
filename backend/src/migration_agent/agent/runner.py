@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import os
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -106,16 +107,20 @@ SOURCE_HASH_EXCLUDES = {
 def _source_fingerprint(root: Path) -> tuple[dict[str, str], tuple[str, ...]]:
     hashes: dict[str, str] = {}
     errors: list[str] = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.is_symlink():
-            continue
-        relative = path.relative_to(root)
-        if any(part in SOURCE_HASH_EXCLUDES for part in relative.parts):
-            continue
-        try:
-            hashes[relative.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
-        except OSError:
-            errors.append(relative.as_posix())
+    for directory, directories, files in os.walk(root, followlinks=False):
+        base = Path(directory)
+        directories[:] = sorted(name for name in directories if name not in SOURCE_HASH_EXCLUDES)
+        for name in sorted(files):
+            if name in SOURCE_HASH_EXCLUDES:
+                continue
+            path = base / name
+            if path.is_symlink():
+                continue
+            relative = path.relative_to(root)
+            try:
+                hashes[relative.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+            except OSError:
+                errors.append(relative.as_posix())
     return hashes, tuple(sorted(errors))
 
 

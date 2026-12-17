@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -54,6 +55,8 @@ def draft_env(tmp_path: Path, clean_env, monkeypatch):
     contract.write_text("def test_value():\n    assert True\n", encoding="utf-8")
     target = tmp_path / "target"
     target.mkdir()
+    (target / "pyproject.toml").write_text('[project]\nname = "target"\n', encoding="utf-8")
+    (target / "uv.lock").write_text("version = 1\n", encoding="utf-8")
 
     database = open_database(f"sqlite+pysqlite:///{(tmp_path / 'drafts.db').as_posix()}")
     Base.metadata.create_all(database.engine)
@@ -275,6 +278,117 @@ def test_start_draft_requires_model_configuration(draft_env) -> None:
     response = env["client"].post(f"/tasks/{task_id}/start")
     assert response.status_code == 409, response.text
     assert response.json()["error"]["code"] == "model_not_configured"
+    detail = env["client"].get(f"/tasks/{task_id}").json()
+    assert detail["task"]["status"] == "pending"
+    assert detail["runs"] == []
+    assert env["dispatcher"].starts == []
+
+
+def test_validation_environment_issue_checks_host_environment(tmp_path, monkeypatch) -> None:
+    from migration_agent.agent import validation
+
+    target = tmp_path / "target"
+    target.mkdir()
+    monkeypatch.setattr(
+        validation.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None
+    )
+    issue = validation.validation_environment_issue("host", target_project=target)
+    assert issue is not None and "pyproject.toml" in issue
+    (target / "pyproject.toml").write_text("[project]\nname = 'target'\n", encoding="utf-8")
+    issue = validation.validation_environment_issue("host", target_project=target)
+    assert issue is not None and "uv.lock" in issue
+    (target / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    assert validation.validation_environment_issue("host", target_project=target) is None
+    assert "does not exist" in validation.validation_environment_issue(
+        "host", target_project=tmp_path / "missing"
+    )
+    monkeypatch.setattr(validation.shutil, "which", lambda _name: None)
+    assert "uv" in validation.validation_environment_issue("host", target_project=target)
+
+
+def test_validation_environment_issue_checks_docker_cli_and_image_errors(monkeypatch) -> None:
+    from migration_agent.agent import validation
+
+    monkeypatch.setattr(validation.shutil, "which", lambda _name: None)
+    issue = validation.validation_environment_issue("docker", "migration-agent-runner:py312")
+    assert issue is not None and "Docker CLI" in issue
+
+    monkeypatch.setattr(validation.shutil, "which", lambda _name: "/usr/bin/docker")
+    for stderr, expected in (
+        ("Cannot connect to the Docker daemon", "daemon"),
+        (
+            "Error response from daemon: No such image: migration-agent-runner:py312",
+            "not available",
+        ),
+        ("failed to resolve docker context: permission denied", "check failed"),
+    ):
+        completed = subprocess.CompletedProcess(["docker", "image", "inspect"], 1, "", stderr)
+        monkeypatch.setattr(
+            validation.subprocess, "run", lambda *args, _result=completed, **kwargs: _result
+        )
+        issue = validation.validation_environment_issue("docker", "migration-agent-runner:py312")
+        assert issue is not None and expected in issue
+
+    def fail(*args, **kwargs):
+        raise OSError("docker missing")
+
+    monkeypatch.setattr(validation.subprocess, "run", fail)
+    issue = validation.validation_environment_issue("docker", "migration-agent-runner:py312")
+    assert issue is not None and "not reachable" in issue
+
+
+def test_start_draft_rejects_unavailable_docker_environment(draft_env, monkeypatch) -> None:
+    env = draft_env
+    env["repository"].upsert_app_settings({"api_key": "sk-test-key"})
+    created = env["client"].post(
+        "/tasks/drafts",
+        json=env["payload"](
+            validation_mode="docker",
+            target_project=None,
+            image="migration-agent-runner:py312",
+        ),
+    )
+    assert created.status_code == 201, created.text
+    task_id = created.json()["id"]
+    monkeypatch.setattr(
+        service_module,
+        "validation_environment_issue",
+        lambda mode, image, target_project=None: "Docker CLI is not installed or is not on PATH",
+    )
+
+    response = env["client"].post(f"/tasks/{task_id}/start")
+
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert body["error"]["code"] == "validation_environment_unavailable"
+    assert "Docker CLI" in body["error"]["message"]
+    detail = env["client"].get(f"/tasks/{task_id}").json()
+    assert detail["task"]["status"] == "pending"
+    assert detail["runs"] == []
+    assert env["dispatcher"].starts == []
+
+
+def test_start_draft_rejects_unavailable_host_environment(draft_env, monkeypatch) -> None:
+    env = draft_env
+    env["repository"].upsert_app_settings({"api_key": "sk-test-key"})
+    monkeypatch.setattr(
+        "migration_agent.agent.validation.shutil.which",
+        lambda name: "/usr/bin/uv" if name == "uv" else None,
+    )
+    missing = env["tmp_path"] / "missing-target"
+    created = env["client"].post(
+        "/tasks/drafts",
+        json=env["payload"](target_project=str(missing)),
+    )
+    assert created.status_code == 201, created.text
+    task_id = created.json()["id"]
+
+    response = env["client"].post(f"/tasks/{task_id}/start")
+
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert body["error"]["code"] == "validation_environment_unavailable"
+    assert "does not exist" in body["error"]["message"]
     detail = env["client"].get(f"/tasks/{task_id}").json()
     assert detail["task"]["status"] == "pending"
     assert detail["runs"] == []

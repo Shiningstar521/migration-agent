@@ -144,8 +144,8 @@ def _config(tmp_path: Path, source: Path, contract: Path, **kwargs) -> AgentRunC
         source=source,
         workspace_root=tmp_path / "tasks",
         acceptance=contract,
-        validation_mode="host",
-        target_project=tmp_path / "target",
+        validation_mode=kwargs.pop("validation_mode", "host"),
+        target_project=kwargs.pop("target_project", tmp_path / "target"),
         budget=kwargs.pop("budget", AgentBudget()),
         auto_confirm=False,
         **kwargs,
@@ -572,6 +572,64 @@ def test_agent_repairs_after_failed_validation(tmp_path: Path):
     assert validation.calls == 2
     repository = Path(result["repository"])
     assert (repository / "app.py").read_text(encoding="utf-8") == "value = 3\n"
+
+
+def test_agent_reports_validation_infrastructure_failure_without_repair(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    validation = ScriptedValidation(
+        [
+            ValidationOutcome(
+                False,
+                None,
+                False,
+                "",
+                "Docker CLI is not installed or is not on PATH",
+                mode="docker",
+                error_code="docker_unavailable",
+            )
+        ]
+    )
+    model = ScriptedModel([_plan_reply(), _patch_reply(PATCH), _done_reply()])
+
+    result = run_agent(
+        _config(
+            tmp_path,
+            source,
+            contract,
+            validation_mode="docker",
+            target_project=None,
+        ),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=validation,
+    )
+
+    assert result["status"] == "validation_error"
+    assert result["stop_reason"] == "validation_error"
+    assert result["error"] == "Docker CLI is not installed or is not on PATH"
+    assert validation.calls == 1
+    assert result["usage"]["model_calls"] == 3
+
+
+def test_agent_reports_validation_timeout_without_repair(tmp_path: Path):
+    source, contract = _setup(tmp_path)
+    validation = ScriptedValidation(
+        [ValidationOutcome(False, 1, True, "", "acceptance timed out", mode="host")]
+    )
+    model = ScriptedModel([_plan_reply(), _patch_reply(PATCH), _done_reply()])
+
+    result = run_agent(
+        _config(tmp_path, source, contract, budget=AgentBudget(max_repair_rounds=2)),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=validation,
+    )
+
+    assert result["status"] == "validation_error"
+    assert result["stop_reason"] == "validation_timeout"
+    assert result["validation"]["timed_out"] is True
+    assert validation.calls == 1
+    assert result["usage"]["model_calls"] == 3
 
 
 def test_agent_stops_after_repeated_tool_failures(tmp_path: Path):

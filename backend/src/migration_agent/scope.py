@@ -29,6 +29,35 @@ def _normalize_pattern(pattern: str) -> str:
     return value
 
 
+def _matches_pattern(path: str, pattern: str) -> bool:
+    """Match a POSIX path where ``*`` stays within one segment and ``**`` crosses segments."""
+
+    path_parts = path.split("/") if path else []
+    pattern_parts = pattern.split("/") if pattern else []
+    memo: dict[tuple[int, int], bool] = {}
+
+    def match(path_index: int, pattern_index: int) -> bool:
+        key = (path_index, pattern_index)
+        if key in memo:
+            return memo[key]
+        if pattern_index == len(pattern_parts):
+            result = path_index == len(path_parts)
+        elif pattern_parts[pattern_index] == "**":
+            result = match(path_index, pattern_index + 1) or (
+                path_index < len(path_parts) and match(path_index + 1, pattern_index)
+            )
+        else:
+            result = (
+                path_index < len(path_parts)
+                and fnmatchcase(path_parts[path_index], pattern_parts[pattern_index])
+                and match(path_index + 1, pattern_index + 1)
+            )
+        memo[key] = result
+        return result
+
+    return match(0, 0)
+
+
 @dataclass(frozen=True)
 class TaskScope:
     include: tuple[str, ...] = ()
@@ -46,9 +75,9 @@ class TaskScope:
         path = PurePosixPath(str(relative).replace("\\", "/")).as_posix()
         if path.startswith("./"):
             path = path[2:]
-        if self.include and not any(fnmatchcase(path, item) for item in self.include):
+        if self.include and not any(_matches_pattern(path, item) for item in self.include):
             return False
-        return not any(fnmatchcase(path, item) for item in self.exclude)
+        return not any(_matches_pattern(path, item) for item in self.exclude)
 
     def to_dict(self) -> dict[str, list[str]]:
         return {"include": list(self.include), "exclude": list(self.exclude)}

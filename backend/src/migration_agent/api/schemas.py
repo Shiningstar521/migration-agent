@@ -56,6 +56,22 @@ class TaskCreateRequest(BaseModel):
     core_files: list[str] = Field(default_factory=list)
     source_commit: str | None = None
 
+    @field_validator("source", "acceptance", "workspace_root")
+    @classmethod
+    def _non_blank_path(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("path must not be empty")
+        return stripped
+
+    @field_validator("target_project")
+    @classmethod
+    def _blank_target_project(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
 
 class TaskDraftCreateRequest(TaskCreateRequest):
     """Create a pending draft task without creating a run."""
@@ -91,6 +107,24 @@ class TaskDraftUpdateRequest(BaseModel):
     scope_exclude: list[str] | None = None
     core_files: list[str] | None = None
     source_commit: str | None = None
+
+    @field_validator("source", "acceptance", "workspace_root")
+    @classmethod
+    def _non_blank_optional_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("path must not be empty")
+        return stripped
+
+    @field_validator("target_project")
+    @classmethod
+    def _blank_optional_target_project(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
 
 
 class ConfirmRequest(BaseModel):

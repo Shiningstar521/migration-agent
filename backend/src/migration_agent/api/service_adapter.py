@@ -80,7 +80,11 @@ from migration_agent.api.schemas import (
     run_list_item,
     task_model,
 )
-from migration_agent.api.security import validate_allowed_images, validate_allowed_paths
+from migration_agent.api.security import (
+    validate_allowed_images,
+    validate_allowed_paths,
+    validate_allowed_task,
+)
 from migration_agent.storage import ConflictError, InvalidTransitionError, NotFoundError
 
 logger = logging.getLogger(__name__)
@@ -167,7 +171,12 @@ def start_task(
     dispatcher: JobDispatcher,
 ) -> QueuedResponse:
     config = build_run_config(request)
-    prepared = service.prepare_start(config)
+    try:
+        prepared = service.prepare_start(config)
+    except ServiceError as error:
+        if error.code == "validation_environment_unavailable":
+            raise ApiError(409, error.code, str(error)) from error
+        raise
     _enqueue_or_cancel(
         service,
         prepared["task_id"],
@@ -326,6 +335,7 @@ def start_draft(
     dispatcher: JobDispatcher,
 ) -> QueuedResponse:
     try:
+        validate_allowed_task(_get_task_or_404(service, task_id))
         prepared = service.start_draft(task_id)
     except NotFoundError as error:
         raise ApiError(404, "task_not_found", "task not found") from error
@@ -334,6 +344,8 @@ def start_draft(
             raise ApiError(409, "model_not_configured", "model is not configured") from error
         if error.code == "task_already_started":
             raise ApiError(409, "task_already_started", "task has already started") from error
+        if error.code == "validation_environment_unavailable":
+            raise ApiError(409, error.code, str(error)) from error
         raise
     except ValueError as error:
         raise ApiError(422, "invalid_request", str(error)) from error
@@ -365,6 +377,8 @@ def confirm_run(
     dispatcher: JobDispatcher,
 ) -> QueuedResponse | RunResultResponse:
     if request.approved:
+        run = service.repository.get_run(run_id)
+        validate_allowed_task(service.repository.get_task(run.task_id))
         prepared = service.request_confirmation(run_id, approved=True)
         _enqueue_or_cancel(
             service,
@@ -389,6 +403,7 @@ def resume_run(
     dispatcher: JobDispatcher,
 ) -> QueuedResponse:
     run = service.repository.get_run(run_id)
+    validate_allowed_task(service.repository.get_task(run.task_id))
     was_paused = run.status == "paused"
     prepared = service.request_resume(run_id)
     action = prepared["enqueued"]

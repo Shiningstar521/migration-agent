@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import uuid
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
@@ -67,6 +68,7 @@ class ValidationOutcome:
     artifact_directory: str | None = None
     mode: str = "host"
     stripped_infrastructure: tuple[str, ...] = ()
+    error_code: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -86,6 +88,60 @@ def _failure(message: str, mode: str) -> ValidationOutcome:
         stderr=message,
         mode=mode,
     )
+
+
+def validation_environment_issue(
+    mode: str,
+    image: str = "migration-agent-runner:py312",
+    target_project: Path | str | None = None,
+) -> str | None:
+    """Return a readable reason when the configured acceptance environment is unavailable."""
+
+    if mode == "host":
+        if shutil.which("uv") is None:
+            return "uv is not installed or not on PATH"
+        if target_project is None:
+            return "host validation requires a target project directory"
+        target = Path(target_project).expanduser()
+        if not target.is_dir():
+            return f"host target project directory does not exist: {target}"
+        if not (target / "pyproject.toml").is_file():
+            return f"host target project is missing pyproject.toml: {target}"
+        if not (target / "uv.lock").is_file():
+            return f"host target project is missing uv.lock: {target}"
+        return None
+    if mode != "docker":
+        return None
+    if shutil.which("docker") is None:
+        return "Docker CLI is not installed or is not on PATH"
+    try:
+        completed = subprocess.run(
+            ["docker", "image", "inspect", image],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"Docker is not reachable: {error}"
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()
+        lowered = detail.lower()
+        if "no such image" in lowered or "no such object" in lowered:
+            return f"Docker image {image!r} is not available locally"
+        unreachable = (
+            "cannot connect to the docker daemon",
+            "is the docker daemon running",
+            "error during connect",
+            "failed to connect to the docker daemon",
+        )
+        if any(marker in lowered for marker in unreachable):
+            return "Docker daemon is not running or not reachable"
+        summary = " ".join(detail.split())[:200]
+        if summary:
+            return f"Docker image {image!r} check failed: {summary}"
+        return f"Docker image {image!r} is not available locally"
+    return None
 
 
 def _iter_infrastructure(repository: Path):
@@ -128,6 +184,28 @@ def _restore_infrastructure(
             errors.append(f"{relative}: {error}")
     shutil.rmtree(backup_dir, ignore_errors=True)
     return errors
+
+
+def strip_test_infrastructure(repository: Path, backup_dir: Path) -> list[str]:
+    """Move repository conftest/pytest startup files aside for an isolated run."""
+
+    stripped: list[str] = []
+    try:
+        _strip_infrastructure(repository, backup_dir, stripped)
+    except Exception:
+        _restore_infrastructure(repository, backup_dir, stripped)
+        raise
+    return stripped
+
+
+def restore_test_infrastructure(
+    repository: Path,
+    backup_dir: Path,
+    stripped: list[str],
+) -> list[str]:
+    """Restore files moved by ``strip_test_infrastructure`` and remove the backup dir."""
+
+    return _restore_infrastructure(repository, backup_dir, stripped)
 
 
 def _save_host_artifacts(artifacts_dir: Path, data: dict[str, object]) -> Path:
@@ -203,6 +281,11 @@ def run_acceptance(
                         },
                     )
                     outcome = _outcome_from_result(result, config, artifacts_dir)
+                    if _looks_like_uv_environment_failure(outcome):
+                        outcome = replace(
+                            outcome,
+                            error_code="validation_environment_unavailable",
+                        )
         else:
             container_dir = f"/workspace/{acceptance_dir.name}"
             command = [
@@ -229,6 +312,8 @@ def run_acceptance(
     if restore_errors:
         outcome = replace(
             outcome,
+            passed=False,
+            error_code="restore_failed",
             stderr=outcome.stderr + "\nrestore_errors: " + "; ".join(restore_errors),
         )
     return replace(outcome, stripped_infrastructure=tuple(stripped))
@@ -248,6 +333,22 @@ def _acceptance_arguments(acceptance_dir: Path | str, contract_name: str) -> lis
     ]
 
 
+_HOST_ENV_ERROR_MARKERS = (
+    "failed to create virtual environment",
+    "no interpreter found",
+    "error: failed to",
+    "error: no solution found",
+    "error: because",
+)
+
+
+def _looks_like_uv_environment_failure(outcome: ValidationOutcome) -> bool:
+    if outcome.returncode != 2 or outcome.stdout.strip():
+        return False
+    lowered = outcome.stderr.lower()
+    return any(marker in lowered for marker in _HOST_ENV_ERROR_MARKERS)
+
+
 def _outcome_from_result(
     result,
     config: ValidationConfig,
@@ -261,12 +362,20 @@ def _outcome_from_result(
         artifact_directory = str(_save_host_artifacts(artifacts_dir, data))
     else:
         artifact_directory = str(data.get("artifact_directory") or "") or None
+    error = data.get("error")
+    error_code = None
+    if isinstance(error, dict) and error.get("code"):
+        error_code = str(error["code"])
+    stderr = str(data.get("stderr", ""))
+    if error_code and not stderr.strip():
+        stderr = str(error.get("message", ""))
     return ValidationOutcome(
         passed=bool(data.get("passed")),
         returncode=data.get("returncode"),
         timed_out=bool(data.get("timed_out")),
         stdout=str(data.get("stdout", "")),
-        stderr=str(data.get("stderr", "")),
+        stderr=stderr,
         artifact_directory=artifact_directory,
         mode=config.mode,
+        error_code=error_code,
     )

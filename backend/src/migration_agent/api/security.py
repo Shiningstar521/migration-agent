@@ -79,7 +79,7 @@ def require_auth(request: Request) -> None:
         raise ApiError(401, "unauthorized", "authentication required")
 
 
-def validate_allowed_paths(request: TaskCreateRequest) -> None:
+def _validate_allowed_paths(values: dict[str, str | None]) -> None:
     raw = os.environ.get(ALLOWED_ROOTS_ENV, "").strip()
     if not raw:
         return
@@ -88,8 +88,7 @@ def validate_allowed_paths(request: TaskCreateRequest) -> None:
     ]
     if not roots:
         return
-    for field in PATH_FIELDS:
-        value = getattr(request, field)
+    for field, value in values.items():
         if value is None:
             continue
         candidate = Path(value).expanduser().resolve()
@@ -101,17 +100,39 @@ def validate_allowed_paths(request: TaskCreateRequest) -> None:
             )
 
 
-def validate_allowed_images(request: TaskCreateRequest) -> None:
+def _validate_allowed_image(image: str) -> None:
     raw = os.environ.get(ALLOWED_IMAGES_ENV, "").strip()
     if not raw:
         return
     allowed = {part.strip() for part in raw.split(",") if part.strip()}
-    if allowed and request.image not in allowed:
+    if allowed and image not in allowed:
         raise ApiError(
             422,
             "image_not_allowed",
             "image is not in the allowed list",
         )
+
+
+def validate_allowed_paths(request: TaskCreateRequest) -> None:
+    _validate_allowed_paths({field: getattr(request, field) for field in PATH_FIELDS})
+
+
+def validate_allowed_images(request: TaskCreateRequest) -> None:
+    _validate_allowed_image(request.image)
+
+
+def validate_allowed_task(task) -> None:
+    """Re-check persisted task paths and image against the current allowlists."""
+
+    _validate_allowed_paths(
+        {
+            "source": task.source_path,
+            "acceptance": task.acceptance_path,
+            "workspace_root": task.workspace_root,
+            "target_project": task.target_project,
+        }
+    )
+    _validate_allowed_image(task.image or "migration-agent-runner:py312")
 
 
 def cors_origins_from_env() -> tuple[str, ...]:

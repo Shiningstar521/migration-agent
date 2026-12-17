@@ -169,3 +169,65 @@ def test_isolated_runner_ignores_repository_pytest_module(tmp_path: Path):
         repository,
     )
     assert isolated.returncode != 0, isolated.stdout + isolated.stderr
+
+
+def _fake_result(**overrides) -> ToolResult:
+    data = {
+        "passed": True,
+        "returncode": 0,
+        "timed_out": False,
+        "stdout": "passed",
+        "stderr": "",
+    }
+    data.update(overrides)
+    return ToolResult("run_validation", True, data=data)
+
+
+def test_run_acceptance_fails_when_infrastructure_restore_fails(tmp_path: Path, monkeypatch):
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    contract = tmp_path / "contract.py"
+    contract.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    monkeypatch.setattr(
+        "migration_agent.agent.validation.run_validation",
+        lambda *_args, **_kwargs: _fake_result(),
+    )
+    monkeypatch.setattr(
+        "migration_agent.agent.validation._restore_infrastructure",
+        lambda *_args, **_kwargs: ["conftest.py: locked"],
+    )
+    outcome = run_acceptance(
+        repository,
+        artifacts,
+        ValidationConfig(mode="host", contract=contract, target_project=tmp_path / "target"),
+    )
+    assert outcome.passed is False
+    assert outcome.error_code == "restore_failed"
+    assert "restore_errors" in outcome.stderr
+
+
+def test_run_acceptance_classifies_uv_environment_failure(tmp_path: Path, monkeypatch):
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    contract = tmp_path / "contract.py"
+    contract.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    monkeypatch.setattr(
+        "migration_agent.agent.validation.run_validation",
+        lambda *_args, **_kwargs: _fake_result(
+            passed=False,
+            returncode=2,
+            stdout="",
+            stderr="Using CPython 3.12\nCreating virtual environment\nerror: Failed to parse `uv.lock`\n",
+        ),
+    )
+    outcome = run_acceptance(
+        repository,
+        artifacts,
+        ValidationConfig(mode="host", contract=contract, target_project=tmp_path / "target"),
+    )
+    assert outcome.passed is False
+    assert outcome.error_code == "validation_environment_unavailable"

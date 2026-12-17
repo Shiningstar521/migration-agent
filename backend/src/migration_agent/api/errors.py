@@ -34,6 +34,7 @@ HTTP_STATUS_BY_CODE = {
     "task_not_deletable": 409,
     "task_already_started": 409,
     "model_not_configured": 409,
+    "validation_environment_unavailable": 409,
     "chat_busy": 409,
     "chat_unavailable": 503,
 }
@@ -59,6 +60,7 @@ PUBLIC_MESSAGES = {
     "task_not_deletable": "task cannot be deleted",
     "task_already_started": "task has already started",
     "model_not_configured": "model settings are not configured",
+    "validation_environment_unavailable": "validation environment is not available",
     "chat_busy": "another chat stream is active for this task",
     "chat_unavailable": "chat model is not configured",
     "invalid_artifact": "task artifacts are invalid; inspect server logs",

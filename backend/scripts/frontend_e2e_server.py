@@ -375,6 +375,7 @@ def create_run_state(
             if claimed is None:
                 raise RuntimeError(f"could not claim run {run_id}")
             repository.interrupt_expired_leases(
+                run_id=run_id,
                 now=datetime.now(UTC) + timedelta(seconds=120),
             )
         elif state == "paused":

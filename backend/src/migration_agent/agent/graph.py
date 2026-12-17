@@ -611,6 +611,27 @@ def build_graph(
                 "error": str(error),
             }
         deps.trace.record("validation", node="verify", **_validation_trace(outcome))
+        if not outcome.passed and (
+            outcome.returncode is None
+            or outcome.timed_out
+            or outcome.error_code in {"restore_failed", "validation_environment_unavailable"}
+        ):
+            if outcome.timed_out:
+                message = outcome.stderr.strip() or "acceptance command timed out"
+                stop_reason = "validation_timeout"
+            elif outcome.error_code in {"restore_failed", "validation_environment_unavailable"}:
+                message = outcome.stderr.strip() or "acceptance environment is unavailable"
+                stop_reason = outcome.error_code
+            else:
+                message = outcome.stderr or "acceptance did not run"
+                stop_reason = "validation_error"
+            deps.trace.record("validation_error", node="verify", message=message)
+            return {
+                "status": "validation_error",
+                "stop_reason": stop_reason,
+                "error": message,
+                "validation": outcome.to_dict(),
+            }
         if outcome.passed:
             checkpoint = None
             try:

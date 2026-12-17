@@ -100,6 +100,13 @@ def _is_sensitive_env_name(name: str) -> bool:
     return upper.startswith(SENSITIVE_ENV_PREFIXES) or upper.endswith(SENSITIVE_ENV_SUFFIXES)
 
 
+def sanitized_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return a copy of an environment mapping without credential-like variables."""
+
+    source = os.environ if env is None else env
+    return {name: value for name, value in source.items() if not _is_sensitive_env_name(name)}
+
+
 def _failure(tool: str, error: ToolError) -> ToolResult:
     return ToolResult(
         tool=tool,
@@ -561,6 +568,11 @@ def _apply_file_patch(
                 "missing_parent",
                 f"Patch destination directory does not exist: {patch_file.new_path}",
             )
+        if old_target is None and (new_target.exists() or new_target.is_symlink()):
+            raise ToolError(
+                "invalid_target",
+                f"Patch creates a file that already exists: {patch_file.new_path}",
+            )
     original = b"" if old_target is None else _read_bytes(old_target, MAX_READ_BYTES)
     text, encoding = _decode(original) if original else ("", "utf-8")
     source_lines = text.splitlines(keepends=True)
@@ -882,11 +894,7 @@ def run_validation(
                 "invalid_limit",
                 f"max_output_bytes must be between 1 and {MAX_COMMAND_OUTPUT_BYTES}.",
             )
-        process_env = os.environ.copy()
-        if strip_sensitive_env:
-            for key in list(process_env):
-                if _is_sensitive_env_name(key):
-                    process_env.pop(key, None)
+        process_env = sanitized_env() if strip_sensitive_env else os.environ.copy()
         if env:
             for key, value in env.items():
                 if value is None:
@@ -1050,23 +1058,21 @@ def run_docker_validation(
             returncode = process.wait(timeout=timeout_seconds)
         except subprocess.TimeoutExpired:
             timed_out = True
-            if os.name == "nt":
+            try:
                 subprocess.run(
                     ["docker", "rm", "--force", container_name],
                     capture_output=True,
                     timeout=15,
                     check=False,
                 )
-            else:
-                subprocess.run(
-                    ["docker", "rm", "--force", container_name],
-                    capture_output=True,
-                    timeout=15,
-                    check=False,
-                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
             if process.poll() is None:
                 process.kill()
-            returncode = process.wait()
+            try:
+                returncode = process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                returncode = process.poll()
         for reader in readers:
             reader.join(timeout=10)
         code = "ok"
@@ -1423,7 +1429,7 @@ def create_task_workspace(
         _git(repository, "config", "user.name", "Migration Agent")
         _git(repository, "config", "user.email", "migration-agent@localhost")
         _git(repository, "config", "core.autocrlf", "false")
-        _git(repository, "add", "--all")
+        _git(repository, "add", "--all", "--force")
         _git(repository, "commit", "--quiet", "-m", "Initial isolated task snapshot")
         checkpoint = _git(repository, "rev-parse", "HEAD")
         return _success(
@@ -1459,7 +1465,7 @@ def create_checkpoint(
             raise ToolError(
                 "invalid_message", "Checkpoint message must contain 1 to 200 characters."
             )
-        _git(root, "add", "--all")
+        _git(root, "add", "--all", "--force")
         status = _git(root, "status", "--porcelain")
         if status:
             _git(root, "commit", "--quiet", "-m", message)
@@ -1480,7 +1486,7 @@ def restore_checkpoint(repository: Path, checkpoint: str) -> ToolResult:
             raise ToolError("invalid_checkpoint", "checkpoint must be a hexadecimal Git commit id.")
         resolved = _git(root, "rev-parse", "--verify", f"{checkpoint}^{{commit}}")
         _git(root, "reset", "--hard", resolved)
-        _git(root, "clean", "-fd")
+        _git(root, "clean", "-fdx")
         return _success("restore_checkpoint", checkpoint=resolved)
     except ToolError as error:
         return _failure("restore_checkpoint", error)

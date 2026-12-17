@@ -39,6 +39,7 @@ from migration_agent.agent.validation import (
     ValidationConfig,
     ValidationRunner,
     run_acceptance,
+    validation_environment_issue,
 )
 from migration_agent.analysis import analyze_directory
 from migration_agent.context import select_context
@@ -145,6 +146,11 @@ class AgentService:
         source = config.source.expanduser().resolve()
         workspace_root = config.workspace_root.expanduser().resolve()
         self._validate_workspace_root(source, workspace_root)
+        issue = validation_environment_issue(
+            config.validation_mode, config.image, config.target_project
+        )
+        if issue is not None:
+            raise ServiceError(issue, code="validation_environment_unavailable")
         task = self.repository.create_task(
             source_path=str(source),
             acceptance_path=str(config.acceptance.expanduser().resolve()),
@@ -196,6 +202,11 @@ class AgentService:
         source = config.source.expanduser().resolve()
         workspace_root = config.workspace_root.expanduser().resolve()
         self._validate_workspace_root(source, workspace_root)
+        issue = validation_environment_issue(
+            config.validation_mode, config.image, config.target_project
+        )
+        if issue is not None:
+            raise ServiceError(issue, code="validation_environment_unavailable")
         planned_repository = workspace_root / str(task.id) / "repo"
         run = self.repository.create_run(
             task.id,
@@ -608,7 +619,11 @@ class AgentService:
                     f"run {run.id} workspace or graph state cannot be recovered",
                     code="recovery_unavailable",
                 )
-            run = self.repository.requeue_run(run.id, recovery_backoff_seconds=0.0)
+            run = self.repository.requeue_run(
+                run.id,
+                recovery_backoff_seconds=0.0,
+                clear_pause_request=True,
+            )
             action = decision
         else:
             raise ServiceError(
@@ -803,6 +818,30 @@ class AgentService:
         except ServiceError as error:
             if error.code in {"run_not_queued", "run_not_claimable"}:
                 return self._not_claimed(self.repository.get_run(run.id))
+            if error.code == "preflight_failed":
+                claimed = self.repository.claim_run(
+                    run.id,
+                    worker_id=self._worker_id(),
+                    lease_seconds=self.lease_seconds,
+                )
+                if claimed is None:
+                    return self._not_claimed(self.repository.get_run(run.id))
+                failed = self.repository.finish_run(
+                    claimed.id,
+                    RunStatus.FAILED,
+                    stop_reason="preflight_failed",
+                    error_code="preflight_failed",
+                    error_message=str(error),
+                    worker_id=claimed.worker_id,
+                )
+                return {
+                    "run_id": str(failed.id),
+                    "task_id": str(failed.task_id),
+                    "thread_id": failed.thread_id,
+                    "status": failed.status,
+                    "claimed": True,
+                    "stop_reason": failed.stop_reason,
+                }
             raise
 
     def _start_heartbeat(self, run) -> LeaseHeartbeat | None:
@@ -950,6 +989,24 @@ class AgentService:
             error,
         )
 
+    def _cancelled_for_worker(self, run) -> bool:
+        """Confirm a cancellation belongs to this worker before writing artifacts."""
+
+        worker_id = getattr(run, "worker_id", None)
+        if worker_id is None:
+            return True
+        try:
+            events = self.repository.list_recent_events(run_id=run.id, limit=100)
+        except Exception:
+            return False
+        for event in reversed(events):
+            if event.type == "run_cancelled":
+                payload = event.payload or {}
+                if "worker_id" not in payload:
+                    return True
+                return payload.get("worker_id") == worker_id
+        return True
+
     def _lease_lost_result(self, run) -> dict[str, Any]:
         try:
             current = self.repository.get_run(run.id)
@@ -1060,6 +1117,9 @@ class AgentService:
                     snapshot = load_snapshot(snapshot_path)
                 except Exception:
                     snapshot = None
+        self._stop_heartbeat(guard)
+        if (guard is not None and guard.lost) or not self._cancelled_for_worker(run):
+            return self._lease_lost_result(run)
         changed_files: list[str] = []
         patch: str | None = None
         if snapshot is not None and repository.is_dir():
@@ -1512,6 +1572,7 @@ class AgentService:
                     "status",
                     "--porcelain=v1",
                     "--untracked-files=all",
+                    "--ignored=matching",
                 ],
                 capture_output=True,
                 text=True,
@@ -2067,9 +2128,16 @@ class AgentService:
     def _source_unchanged(self, source: Path, path: Path) -> bool | None:
         if not path.is_file():
             return None
-        stored = _json_read(path)
+        try:
+            stored = _json_read(path)
+        except ServiceError:
+            return False
+        stored_hashes = stored.get("hashes")
+        stored_errors = stored.get("errors")
+        if not isinstance(stored_hashes, dict) or stored_errors != []:
+            return False
         hashes, errors = _source_fingerprint(source)
-        return hashes == stored.get("hashes") and list(errors) == stored.get("errors")
+        return not errors and hashes == stored_hashes
 
     def _config_from_task(self, task) -> AgentRunConfig:
         run_config = task.run_config or {}

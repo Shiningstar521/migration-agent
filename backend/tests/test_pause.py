@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -85,6 +86,8 @@ def env(tmp_path: Path, monkeypatch):
     contract.write_text("def test_value():\n    assert True\n", encoding="utf-8")
     target = tmp_path / "target"
     target.mkdir()
+    (target / "pyproject.toml").write_text('[project]\nname = "target"\n', encoding="utf-8")
+    (target / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     workspace_root = tmp_path / "tasks"
 
     database = open_database(f"sqlite+pysqlite:///{(tmp_path / 'pause.db').as_posix()}")
@@ -193,6 +196,40 @@ def test_repository_pause_requeue_revert_and_cancel_rules(env) -> None:
     assert repo.get_run(run.id).status == RunStatus.CANCELLED.value
     assert repo.get_run(run.id).pause_requested is False
     assert repo.get_task(task.id).status == TaskStatus.CANCELLED.value
+
+
+def test_explicit_resume_clears_stale_pause_request_after_interruption(env) -> None:
+    repo = env["repository"]
+    task = repo.create_task(
+        source_path="/tmp/source",
+        acceptance_path="/tmp/contract.py",
+        workspace_root="/tmp/tasks",
+        target_project="/tmp/target",
+    )
+    run = repo.create_run(task.id, workspace_path="/tmp/tasks/repo")
+    repo.claim_run(run.id, worker_id="worker-1", lease_seconds=60.0)
+    repo.request_pause(run.id)
+    expired = datetime.now(UTC) + timedelta(seconds=120)
+    repo.interrupt_expired_leases(now=expired, run_id=run.id)
+    assert repo.get_run(run.id).status == RunStatus.INTERRUPTED.value
+
+    requeued = repo.requeue_run(run.id, clear_pause_request=True)
+    assert requeued.pause_requested is False
+    assert requeued.pause_requested_at is None
+
+    # Automatic recovery keeps a pending pause request.
+    task2 = repo.create_task(
+        source_path="/tmp/source",
+        acceptance_path="/tmp/contract.py",
+        workspace_root="/tmp/tasks",
+        target_project="/tmp/target",
+    )
+    run2 = repo.create_run(task2.id, workspace_path="/tmp/tasks/repo2")
+    repo.claim_run(run2.id, worker_id="worker-2", lease_seconds=60.0)
+    repo.request_pause(run2.id)
+    repo.interrupt_expired_leases(now=expired, run_id=run2.id)
+    recovered = repo.requeue_run(run2.id)
+    assert recovered.pause_requested is True
 
 
 def test_pause_cleanup_rules_for_finish_awaiting_and_requeue(env) -> None:

@@ -215,6 +215,7 @@ class SourceIndex:
                     and "*" not in bindings.names
                 ):
                     self.classes[symbol] = (path, node)
+        link_keys = {(link.path, link.line, link.target, link.module) for link in self.links}
         for path, tree in self.trees.items():
             package = self.packages.get(path, "")
             for node in ast.walk(tree):
@@ -229,7 +230,9 @@ class SourceIndex:
                     target = self.module_path(module)
                     if target and target != path:
                         link = ImportLink(path, node.lineno, target, module)
-                        if link not in self.links:
+                        key = (link.path, link.line, link.target, link.module)
+                        if key not in link_keys:
+                            link_keys.add(key)
                             self.links.append(link)
         self.links.sort(key=lambda link: (link.path, link.line, link.target, link.module))
 

@@ -73,6 +73,22 @@ def test_scope_patterns_and_precedence():
         TaskScope(include=("",))
 
 
+def test_scope_star_stays_within_a_path_segment():
+    immediate = TaskScope(include=("pkg/*.py",))
+    assert immediate.allows("pkg/api.py")
+    assert not immediate.allows("pkg/sub/module.py")
+
+    recursive = TaskScope(include=("**/*.py",))
+    assert recursive.allows("root.py")
+    assert recursive.allows("pkg/sub/module.py")
+    assert not recursive.allows("pkg/data.json")
+
+    directory = TaskScope(include=("pkg/**",))
+    assert directory.allows("pkg/api.py")
+    assert directory.allows("pkg/sub/module.py")
+    assert not directory.allows("other/api.py")
+
+
 def test_task_metadata_records_full_copy_scope_and_core_files(tmp_path: Path):
     _, repository, metadata = _task(tmp_path)
 

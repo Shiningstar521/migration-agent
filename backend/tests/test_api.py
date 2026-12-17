@@ -176,6 +176,8 @@ def api_factory(tmp_path: Path, monkeypatch):
     contract.write_text("def test_value():\n    assert True\n", encoding="utf-8")
     target = tmp_path / "target"
     target.mkdir()
+    (target / "pyproject.toml").write_text('[project]\nname = "target"\n', encoding="utf-8")
+    (target / "uv.lock").write_text("version = 1\n", encoding="utf-8")
 
     url = f"sqlite+pysqlite:///{(tmp_path / 'api.db').as_posix()}"
     database = open_database(url)
@@ -1084,6 +1086,27 @@ def test_allowed_images_restrict_task_image(api_factory, monkeypatch) -> None:
     assert harness.dispatcher.starts == []
 
 
+def test_start_draft_revalidates_allowed_roots(api_factory, monkeypatch) -> None:
+    harness = api_factory([])
+    created = harness.client.post("/tasks/drafts", json=harness.payload())
+    assert created.status_code == 201, created.text
+    task_id = created.json()["id"]
+
+    monkeypatch.setenv("MIGRATION_AGENT_ALLOWED_ROOTS", str(harness.workspace))
+    rejected = harness.client.post(f"/tasks/{task_id}/start")
+
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["error"]["code"] == "path_not_allowed"
+    assert harness.dispatcher.starts == []
+
+
+def test_blank_required_paths_are_rejected(api_factory) -> None:
+    harness = api_factory([])
+    rejected = harness.client.post("/tasks", json=harness.payload(source="   "))
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["error"]["code"] == "invalid_request"
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -1137,6 +1160,17 @@ def test_cors_origins_enable_preflight_and_headers(api_factory, monkeypatch) -> 
     assert preflight.status_code == 200
     assert preflight.headers["access-control-allow-origin"] == "http://localhost:5173"
     assert "authorization" in preflight.headers["access-control-allow-headers"].lower()
+    for method in ("PATCH", "PUT", "DELETE"):
+        mutation = harness.client.options(
+            "/settings/model",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": method,
+                "Access-Control-Request-Headers": "Authorization,Content-Type",
+            },
+        )
+        assert mutation.status_code == 200
+        assert method in mutation.headers["access-control-allow-methods"]
     simple = harness.client.get(
         "/openapi.json",
         headers={"Origin": "http://localhost:5173"},

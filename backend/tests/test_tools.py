@@ -29,6 +29,7 @@ from migration_agent.tools import (
     restore_checkpoint,
     run_docker_validation,
     run_validation,
+    sanitized_env,
     save_snapshot,
     search_text,
 )
@@ -472,6 +473,26 @@ def test_checkpoint_refuses_non_task_repository(tmp_path: Path):
     assert create_checkpoint(ordinary).error.code == "not_task_repository"
 
 
+def test_task_workspace_checkpoints_cover_gitignored_files(tmp_path: Path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / ".gitignore").write_text("generated.py\n*.secret\n", encoding="utf-8")
+    (source / "app.py").write_bytes(b"value = 1\n")
+    (source / "generated.py").write_bytes(b"generated = 1\n")
+
+    created = _data(create_task_workspace(source, tmp_path / "tasks"))
+    repository = Path(created["repository"])
+    (repository / "generated.py").write_bytes(b"generated = 2\n")
+    checkpoint = _data(create_checkpoint(repository, message="After ignored edit"))["checkpoint"]
+    (repository / "generated.py").write_bytes(b"generated = 3\n")
+    (repository / "new.secret").write_bytes(b"new\n")
+
+    _data(restore_checkpoint(repository, checkpoint))
+
+    assert (repository / "generated.py").read_bytes() == b"generated = 2\n"
+    assert not (repository / "new.secret").exists()
+
+
 def test_cli_exposes_structured_tool_results(tmp_path: Path, capsys, monkeypatch):
     _mark_managed_task(tmp_path)
     (tmp_path / "app.py").write_bytes(b"value = 1\n")
@@ -633,3 +654,17 @@ def test_docker_timeout_removes_container_and_records_timeout(tmp_path: Path, mo
         (Path(data["artifact_directory"]) / "result.json").read_text(encoding="utf-8")
     )
     assert record["timed_out"] is True
+
+
+def test_sanitized_env_removes_credential_like_variables():
+    env = sanitized_env(
+        {
+            "PATH": "/bin",
+            "DEEPSEEK_API_KEY": "secret",
+            "MIGRATION_AGENT_DATABASE_URL": "db",
+            "CUSTOM_TOKEN": "token",
+            "OTHER_SECRET": "secret",
+            "NORMAL": "ok",
+        }
+    )
+    assert env == {"PATH": "/bin", "NORMAL": "ok"}

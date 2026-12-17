@@ -120,6 +120,10 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    connection = op.get_bind()
+    connection.execute(sa.text("UPDATE runs SET status = 'interrupted' WHERE status = 'paused'"))
+    connection.execute(sa.text("UPDATE tasks SET status = 'interrupted' WHERE status = 'paused'"))
+
     with op.batch_alter_table("runs") as batch_op:
         batch_op.drop_index("uq_runs_active_task")
         batch_op.create_index(

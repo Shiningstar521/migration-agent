@@ -780,6 +780,7 @@ class TaskRepository:
         run_id: UUID | str,
         *,
         recovery_backoff_seconds: float = 0.0,
+        clear_pause_request: bool = False,
     ) -> Run:
         if recovery_backoff_seconds < 0:
             raise StorageError("recovery_backoff_seconds cannot be negative", code="invalid_lease")
@@ -799,20 +800,24 @@ class TaskRepository:
             attempts = (run.recovery_attempts or 0) + 1
             delay = recovery_backoff_seconds * (2 ** (attempts - 1))
             not_before = now + timedelta(seconds=delay) if delay > 0 else None
+            values: dict[str, Any] = {
+                "status": RunStatus.QUEUED.value,
+                "worker_id": None,
+                "lease_expires_at": None,
+                "stop_reason": None,
+                "recovery_attempts": attempts,
+                "recovery_not_before": not_before,
+            }
+            if clear_pause_request:
+                values["pause_requested"] = False
+                values["pause_requested_at"] = None
             result = session.execute(
                 update(Run)
                 .where(
                     Run.id == identifier,
                     Run.status == RunStatus.INTERRUPTED.value,
                 )
-                .values(
-                    status=RunStatus.QUEUED.value,
-                    worker_id=None,
-                    lease_expires_at=None,
-                    stop_reason=None,
-                    recovery_attempts=attempts,
-                    recovery_not_before=not_before,
-                )
+                .values(**values)
                 .execution_options(synchronize_session=False)
             )
             if result.rowcount != 1:
@@ -974,18 +979,22 @@ class TaskRepository:
             session.refresh(run)
             return run
 
-    def interrupt_expired_leases(self, *, now: datetime | None = None) -> list[UUID]:
+    def interrupt_expired_leases(
+        self,
+        *,
+        now: datetime | None = None,
+        run_id: UUID | str | None = None,
+    ) -> list[UUID]:
         reference = now or _now()
         with self._sessions.begin() as session:
-            expired_ids = list(
-                session.scalars(
-                    select(Run.id).where(
-                        Run.status == RunStatus.RUNNING.value,
-                        Run.lease_expires_at.is_not(None),
-                        Run.lease_expires_at < reference,
-                    )
-                )
-            )
+            conditions = [
+                Run.status == RunStatus.RUNNING.value,
+                Run.lease_expires_at.is_not(None),
+                Run.lease_expires_at < reference,
+            ]
+            if run_id is not None:
+                conditions.append(Run.id == _uuid(run_id))
+            expired_ids = list(session.scalars(select(Run.id).where(*conditions)))
             interrupted: list[UUID] = []
             for run_id in expired_ids:
                 run = session.get(Run, run_id)
@@ -1286,7 +1295,7 @@ class TaskRepository:
                         identifier,
                         run.id,
                         "run_cancelled",
-                        {"previous_status": run.status},
+                        {"previous_status": run.status, "worker_id": run.worker_id},
                     )
                 self._set_task_status(
                     session,

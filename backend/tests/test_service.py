@@ -87,6 +87,8 @@ def _setup(tmp_path: Path):
     contract.write_text("def test_value():\n    assert True\n", encoding="utf-8")
     target = tmp_path / "target"
     target.mkdir()
+    (target / "pyproject.toml").write_text('[project]\nname = "target"\n', encoding="utf-8")
+    (target / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     return source, contract, target
 
 

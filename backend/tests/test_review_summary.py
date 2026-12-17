@@ -19,7 +19,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "diff_stats_cases.json"
 
 def test_diff_stats_matches_shared_fixture() -> None:
     data = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    assert len(data["cases"]) == 7
+    assert len(data["cases"]) == 8
     for case in data["cases"]:
         assert parse_diff_stats(case["diff"]) == case["expected"], case["name"]
 

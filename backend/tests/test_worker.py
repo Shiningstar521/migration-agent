@@ -181,6 +181,8 @@ def worker_factory(tmp_path: Path, monkeypatch):
     contract.write_text("def test_value():\n    assert True\n", encoding="utf-8")
     target = tmp_path / "target"
     target.mkdir()
+    (target / "pyproject.toml").write_text('[project]\nname = "target"\n', encoding="utf-8")
+    (target / "uv.lock").write_text("version = 1\n", encoding="utf-8")
 
     url = f"sqlite+pysqlite:///{(tmp_path / 'worker.db').as_posix()}"
     database = open_database(url)
