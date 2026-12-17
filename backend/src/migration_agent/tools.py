@@ -28,7 +28,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
-from migration_agent.scope import TaskScope, load_task_scope
+from migration_agent.scope import ScopeError, TaskScope, load_task_scope
 
 
 class ToolError(Exception):
@@ -93,11 +93,16 @@ SENSITIVE_ENV_SUFFIXES = (
 # This is a fast denylist for validation subprocesses. New callers should prefer an
 # allowlist; until then, project-specific credentials must be covered here.
 SENSITIVE_ENV_PREFIXES = ("DEEPSEEK_", "MIGRATION_AGENT_")
+SENSITIVE_ENV_NAMES = frozenset({"DATABASE_URL", "REDIS_URL", "PGPASSWORD"})
 
 
 def _is_sensitive_env_name(name: str) -> bool:
     upper = name.upper()
-    return upper.startswith(SENSITIVE_ENV_PREFIXES) or upper.endswith(SENSITIVE_ENV_SUFFIXES)
+    return (
+        upper in SENSITIVE_ENV_NAMES
+        or upper.startswith(SENSITIVE_ENV_PREFIXES)
+        or upper.endswith(SENSITIVE_ENV_SUFFIXES)
+    )
 
 
 def sanitized_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -124,6 +129,14 @@ def _root(path: Path) -> Path:
     if not resolved.is_dir():
         raise ToolError("invalid_root", f"Directory does not exist: {resolved}")
     return resolved
+
+
+def _task_scope(root: Path) -> TaskScope | None:
+    """Load the recorded task scope; malformed metadata fails closed."""
+    try:
+        return load_task_scope(root)
+    except ScopeError as error:
+        raise ToolError("invalid_task_scope", str(error)) from error
 
 
 def _is_link(path: Path) -> bool:
@@ -229,7 +242,7 @@ def read_file(
         if not isinstance(offset, int) or offset < 0:
             raise ToolError("invalid_offset", "offset must be a non-negative integer.")
         target = _safe_path(resolved_root, relative)
-        scope = load_task_scope(resolved_root)
+        scope = _task_scope(resolved_root)
         normalized = relative.replace("\\", "/")
         if scope is not None and not allow_outside_scope and not scope.allows(normalized):
             raise ToolError(
@@ -323,7 +336,7 @@ def search_text(
                 "invalid_limit", f"max_matches must be between 1 and {MAX_SEARCH_MATCHES}."
             )
         pattern = re.compile(query) if regex else None
-        scope = load_task_scope(resolved_root)
+        scope = _task_scope(resolved_root)
         matches: list[dict[str, object]] = []
         skipped: list[dict[str, object]] = []
         scope_excluded = 0
@@ -385,7 +398,7 @@ def list_files(
             raise ToolError("invalid_glob", "glob must be a non-empty string.")
         if not 1 <= max_files <= 2_000:
             raise ToolError("invalid_limit", "max_files must be between 1 and 2000.")
-        scope = load_task_scope(resolved_root)
+        scope = _task_scope(resolved_root)
         files: list[str] = []
         total = 0
         for path in _iter_files(resolved_root, glob):
@@ -623,7 +636,7 @@ def apply_patch(root: Path, patch: str) -> ToolResult:
                 "not_task_repository", "Patches can only be applied to a managed task copy."
             )
         patch_files = _parse_patch(patch)
-        scope = load_task_scope(resolved_root)
+        scope = _task_scope(resolved_root)
         changes: list[tuple[Path, bytes | None, str]] = []
         seen: set[str] = set()
         for patch_file in patch_files:
@@ -696,7 +709,7 @@ def replace_text(
             )
         normalized = relative.replace("\\", "/")
         target = _safe_path(resolved_root, normalized)
-        scope = load_task_scope(resolved_root)
+        scope = _task_scope(resolved_root)
         if scope is not None and not allow_outside_scope and not scope.allows(normalized):
             raise ToolError(
                 "path_out_of_scope",
@@ -1358,6 +1371,7 @@ def create_task_workspace(
     """Copy a repository into a managed task directory and create its baseline commit."""
 
     task_dir: Path | None = None
+    created_dir = False
     try:
         source_root = _root(source)
         selected_core_files = _normalize_core_files(source_root, core_files, scope)
@@ -1368,9 +1382,17 @@ def create_task_workspace(
             )
         tasks_root.mkdir(parents=True, exist_ok=True)
         task_id = _task_directory_name(task_id)
-        task_dir = tasks_root / task_id
+        target_dir = tasks_root / task_id
+        try:
+            target_dir.mkdir(parents=True, exist_ok=False)
+        except FileExistsError as error:
+            raise ToolError(
+                "workspace_exists", f"Task workspace already exists: {target_dir}"
+            ) from error
+        task_dir = target_dir
+        created_dir = True
         repository = task_dir / "repo"
-        repository.mkdir(parents=True)
+        repository.mkdir()
         total_bytes = 0
         file_count = 0
         for directory, directories, files in os.walk(source_root, followlinks=False):
@@ -1443,11 +1465,11 @@ def create_task_workspace(
             copied_bytes=total_bytes,
         )
     except ToolError as error:
-        if task_dir is not None and task_dir.exists():
+        if created_dir and task_dir is not None:
             shutil.rmtree(task_dir, ignore_errors=True)
         return _failure("create_task_workspace", error)
     except OSError as error:
-        if task_dir is not None and task_dir.exists():
+        if created_dir and task_dir is not None:
             shutil.rmtree(task_dir, ignore_errors=True)
         return _failure("create_task_workspace", ToolError("copy_error", str(error)))
 

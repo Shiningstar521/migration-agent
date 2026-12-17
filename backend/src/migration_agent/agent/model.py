@@ -126,6 +126,12 @@ class OpenAICompatibleChatModel:
             max_retries=config.max_retries,
         )
 
+    def _error_message(self, error: Exception) -> str:
+        message = f"model request failed: {type(error).__name__}: {error}"
+        if self._config.api_key:
+            message = message.replace(self._config.api_key, "[redacted]")
+        return message
+
     def complete(
         self,
         messages: Sequence[Mapping[str, Any]],
@@ -142,7 +148,7 @@ class OpenAICompatibleChatModel:
         try:
             response = self._client.chat.completions.create(**request)
         except Exception as error:
-            raise ModelError(f"model request failed: {type(error).__name__}: {error}") from error
+            raise ModelError(self._error_message(error)) from error
         if not response.choices:
             raise ModelError("model returned no choices.")
         choice = response.choices[0]
@@ -199,7 +205,7 @@ class OpenAICompatibleChatModel:
                         text = getattr(delta, "content", None)
                 yield StreamChunk(text=text, usage=usage)
         except Exception as error:
-            raise ModelError(f"model request failed: {type(error).__name__}: {error}") from error
+            raise ModelError(self._error_message(error)) from error
         finally:
             if stream is not None:
                 close = getattr(stream, "close", None)

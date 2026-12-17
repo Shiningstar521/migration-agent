@@ -43,3 +43,11 @@ def test_budget_snapshot_rejects_invalid_values():
         BudgetTracker.from_snapshot(AgentBudget(), {"model_calls": -1})
     with pytest.raises(ValueError):
         BudgetTracker.from_snapshot(AgentBudget(), {"elapsed_seconds": "slow"})
+
+
+def test_api_budget_defaults_match_agent_budget_defaults():
+    import dataclasses
+
+    from migration_agent.api.schemas import BudgetRequest
+
+    assert BudgetRequest().model_dump() == dataclasses.asdict(AgentBudget())

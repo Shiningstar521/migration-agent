@@ -177,3 +177,23 @@ def test_core_files_must_exist_and_be_in_scope(tmp_path: Path):
     )
     assert not missing.ok
     assert missing.error.code == "missing_core_file"
+
+
+def test_malformed_task_metadata_fails_closed(tmp_path: Path):
+    _source, repository, _metadata = _task(tmp_path)
+    (repository.parent / "task.json").write_text("{not json", encoding="utf-8")
+
+    read = read_file(repository, "fastapi_pagination/api.py")
+    assert read.ok is False
+    assert read.error.code == "invalid_task_scope"
+
+    patch = apply_patch(
+        repository,
+        "--- a/fastapi_pagination/api.py\n"
+        "+++ b/fastapi_pagination/api.py\n"
+        "@@ -1 +1 @@\n"
+        "-value = 1\n"
+        "+value = 2\n",
+    )
+    assert patch.ok is False
+    assert patch.error.code == "invalid_task_scope"

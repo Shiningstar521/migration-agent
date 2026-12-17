@@ -12,6 +12,7 @@ handled by the service and are never retried here.
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 from celery import Task, shared_task
@@ -100,6 +101,17 @@ def execute_resume(self: Task, run_id: str) -> dict[str, Any]:
     return _execute(self, "resume", run_id)
 
 
+def _dispatch_delay(run: Any) -> float:
+    """Return the remaining recovery backoff for ``run`` in seconds."""
+
+    not_before = getattr(run, "recovery_not_before", None)
+    if not_before is None:
+        return 0.0
+    if not_before.tzinfo is None:
+        not_before = not_before.replace(tzinfo=UTC)
+    return max(0.0, (not_before - datetime.now(UTC)).total_seconds())
+
+
 @shared_task(name=TASK_RECONCILE, **TASK_OPTIONS)
 def reconcile_runs(self: Task) -> dict[str, Any]:
     """Interrupt expired leases, requeue recoverable runs and dispatch them."""
@@ -116,10 +128,16 @@ def reconcile_runs(self: Task) -> dict[str, Any]:
             if not run_id or action not in {"start", "resume"}:
                 continue
             try:
-                if action == "start":
-                    dispatcher.enqueue_start(run_id)
+                # ``requeue_run`` records an exponential backoff deadline; the
+                # job must not reach the worker before that deadline.
+                delay = _dispatch_delay(service.repository.get_run(run_id))
+                enqueue = (
+                    dispatcher.enqueue_start if action == "start" else dispatcher.enqueue_resume
+                )
+                if delay > 0:
+                    enqueue(run_id, countdown=delay)
                 else:
-                    dispatcher.enqueue_resume(run_id)
+                    enqueue(run_id)
             except Exception:
                 logger.exception(
                     "failed to dispatch recovered %s job for run %s",

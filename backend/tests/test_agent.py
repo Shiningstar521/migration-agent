@@ -653,7 +653,7 @@ def test_agent_stops_after_repeated_tool_failures(tmp_path: Path):
     )
 
     result = run_agent(
-        _config(tmp_path, source, contract),
+        _config(tmp_path, source, contract, budget=AgentBudget(max_tool_failures=4)),
         model=model,
         confirm=lambda plan: True,
         validation_runner=validation,

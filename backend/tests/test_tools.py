@@ -662,9 +662,30 @@ def test_sanitized_env_removes_credential_like_variables():
             "PATH": "/bin",
             "DEEPSEEK_API_KEY": "secret",
             "MIGRATION_AGENT_DATABASE_URL": "db",
+            "DATABASE_URL": "postgresql://user:pass@host/db",
+            "REDIS_URL": "redis://host:6379/0",
+            "PGPASSWORD": "secret",
             "CUSTOM_TOKEN": "token",
             "OTHER_SECRET": "secret",
             "NORMAL": "ok",
         }
     )
     assert env == {"PATH": "/bin", "NORMAL": "ok"}
+
+
+def test_create_task_workspace_refuses_existing_directory_without_deleting(tmp_path: Path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "app.py").write_bytes(b"value = 1\n")
+    workspace_root = tmp_path / "tasks"
+    task_id = "11111111-1111-1111-1111-111111111111"
+    existing = workspace_root / task_id
+    existing.mkdir(parents=True)
+    sentinel = existing / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+
+    result = create_task_workspace(source, workspace_root, task_id=task_id)
+
+    assert not result.ok
+    assert result.error is not None and result.error.code == "workspace_exists"
+    assert sentinel.read_text(encoding="utf-8") == "keep"

@@ -24,6 +24,9 @@ from migration_agent.agent.validation import ValidationOutcome, ValidationRunner
 from migration_agent.tools import create_checkpoint, generate_diff
 
 OMITTED_TOOL_RESULT = "[earlier tool result omitted to bound context]"
+# Read-only tools and acceptance runs are the realistic loop sources; mutating
+# tools are left to the tool-failure budget so patch retries still work.
+LOOP_TRACKED_TOOLS = frozenset({"read_file", "list_files", "read_many", "run_tests"})
 
 
 def _tool_reference(call_id: str, refs: dict[str, tuple[str, str]]) -> str:
@@ -240,6 +243,8 @@ def _shrink_messages(
         if len(content) <= len(OMITTED_TOOL_RESULT):
             continue
         placeholder = _tool_reference(str(message.get("tool_call_id", "")), refs)
+        if len(placeholder) >= len(content):
+            continue
         total -= len(content) - len(placeholder)
         message["content"] = placeholder
         omitted += 1
@@ -582,9 +587,7 @@ def build_graph(
                         )
                     raise RunStopped("budget_topup", detail=stop)
                 signature = _call_signature(call.name, call.arguments)
-                # Read-only tools are the realistic loop source; mutating tools are
-                # left to the tool-failure budget so patch retries still work.
-                if call.name not in {"read_file", "list_files", "read_many"} or batched:
+                if call.name not in LOOP_TRACKED_TOOLS or batched:
                     reset_repeat()
                 streak = note_repeat(signature)
                 if streak >= max_repeated and not batched:

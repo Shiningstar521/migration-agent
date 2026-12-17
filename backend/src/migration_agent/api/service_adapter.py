@@ -12,6 +12,13 @@ Step 2 splits the request path from execution:
   calls ``AgentService.execute_resume``.  Rejection still completes inline.
 * ``cancel_run`` changes database state; the worker observes cancellation
   cooperatively at node, model-call and tool-call boundaries.
+
+Allowlist re-validation (``validate_allowed_task``) guards the actions that
+start or resume execution (``start_task``, ``start_draft``, approving a plan,
+``resume_run`` and budget topups).  Containment actions (pause, cancel,
+rejecting a plan) and read-only queries stay available when a persisted task
+falls outside a tightened allowlist, so operators can always stop and inspect
+existing tasks.
 """
 
 from __future__ import annotations

@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import os
 import sys
 from dataclasses import asdict
 from importlib.metadata import version
@@ -133,16 +132,18 @@ def main(argv: list[str] | None = None) -> int:
     agent_run.add_argument("--yes", action="store_true")
     agent_run.add_argument("--model", default=None)
     agent_run.add_argument("--base-url", default=None)
-    agent_run.add_argument("--max-model-calls", type=int, default=12)
-    agent_run.add_argument("--max-tool-calls", type=int, default=30)
-    agent_run.add_argument("--max-repair-rounds", type=int, default=2)
-    agent_run.add_argument("--max-tokens", type=int, default=200_000)
-    agent_run.add_argument("--max-seconds", type=float, default=600.0)
-    agent_run.add_argument("--max-execute-turns", type=int, default=10)
-    agent_run.add_argument("--max-plan-attempts", type=int, default=2)
-    agent_run.add_argument("--max-tool-failures", type=int, default=4)
-    agent_run.add_argument("--max-repeated-calls", type=int, default=3)
-    agent_run.add_argument("--max-context-chars", type=int, default=120_000)
+    # Budget flags default to None so ``AgentBudget`` stays the single source
+    # of truth; only explicitly supplied flags override its defaults.
+    agent_run.add_argument("--max-model-calls", type=int, default=None)
+    agent_run.add_argument("--max-tool-calls", type=int, default=None)
+    agent_run.add_argument("--max-repair-rounds", type=int, default=None)
+    agent_run.add_argument("--max-tokens", type=int, default=None)
+    agent_run.add_argument("--max-seconds", type=float, default=None)
+    agent_run.add_argument("--max-execute-turns", type=int, default=None)
+    agent_run.add_argument("--max-plan-attempts", type=int, default=None)
+    agent_run.add_argument("--max-tool-failures", type=int, default=None)
+    agent_run.add_argument("--max-repeated-calls", type=int, default=None)
+    agent_run.add_argument("--max-context-chars", type=int, default=None)
     agent_run.add_argument("--max-context-files", type=int, default=12)
     agent_run.add_argument("--max-context-bytes", type=int, default=40_000)
     agent_run.add_argument("--scope-include", action="append", default=[])
@@ -191,11 +192,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             from migration_agent.storage.database import DatabaseConfigError
 
-            def require_api_key() -> bool:
-                if os.environ.get("DEEPSEEK_API_KEY", "").strip():
+            def require_model_configured() -> bool:
+                if service.model_configured():
                     return True
                 print(
-                    "error: DEEPSEEK_API_KEY is not set; configure it in the environment.",
+                    "error: model is not configured; set DEEPSEEK_API_KEY or configure "
+                    "model settings in the page.",
                     file=sys.stderr,
                 )
                 return False
@@ -208,7 +210,7 @@ def main(argv: list[str] | None = None) -> int:
             service = AgentService(TaskRepository(database.sessions))
             try:
                 if args.agent_command == "run":
-                    if not require_api_key():
+                    if not require_model_configured():
                         return 2
                     try:
                         config = AgentRunConfig(
@@ -220,16 +222,22 @@ def main(argv: list[str] | None = None) -> int:
                             image=args.image,
                             timeout_seconds=args.timeout,
                             budget=AgentBudget(
-                                max_model_calls=args.max_model_calls,
-                                max_tool_calls=args.max_tool_calls,
-                                max_repair_rounds=args.max_repair_rounds,
-                                max_tokens=args.max_tokens,
-                                max_seconds=args.max_seconds,
-                                max_execute_turns=args.max_execute_turns,
-                                max_plan_attempts=args.max_plan_attempts,
-                                max_tool_failures=args.max_tool_failures,
-                                max_repeated_calls=args.max_repeated_calls,
-                                max_context_chars=args.max_context_chars,
+                                **{
+                                    key: value
+                                    for key, value in {
+                                        "max_model_calls": args.max_model_calls,
+                                        "max_tool_calls": args.max_tool_calls,
+                                        "max_repair_rounds": args.max_repair_rounds,
+                                        "max_tokens": args.max_tokens,
+                                        "max_seconds": args.max_seconds,
+                                        "max_execute_turns": args.max_execute_turns,
+                                        "max_plan_attempts": args.max_plan_attempts,
+                                        "max_tool_failures": args.max_tool_failures,
+                                        "max_repeated_calls": args.max_repeated_calls,
+                                        "max_context_chars": args.max_context_chars,
+                                    }.items()
+                                    if value is not None
+                                }
                             ),
                             max_context_files=args.max_context_files,
                             max_context_bytes=args.max_context_bytes,
@@ -250,13 +258,13 @@ def main(argv: list[str] | None = None) -> int:
                     return _agent_exit_code(result)
                 if args.agent_command == "confirm":
                     approved = not args.reject
-                    if approved and not require_api_key():
+                    if approved and not require_model_configured():
                         return 2
                     result = service.confirm(args.run_id, approved=approved)
                     print(json.dumps(result, ensure_ascii=False, indent=2))
                     return _agent_exit_code(result)
                 if args.agent_command == "resume":
-                    if not require_api_key():
+                    if not require_model_configured():
                         return 2
                     result = service.resume(args.run_id)
                     print(json.dumps(result, ensure_ascii=False, indent=2))

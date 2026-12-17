@@ -287,7 +287,7 @@ def test_dispatcher_routes_jobs_with_only_run_id() -> None:
     run_id = str(uuid4())
 
     dispatcher.enqueue_start(run_id)
-    dispatcher.enqueue_resume(run_id)
+    dispatcher.enqueue_resume(run_id, countdown=12.5)
 
     assert calls == [
         (
@@ -306,6 +306,7 @@ def test_dispatcher_routes_jobs_with_only_run_id() -> None:
                 "task_id": f"resume:{run_id}",
                 "queue": "migration.resume",
                 "retry": False,
+                "countdown": 12.5,
             },
         ),
     ]
@@ -1439,6 +1440,42 @@ def test_trace_hydration_handles_projection_gap(tmp_path: Path) -> None:
     assert repository.appended[-1][1] == "after_gap"
 
 
+def test_reconcile_delays_dispatch_until_backoff_elapses(worker_factory, monkeypatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import update
+
+    from migration_agent.storage.models import Run
+
+    harness = worker_factory([], eager=False, recovery_backoff_seconds=30.0)
+    prepared = harness.service.prepare_start(harness.config())
+    assert harness.repository.claim_run(
+        prepared["run_id"],
+        worker_id="dead-worker",
+        lease_seconds=60,
+    )
+    with harness.database.sessions.begin() as session:
+        session.execute(
+            update(Run)
+            .where(Run.id == UUID(prepared["run_id"]))
+            .values(lease_expires_at=datetime.now(UTC) - timedelta(seconds=5))
+        )
+    scheduled: list[dict] = []
+
+    def record_dispatch(_self, run_id: str, *, countdown: float | None = None) -> None:
+        scheduled.append({"run_id": run_id, "countdown": countdown})
+
+    monkeypatch.setattr(CeleryDispatcher, "enqueue_start", record_dispatch)
+
+    result = harness.app.tasks[TASK_RECONCILE].apply()
+
+    assert result.result["actions"] == [{"run_id": prepared["run_id"], "action": "start"}]
+    assert len(scheduled) == 1
+    assert scheduled[0]["run_id"] == prepared["run_id"]
+    assert scheduled[0]["countdown"] is not None
+    assert 0 < scheduled[0]["countdown"] <= 30.0
+
+
 def test_reconcile_dispatch_failure_cancels_requeued_run(worker_factory, monkeypatch) -> None:
     from datetime import UTC, datetime, timedelta
 
@@ -1486,6 +1523,33 @@ def test_graph_continue_detects_pending_tasks_without_next() -> None:
     )
     assert AgentService._graph_has_pending_work(SimpleNamespace(next=("verify",), tasks=()))
     assert not AgentService._graph_has_pending_work(SimpleNamespace(next=(), tasks=()))
+
+
+def test_budget_restores_counters_from_trace_after_crash() -> None:
+    from migration_agent.agent.trace import TraceRecorder
+
+    trace = TraceRecorder()
+    trace.record(
+        "model_response",
+        usage={"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+    )
+    trace.record("tool_call", name="read_file", ok=True)
+    trace.record("tool_call", name="replace_text", ok=True)
+    config = SimpleNamespace(
+        budget=AgentBudget(max_model_calls=10, max_tool_calls=10, max_tokens=10_000)
+    )
+
+    restored = AgentService._restore_budget(config, SimpleNamespace(usage=None), trace)
+    assert restored.model_calls == 1
+    assert restored.tool_calls == 2
+    assert restored.usage.total_tokens == 120
+
+    # A persisted snapshot that is ahead of the trace stays authoritative.
+    stored = {"model_calls": 4, "tool_calls": 9, "total_tokens": 900, "elapsed_seconds": 12.5}
+    kept = AgentService._restore_budget(config, SimpleNamespace(usage=stored), trace)
+    assert kept.model_calls == 4
+    assert kept.tool_calls == 9
+    assert kept.elapsed_seconds() >= 12.5
 
 
 # --------------------------------------------------- real Redis (opt-in only)

@@ -697,6 +697,22 @@ def test_confirm_reject_does_not_resume_or_need_model_key(api_factory, monkeypat
     assert len(harness.model.requests) == 1
 
 
+def test_confirm_approval_requires_model_configuration(api_factory, monkeypatch) -> None:
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    harness = api_factory([_plan_reply()])
+    started = harness.start()
+    run_id = started["run_id"]
+    harness.execute_start(run_id)
+    harness.service.model = None
+
+    response = harness.client.post(f"/runs/{run_id}/confirm", json={"approved": True})
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "model_not_configured"
+    assert harness.repository.get_run(run_id).status == "awaiting_confirmation"
+    assert harness.dispatcher.resumes == []
+
+
 def test_confirm_approval_enqueues_resume_and_worker_completes(api_factory) -> None:
     harness = api_factory([_plan_reply(), _patch_reply(), _done_reply()])
     started = harness.start()

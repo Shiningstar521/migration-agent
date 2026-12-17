@@ -73,6 +73,9 @@ def test_agent_run_pauses_then_yes_confirms(tmp_path: Path, monkeypatch, capsys)
     url = f"sqlite+pysqlite:///{(tmp_path / 'run.db').as_posix()}"
     monkeypatch.setenv("MIGRATION_AGENT_DATABASE_URL", url)
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    database = open_database(url)
+    Base.metadata.create_all(database.engine)
+    database.engine.dispose()
     source = tmp_path / "source"
     source.mkdir()
     contract = tmp_path / "test_contract.py"
@@ -112,3 +115,41 @@ def test_agent_run_pauses_then_yes_confirms(tmp_path: Path, monkeypatch, capsys)
     assert calls[0][0] == "start"
     assert calls[1][0] == "start"
     assert calls[2] == ("confirm", "run-1", True)
+
+
+def test_agent_run_accepts_database_model_settings_without_env_key(
+    tmp_path: Path, monkeypatch, capsys
+):
+    url = f"sqlite+pysqlite:///{(tmp_path / 'settings.db').as_posix()}"
+    monkeypatch.setenv("MIGRATION_AGENT_DATABASE_URL", url)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    database = open_database(url)
+    Base.metadata.create_all(database.engine)
+    TaskRepository(database.sessions).upsert_app_settings({"api_key": "sk-db-key"})
+    database.engine.dispose()
+    source = tmp_path / "source"
+    source.mkdir()
+    contract = tmp_path / "test_contract.py"
+    contract.write_text("def test_value():\n    assert True\n", encoding="utf-8")
+    target = tmp_path / "target"
+    target.mkdir()
+    monkeypatch.setattr(
+        AgentService,
+        "start",
+        lambda self, config, **kwargs: {"status": "awaiting_confirmation", "run_id": "r1"},
+    )
+
+    code = main(
+        [
+            "agent",
+            "run",
+            str(source),
+            "--acceptance",
+            str(contract),
+            "--target-project",
+            str(target),
+        ]
+    )
+
+    assert code == 3
+    assert json.loads(capsys.readouterr().out)["status"] == "awaiting_confirmation"

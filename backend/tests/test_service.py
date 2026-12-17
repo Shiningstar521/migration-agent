@@ -107,9 +107,10 @@ def _config(tmp_path: Path, source: Path, contract: Path, target: Path) -> Agent
 
 
 @pytest.fixture()
-def service():
+def service(monkeypatch):
     if not POSTGRES_URL:
         pytest.skip("MIGRATION_AGENT_TEST_DATABASE_URL is not set")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     setup_postgres_checkpointer(POSTGRES_URL)
     database = open_database(POSTGRES_URL)
     repository = TaskRepository(database.sessions)
@@ -480,7 +481,7 @@ def test_preflight_reports_expired_lease_and_reconciles(service, tmp_path: Path)
     interrupted = service_object.reconcile_expired_leases()
     assert first["run_id"] in interrupted
     after = service_object.preflight_resume(first["run_id"])
-    assert after["resumable"] is False
+    assert after["resumable"] is True
     assert after["required_action"] == "requeue"
     assert service_object.repository.get_run(first["run_id"]).status == (
         RunStatus.INTERRUPTED.value

@@ -278,6 +278,7 @@ def run_acceptance(
                         env={
                             "PYTHONPATH": None,
                             "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+                            "PYTHONDONTWRITEBYTECODE": "1",
                         },
                     )
                     outcome = _outcome_from_result(result, config, artifacts_dir)

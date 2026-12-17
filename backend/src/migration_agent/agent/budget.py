@@ -12,14 +12,17 @@ from migration_agent.agent.model import TokenUsage
 
 @dataclass(frozen=True)
 class AgentBudget:
-    max_model_calls: int = 12
-    max_tool_calls: int = 30
-    max_repair_rounds: int = 2
-    max_tokens: int = 200_000
-    max_seconds: float = 600.0
-    max_execute_turns: int = 10
+    # Defaults match the "high" preset in the web UI (``DEFAULT_BUDGET``):
+    # evaluation showed a real repository needs ~25 model calls and 25 repair
+    # rounds to succeed. -1 means unlimited for the call/token/round counters.
+    max_model_calls: int = 40
+    max_tool_calls: int = 80
+    max_repair_rounds: int = 25
+    max_tokens: int = 1_300_000
+    max_seconds: float = 900.0
+    max_execute_turns: int = 25
     max_plan_attempts: int = 2
-    max_tool_failures: int = 4
+    max_tool_failures: int = 8
     max_context_chars: int = 120_000
     # Consecutive identical tool calls (same tool + arguments) that indicate a loop.
     max_repeated_calls: int = 3

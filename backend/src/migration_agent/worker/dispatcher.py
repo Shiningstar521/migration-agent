@@ -41,24 +41,48 @@ class CeleryDispatcher:
     def app(self) -> Celery:
         return self._app if self._app is not None else get_celery_app()
 
-    def enqueue_start(self, run_id: str | UUID) -> None:
+    def enqueue_start(self, run_id: str | UUID, *, countdown: float | None = None) -> None:
         value = str(run_id)
-        self._enqueue(TASK_EXECUTE_START, QUEUE_START, start_task_id(value), value)
+        self._enqueue(
+            TASK_EXECUTE_START,
+            QUEUE_START,
+            start_task_id(value),
+            value,
+            countdown=countdown,
+        )
 
-    def enqueue_resume(self, run_id: str | UUID) -> None:
+    def enqueue_resume(self, run_id: str | UUID, *, countdown: float | None = None) -> None:
         value = str(run_id)
-        self._enqueue(TASK_EXECUTE_RESUME, QUEUE_RESUME, resume_task_id(value), value)
+        self._enqueue(
+            TASK_EXECUTE_RESUME,
+            QUEUE_RESUME,
+            resume_task_id(value),
+            value,
+            countdown=countdown,
+        )
 
-    def _enqueue(self, task_name: str, queue: str, task_id: str, run_id: str) -> None:
+    def _enqueue(
+        self,
+        task_name: str,
+        queue: str,
+        task_id: str,
+        run_id: str,
+        *,
+        countdown: float | None = None,
+    ) -> None:
         logger.info(
-            "dispatching worker job: task=%s queue=%s run_id=%s task_id=%s",
+            "dispatching worker job: task=%s queue=%s run_id=%s task_id=%s countdown=%s",
             task_name,
             queue,
             run_id,
             task_id,
+            countdown,
         )
         try:
             task = self.app.tasks[task_name]
         except KeyError as error:
             raise RuntimeError(f"task {task_name} is not registered on the Celery app") from error
-        task.apply_async(args=[run_id], task_id=task_id, queue=queue, retry=False)
+        options: dict[str, object] = {}
+        if countdown is not None and countdown > 0:
+            options["countdown"] = countdown
+        task.apply_async(args=[run_id], task_id=task_id, queue=queue, retry=False, **options)

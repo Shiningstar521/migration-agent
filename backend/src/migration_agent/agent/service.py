@@ -138,6 +138,12 @@ class AgentService:
         factory = self.checkpointer_factory or open_postgres_checkpointer
         return factory(self.checkpointer_url)
 
+    def model_configured(self) -> bool:
+        """Return whether a model is available for the next run or chat turn."""
+        if self.model is not None:
+            return True
+        return resolve_model_config(self.repository).configured
+
     # ------------------------------------------------------------------ start
 
     def prepare_start(self, config: AgentRunConfig) -> dict[str, Any]:
@@ -195,8 +201,7 @@ class AgentService:
             task.id
         ):
             raise ServiceError("task has already started", code="task_already_started")
-        resolved = resolve_model_config(self.repository)
-        if not resolved.configured:
+        if not self.model_configured():
             raise ServiceError("model is not configured", code="model_not_configured")
         config = self._config_from_task(task)
         source = config.source.expanduser().resolve()
@@ -273,7 +278,7 @@ class AgentService:
             source = Path(task.source_path)
             trace = self._trace_for_run(claimed, artifacts_dir)
             config = self._config_from_task(task)
-            budget = BudgetTracker.from_snapshot(config.budget, claimed.usage or {})
+            budget = self._restore_budget(config, claimed, trace)
             repository = self._ensure_workspace(claimed, task, config)
             recovered = any(
                 event.get("event") in {"run_start", "run_recovered"} for event in trace.events
@@ -537,6 +542,8 @@ class AgentService:
                 code="run_not_awaiting_confirmation",
             )
         if approved:
+            if not self.model_configured():
+                raise ServiceError("model is not configured", code="model_not_configured")
             preflight = self.preflight_resume(run.id)
             self._require_preflight(preflight, "confirm")
             self._apply_preflight_repairs(run.id, preflight)
@@ -591,8 +598,7 @@ class AgentService:
                     f"{preflight.get('errors', []) or action} ({detail})",
                     code="preflight_failed",
                 )
-            resolved = resolve_model_config(self.repository)
-            if not resolved.configured:
+            if not self.model_configured():
                 raise ServiceError("model is not configured", code="model_not_configured")
             self._require_preflight(preflight, action)
             self._apply_preflight_repairs(run.id, preflight)
@@ -715,7 +721,7 @@ class AgentService:
             trace = self._trace_for_run(claimed, artifacts_dir)
             config = self._config_from_task(task)
             snapshot = load_snapshot(artifacts_dir / "initial-snapshot.json")
-            budget = BudgetTracker.from_snapshot(config.budget, claimed.usage or {})
+            budget = self._restore_budget(config, claimed, trace)
             deps = self._dependencies(
                 config,
                 repository,
@@ -1511,7 +1517,7 @@ class AgentService:
             "status": run.status,
             "resumable": not errors
             and (
-                required_action in {"confirm", "resume"}
+                required_action in {"confirm", "resume", "requeue"}
                 or (required_action == "start" and run.status == RunStatus.PAUSED.value)
             ),
             "required_action": required_action,
@@ -1727,7 +1733,7 @@ class AgentService:
     ) -> dict[str, Any]:
         run = self.repository.get_run(run_id)
         task = self.repository.get_task(run.task_id)
-        events = self.repository.list_events(task_id=task.id, limit=1_000)
+        events = self.repository.list_recent_events(run_id=run.id, limit=1_000)
         artifacts = self.repository.list_artifacts(run.id)
         usage = self._live_usage(run, events)
         payload = {
@@ -1785,6 +1791,61 @@ class AgentService:
         return payload
 
     # ------------------------------------------------------------------ helpers
+
+    @staticmethod
+    def _budget_snapshot_from_trace(events: list[dict[str, Any]]) -> dict[str, Any]:
+        """Rebuild budget counters from trace events after an unclean stop."""
+        model_calls = tool_calls = prompt = completion = total = 0
+        timestamps: list[datetime] = []
+        for event in events:
+            kind = event.get("event")
+            if kind == "model_response":
+                usage = event.get("usage")
+                if isinstance(usage, dict):
+                    model_calls += 1
+                    prompt += int(usage.get("prompt_tokens") or 0)
+                    completion += int(usage.get("completion_tokens") or 0)
+                    total += int(usage.get("total_tokens") or 0)
+            elif kind == "tool_call":
+                tool_calls += 1
+            at = event.get("at")
+            if isinstance(at, str):
+                try:
+                    timestamps.append(datetime.fromisoformat(at))
+                except ValueError:
+                    continue
+        elapsed = 0.0
+        if len(timestamps) >= 2:
+            try:
+                elapsed = max(0.0, (timestamps[-1] - timestamps[0]).total_seconds())
+            except TypeError:
+                elapsed = 0.0
+        return {
+            "model_calls": model_calls,
+            "tool_calls": tool_calls,
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": total,
+            "elapsed_seconds": elapsed,
+        }
+
+    @classmethod
+    def _restore_budget(cls, config: AgentRunConfig, run, trace: TraceRecorder) -> BudgetTracker:
+        """Restore budget counters, deriving them from the trace after a crash."""
+        snapshot = dict(run.usage or {})
+        derived = cls._budget_snapshot_from_trace(trace.events)
+        stored_models = int(snapshot.get("model_calls") or 0)
+        stored_tools = int(snapshot.get("tool_calls") or 0)
+        if derived["model_calls"] > stored_models or derived["tool_calls"] > stored_tools:
+            # Keep a persisted elapsed value (it excludes paused time) when present;
+            # a crash before the first snapshot has no elapsed value yet.
+            stored_elapsed = float(snapshot.get("elapsed_seconds") or 0.0)
+            snapshot = {
+                **snapshot,
+                **derived,
+                "elapsed_seconds": stored_elapsed or derived["elapsed_seconds"],
+            }
+        return BudgetTracker.from_snapshot(config.budget, snapshot)
 
     def _dependencies(
         self,
@@ -1915,6 +1976,9 @@ class AgentService:
         graph_status = str(final.get("status") or "unknown")
         validation = final.get("validation")
         validation_passed = isinstance(validation, dict) and bool(validation.get("passed"))
+        # The graph now interrupts with ``RunStopped`` (handled by
+        # ``_stopped_result``); this branch still covers checkpoints written by
+        # older versions whose final state already says ``budget_exhausted``.
         # If validation already passed, the work is done even if the budget
         # was consumed on the final call. Only pause when work is unfinished.
         if graph_status == "budget_exhausted" and validation_passed:
@@ -1934,9 +1998,9 @@ class AgentService:
                         snapshot = load_snapshot(snapshot_path)
                     except Exception:
                         snapshot = None
-            source_fingerprint_path = source_fingerprint_path
             paused_run = self.repository.mark_paused(
                 run.id,
+                worker_id=worker_id,
                 usage=budget.snapshot(),
                 source_unchanged=self._source_unchanged(source, source_fingerprint_path),
                 result_checkpoint=final.get("checkpoint") or run.result_checkpoint,

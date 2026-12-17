@@ -94,14 +94,21 @@ class TaskScope:
 
 
 def load_task_scope(root: Path) -> TaskScope | None:
-    """Read the scope recorded next to a managed task repository."""
+    """Read the scope recorded next to a managed task repository.
+
+    A missing ``task.json`` means the root is not a managed task (returns
+    ``None``); an unreadable or malformed ``task.json`` raises ``ScopeError``
+    so callers fail closed instead of silently dropping scope enforcement.
+    """
 
     metadata_path = root.parent / "task.json"
     if not metadata_path.is_file():
         return None
     try:
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-        scope = metadata.get("scope")
-        return TaskScope.from_dict(scope) if scope is not None else None
-    except (OSError, json.JSONDecodeError, ScopeError):
-        return None
+    except (OSError, json.JSONDecodeError) as error:
+        raise ScopeError(f"Could not read task metadata {metadata_path}: {error}") from error
+    if not isinstance(metadata, dict):
+        raise ScopeError(f"Task metadata must be a JSON object: {metadata_path}")
+    scope = metadata.get("scope")
+    return TaskScope.from_dict(scope) if scope is not None else None

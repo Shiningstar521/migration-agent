@@ -15,14 +15,14 @@ class BudgetRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    max_model_calls: int = Field(default=12, ge=-1, le=1_000)
-    max_tool_calls: int = Field(default=30, ge=-1, le=5_000)
-    max_repair_rounds: int = Field(default=2, ge=-1, le=50)
-    max_tokens: int = Field(default=200_000, ge=-1, le=20_000_000)
-    max_seconds: float = Field(default=600.0, gt=0, le=7_200)
-    max_execute_turns: int = Field(default=10, ge=1, le=1_000)
+    max_model_calls: int = Field(default=40, ge=-1, le=1_000)
+    max_tool_calls: int = Field(default=80, ge=-1, le=5_000)
+    max_repair_rounds: int = Field(default=25, ge=-1, le=50)
+    max_tokens: int = Field(default=1_300_000, ge=-1, le=20_000_000)
+    max_seconds: float = Field(default=900.0, gt=0, le=7_200)
+    max_execute_turns: int = Field(default=25, ge=1, le=1_000)
     max_plan_attempts: int = Field(default=2, ge=1, le=100)
-    max_tool_failures: int = Field(default=4, ge=1, le=100)
+    max_tool_failures: int = Field(default=8, ge=1, le=100)
     max_context_chars: int = Field(default=120_000, ge=1_000, le=5_000_000)
     max_repeated_calls: int = Field(default=3, ge=2, le=50)
 
