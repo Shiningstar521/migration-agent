@@ -6,7 +6,7 @@
 
 ## 项目简介
 
-当前已完成阶段 2 的可复现基线、阶段 3 的静态分析与上下文选择、阶段 4 的工具接口与 Docker 隔离执行、阶段 5 的模型客户端、工具协议、LangGraph 单任务流程和验收、阶段 6 的持久化与任务模型（interrupt、跨进程 AgentService/CLI、preflight 对账、FastAPI 契约层、Celery/Redis 调度、心跳租约、幂等恢复、对账重排、trace 入库、协作式取消与故障注入）、阶段 7 的 React/TypeScript 前端与端到端交互，以及阶段 8 的系统评测、部署与展示：扩充固定任务集（3 个构造 fixture + 1 个固定提交历史仓库）、对比直接升级/规则转换工具/一次性模型方案/完整 Agent 的重复实验、真实 PostgreSQL + Redis + Celery + API + 前端业务流验收、备份恢复校验与演示材料。在此之上，已按全量改版实施方案（v1.6）完成 P0–P3 全量改版：模型设置、任务草稿与标题、暂停/继续、对话 Agent、审查汇总接口，以及基于页面原型重建的新前端（原型目录已在改版完成后移除，保留在 Git 历史）（Landing、工作区、模型设置、三栏任务对话页、事件栏、结果审查覆盖层/全页、窄屏抽屉、真实 API/SSE 接入），并补充单元测试、Playwright E2E、375/768/1024/1280/1440 视觉截图与文档。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，更新日期为 2026-12-17。
+当前已完成阶段 2 的可复现基线、阶段 3 的静态分析与上下文选择、阶段 4 的工具接口与 Docker 隔离执行、阶段 5 的模型客户端、工具协议、LangGraph 单任务流程和验收、阶段 6 的持久化与任务模型（interrupt、跨进程 AgentService/CLI、preflight 对账、FastAPI 契约层、Celery/Redis 调度、心跳租约、幂等恢复、对账重排、trace 入库、协作式取消与故障注入）、阶段 7 的 React/TypeScript 前端与端到端交互，以及阶段 8 的系统评测、部署与展示：扩充固定任务集（3 个构造 fixture + 1 个固定提交历史仓库）、对比直接升级/规则转换工具/一次性模型方案/完整 Agent 的重复实验、真实 PostgreSQL + Redis + Celery + API + 前端业务流验收、备份恢复校验与演示材料。在此之上，已按全量改版实施方案（v1.6）完成 P0–P3 全量改版：模型设置、任务草稿与标题、暂停/继续、对话 Agent、审查汇总接口，以及基于页面原型重建的新前端（原型目录已在改版完成后移除）（Landing、工作区、模型设置、三栏任务对话页、事件栏、结果审查覆盖层/全页、窄屏抽屉、真实 API/SSE 接入），并补充单元测试、Playwright E2E、375/768/1024/1280/1440 视觉截图与文档。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，更新日期为 2026-12-17。
 
 本项目目标是交付一个具备完整使用流程、可验证工程能力和可复现实验结果的应用，覆盖只读静态分析、预算与上下文、有界工具、独立验收、持久化调度与前端工作台；文档记录设计、实现和验证结果。
 
@@ -93,7 +93,7 @@ flowchart LR
 
 *预算耗尽暂停态：`BudgetTopupCard` 可原地追加预算并继续*
 
-`docs/改版说明/截图/` 中其余 38 张（各页面 375/768/1024/1280/1440 与深色主题）为**阶段 8 历史截图，未随最终 UI 重拍**；完整清单与生成方式见 [前端改版说明](docs/改版说明/全量改版说明.md)。
+`docs/改版说明/截图/` 仅保留上述 3 张关键截图；历史批量截图因包含本机/仓库路径已从仓库移除。
 
 ## Quickstart
 
@@ -227,7 +227,7 @@ cd frontend
 npm run test:e2e    # Playwright：24 条；24 passed（2026-12-17 本地复跑，flow 8 已通过，以 CI 为准）
 ```
 
-E2E 使用系统 Chrome/Edge（`PLAYWRIGHT_BROWSER_PATH` 可覆盖，不下载 Playwright Chromium）；`playwright.config.ts` 自动启动确定性后端 `backend/scripts/frontend_e2e_server.py`（端口 8765，SQLite + InMemorySaver + 脚本化模型 + 真实 host 验收）和 Vite（端口 5173，`VITE_API_TARGET=http://127.0.0.1:8765`）。截图验收可用 `CAPTURE_SCREENSHOTS=1 npx playwright test e2e/visual.spec.ts` 重新生成到 `docs/改版说明/截图/`。完整前端说明见 `frontend/README.md` 与 `docs/改版说明/全量改版说明.md`。Playwright E2E 不在 GitHub Actions 中运行，请按上述命令在本地执行。
+E2E 使用系统 Chrome/Edge（`PLAYWRIGHT_BROWSER_PATH` 可覆盖，不下载 Playwright Chromium）；`playwright.config.ts` 自动启动确定性后端 `backend/scripts/frontend_e2e_server.py`（端口 8765，SQLite + InMemorySaver + 脚本化模型 + 真实 host 验收）和 Vite（端口 5173，`VITE_API_TARGET=http://127.0.0.1:8765`）。截图验收可用 `CAPTURE_SCREENSHOTS=1 npx playwright test e2e/visual.spec.ts` 在本地生成（请勿提交包含本机路径的截图）。完整前端说明见 `frontend/README.md` 与 `docs/改版说明/全量改版说明.md`。Playwright E2E 不在 GitHub Actions 中运行，请按上述命令在本地执行。
 
 ### 7. 前端路由与兼容说明
 
@@ -321,7 +321,7 @@ E2E 使用系统 Chrome/Edge（`PLAYWRIGHT_BROWSER_PATH` 可覆盖，不下载 P
 - [阶段 8 系统评测报告](docs/阶段8/系统评测报告.md)记录固定任务集（3 个构造 fixture + fastapi-pagination 历史仓库）、四种方案对照、3 次重复实验、失败分类、指标与费用口径、已知局限和复现命令；原始结果见[评测结果](docs/阶段8/评测结果.json)。
 - [阶段 8 部署与运维](docs/阶段8/部署与运维.md)记录本机真实部署拓扑、启动步骤、部署验收、PostgreSQL 备份恢复流程与本机备份校验、回归结果和发布前检查；结构化部署记录见[部署验收结果](docs/阶段8/部署验收结果.json)。
 - [阶段 8 演示操作脚本](docs/阶段8/演示操作脚本.md)提供页面主流程、人工确认、结果审查/导出、预算耗尽与收尾检查的操作脚本。
-- [前端改版说明](docs/改版说明/全量改版说明.md)记录基于页面原型重建的前端：路由（含旧路由重定向、`?run=`、`?review=1`）、响应式断点与抽屉布局、设计 token、事件标签表、SSE/动作锁/对话流实现、E2E 清单与 375/768/1024/1280/1440 截图清单（截图见 `docs/改版说明/截图/`）。
+- [前端改版说明](docs/改版说明/全量改版说明.md)记录基于页面原型重建的前端：路由（含旧路由重定向、`?run=`、`?review=1`）、响应式断点与抽屉布局、设计 token、事件标签表、SSE/动作锁/对话流实现、E2E 清单与关键截图说明。
 - [阶段 7 前端与端到端交互](docs/阶段7/前端与端到端交互.md)保留改版前阶段 7 的前端验收记录；当前前端以 `docs/改版说明/全量改版说明.md` 为准。
 - [阶段 6 持久化、任务模型与 interrupt](docs/阶段6/持久化与任务模型.md)记录任务、运行、事件和产物表、状态机、事务性仓储、租约、Alembic 迁移、LangGraph interrupt、checkpointer、2B 恢复持久化、2C 跨进程 AgentService/CLI、2D `preflight_resume` 对账、第 3～4 步的 Celery/Redis、心跳恢复、trace 入库、协作式取消、6.5 故障注入验收，以及 SSE 事件流、`POST /runs/{run_id}/resume` 与 API 加固。
 - [故障注入验收结果](docs/阶段6/故障注入验收结果.json)记录三类中断点的真实 worker 进程实验、恢复动作、DB/图/工作区/产物一致性与重复投递结果；脱敏日志与验收摘要见[故障注入证据](docs/阶段6/故障注入证据/README.md)。

@@ -1,6 +1,6 @@
 # Migration Agent 前端
 
-基于页面原型重建的 React 19 + TypeScript + Vite 8 + Tailwind CSS v4 前端（原型目录已在改版完成后移除，保留在 Git 历史），接入真实 FastAPI/SSE/对话流接口。详细设计与验收记录见 `../docs/改版说明/全量改版说明.md`。
+基于页面原型重建的 React 19 + TypeScript + Vite 8 + Tailwind CSS v4 前端（原型目录已在改版完成后移除），接入真实 FastAPI/SSE/对话流接口。详细设计与验收记录见 `../docs/改版说明/全量改版说明.md`。
 
 ## 技术栈
 
@@ -86,5 +86,5 @@ tests/            Vitest + Testing Library 单测与 fixtures
 - `LifecycleShowcase` 支持方向键/Home/End、roving tabindex、`aria-controls`/`tabpanel` 与焦点暂停；全局 `:focus-visible` 覆盖 textarea。
 - 访问令牌只保存在 `sessionStorage`（键 `migration-agent-token`）；不在前端保存模型 API Key。
 - SSE 使用 `fetch` 流式读取携带 Bearer 与 `Last-Event-ID`，断线退避重连并补取漏掉事件；对话流与任务事件流均在切换任务时做会话隔离。
-- 视觉验收截图生成：`CAPTURE_SCREENSHOTS=1 npx playwright test e2e/visual.spec.ts`，输出到 `../docs/改版说明/截图/`。
+- 视觉验收截图生成：`CAPTURE_SCREENSHOTS=1 npx playwright test e2e/visual.spec.ts`，输出到 `../docs/改版说明/截图/`（仅本地使用，请勿提交包含本机路径的截图）。
 - 已知后续项：仍有若干 `text-[Npx]` 等任意值工具类未统一收敛；`Sidebar`/`EventPanel` 的动态面板宽度保留内联 `--panel-w` CSS 变量。

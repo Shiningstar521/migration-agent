@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 面向 Python 仓库的依赖升级与迁移 Agent 平台，第一项任务是 Pydantic V1 → V2。项目包含只读静态分析、按预算和范围选择上下文、有界文件/补丁/验证工具、独立验收隔离，以及 DeepSeek + LangGraph 的单任务 Agent。
 
-八个阶段的计划和当前范围以 `docs/阶段计划与待确认事项.md` 为准；不要在本文推断阶段完成状态。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，Docker 模式回放已在 Ubuntu VM 历史阶段通过（最终版本未重新做 Ubuntu Docker 验收）；阶段 6 已完成持久化与任务模型、interrupt、跨进程服务、preflight 对账、FastAPI 契约层、服务边界拆分、Celery/Redis 调度与 worker 可靠性、心跳租约、幂等恢复、对账重排、trace 入库、协作式取消和 6.5 故障注入验收；阶段 7 已完成 React/TypeScript 前端（任务列表/创建/详情/审查）、SSE 事件时间线、计划确认/取消/恢复、Monaco Diff 审查与补丁导出、7 项 Playwright E2E 与 375/768/1280/1440 视觉验收。阶段 6 与阶段 7 均已全部完成；随后按全量改版实施方案（v1.6）完成 P0–P3 全量改版：后端新增模型设置（Alembic `0004_model_settings`）、任务草稿与暂停/继续（`0005_drafts_and_pause`）、对话消息（`0006_chat_messages`）与审查汇总接口；前端基于页面原型重建（原型目录已在改版完成后移除，保留在 Git 历史；真实 API/SSE/对话流、响应式三栏与窄屏抽屉、本地 Monaco Diff、模型设置、草稿编辑/删除、暂停/继续、结果审查覆盖层/全页、旧路由重定向），并完成单测、24 项 Playwright E2E、375/768/1024/1280/1440 深浅主题视觉验收与文档更新。改版 P0–P3 已完成；阶段 8 已完成固定任务集扩充与评测（`sample`/`ledger`/`catalog`/`pagination`，`scripts/run_evaluation.py` 对比直接升级、`bump-pydantic`、一次性模型与完整 Agent，独立验收通过率 0/4、1/4、8/12、12/12）、真实 PostgreSQL + Redis + Celery + API + 前端部署业务流验收、11 张表逻辑备份与临时 schema 恢复校验、演示脚本与部署文档（`docs/阶段8/`）。完成状态以阶段文档为准。
+八个阶段的计划和当前范围以 `docs/阶段计划与待确认事项.md` 为准；不要在本文推断阶段完成状态。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，Docker 模式回放已在 Ubuntu VM 历史阶段通过（最终版本未重新做 Ubuntu Docker 验收）；阶段 6 已完成持久化与任务模型、interrupt、跨进程服务、preflight 对账、FastAPI 契约层、服务边界拆分、Celery/Redis 调度与 worker 可靠性、心跳租约、幂等恢复、对账重排、trace 入库、协作式取消和 6.5 故障注入验收；阶段 7 已完成 React/TypeScript 前端（任务列表/创建/详情/审查）、SSE 事件时间线、计划确认/取消/恢复、Monaco Diff 审查与补丁导出、7 项 Playwright E2E 与 375/768/1280/1440 视觉验收。阶段 6 与阶段 7 均已全部完成；随后按全量改版实施方案（v1.6）完成 P0–P3 全量改版：后端新增模型设置（Alembic `0004_model_settings`）、任务草稿与暂停/继续（`0005_drafts_and_pause`）、对话消息（`0006_chat_messages`）与审查汇总接口；前端基于页面原型重建（原型目录已在改版完成后移除；真实 API/SSE/对话流、响应式三栏与窄屏抽屉、本地 Monaco Diff、模型设置、草稿编辑/删除、暂停/继续、结果审查覆盖层/全页、旧路由重定向），并完成单测、24 项 Playwright E2E、375/768/1024/1280/1440 深浅主题视觉验收与文档更新。改版 P0–P3 已完成；阶段 8 已完成固定任务集扩充与评测（`sample`/`ledger`/`catalog`/`pagination`，`scripts/run_evaluation.py` 对比直接升级、`bump-pydantic`、一次性模型与完整 Agent，独立验收通过率 0/4、1/4、8/12、12/12）、真实 PostgreSQL + Redis + Celery + API + 前端部署业务流验收、11 张表逻辑备份与临时 schema 恢复校验、演示脚本与部署文档（`docs/阶段8/`）。完成状态以阶段文档为准。
 
 ## 常用命令
 
@@ -68,7 +68,7 @@ uv run --locked --env-file .env python scripts/backup_restore_check.py --output-
 
 Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本机没有 Docker CLI。镜像为 `migration-agent-runner:py312`，`--mode docker` 作用于样例流程和 Agent replay。
 
-前端命令从 `frontend/` 执行（本机实测 Node 22.23.4 / npm 11，Vite 8 与 React Router 8 要求 Node ≥20.19 或 ≥22.12）：`npm run dev`、`npm run lint`（oxlint）、`npm run typecheck`（`tsc --noEmit`）、`npm run test`（Vitest，41 files / 227 tests；2026-12-17 全量运行结果，以 CI 为准）、`npm run build`、`npm run test:e2e`（Playwright，24 tests；2026-12-17 复跑 24 passed，flow 8 已通过，以 CI 为准）。E2E 使用系统 Chrome/Edge（`PLAYWRIGHT_BROWSER_PATH` 可覆盖，不下载 Chromium），`playwright.config.ts` 自动启动 `backend/scripts/frontend_e2e_server.py`（8765）和 Vite（5173，`VITE_API_TARGET=http://127.0.0.1:8765`）。改版视觉验收截图在 `docs/改版说明/截图/`（38 张：30 张浅色 375/768/1024/1280/1440 × 6 页面 + 8 张深色 1280/1440 × 4 页面），可用 `CAPTURE_SCREENSHOTS=1 npx playwright test e2e/visual.spec.ts` 重新生成；`docs/阶段7/截图/` 仅保留为改版前历史。
+前端命令从 `frontend/` 执行（本机实测 Node 22.23.4 / npm 11，Vite 8 与 React Router 8 要求 Node ≥20.19 或 ≥22.12）：`npm run dev`、`npm run lint`（oxlint）、`npm run typecheck`（`tsc --noEmit`）、`npm run test`（Vitest，41 files / 227 tests；2026-12-17 全量运行结果，以 CI 为准）、`npm run build`、`npm run test:e2e`（Playwright，24 tests；2026-12-17 复跑 24 passed，flow 8 已通过，以 CI 为准）。E2E 使用系统 Chrome/Edge（`PLAYWRIGHT_BROWSER_PATH` 可覆盖，不下载 Chromium），`playwright.config.ts` 自动启动 `backend/scripts/frontend_e2e_server.py`（8765）和 Vite（5173，`VITE_API_TARGET=http://127.0.0.1:8765`）。视觉验收可用 `CAPTURE_SCREENSHOTS=1 npx playwright test e2e/visual.spec.ts` 在本地生成（请勿提交包含本机路径的截图）；仓库仅保留 3 张关键截图（`docs/改版说明/截图/`）。
 
 ## 架构
 
@@ -170,7 +170,7 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 
 ### 前端与端到端交互
 
-`frontend/` 是改版 P0–P3 基于页面原型重建的独立 Vite 8 + React 19 + TypeScript 应用（原型目录已移除并保留在 Git 历史；旧 Ant Design 前端已删除），真实接入 FastAPI/SSE/对话流：
+`frontend/` 是改版 P0–P3 基于页面原型重建的独立 Vite 8 + React 19 + TypeScript 应用（原型目录已移除；旧 Ant Design 前端已删除），真实接入 FastAPI/SSE/对话流：
 
 - 技术栈：React 19、TypeScript、Vite 8、React Router 8、Tailwind CSS v4（`@tailwindcss/vite`）、Radix Dialog/DropdownMenu/Collapsible/Tooltip 原语 + 自定义 `components/ui/*` 包装、lucide-react、本地打包 Monaco（`@monaco-editor/react` + `monaco-editor`，`src/monaco.ts` 与 `src/monacoTheme.ts` 的 `migration-paper`/`migration-paper-dark` 主题，随外观切换）；不加载外部字体/CDN，不引入其他 UI 库。
 - 路由与页面：`App.tsx` 注册 `/`（Landing，不请求模型设置）、`/app`（Welcome）、`/app/settings/model`（`ModelSettingsPage`）、`/app/tasks/new`（新建草稿，`?from=&retryReason=` 预填）、`/app/tasks/:taskId/edit`（编辑草稿）、`/app/tasks/:taskId`（三栏任务页，`?run=`、`?review=1`）、`/app/tasks/:taskId/review`（审查全页，`?run=`）；旧路由 `/tasks/new`、`/tasks/:taskId`、`/tasks/:taskId/review` 重定向到 `/app/*` 并保留查询参数，`/tasks` 重定向到 `/app`（不保留查询参数）。`ModelSettingsProvider` 只挂载在 `/app` 布局路由，暴露 `status/settings/configured/modelName/error/refresh/apply`，focus/visibilitychange 刷新有 10 秒节流（请求序号丢弃旧响应）。
@@ -205,13 +205,13 @@ Docker 验证只能在有 Docker Engine 的 Linux worker 上运行；Windows 本
 - 前端任务创建/运行配置不新增模型密钥字段；模型密钥只在模型设置页提交到 `/settings/model`，不持久化到浏览器，接口返回只显示掩码；模型设置空字符串按校验失败返回 422，只有省略/null 保持原值；三个入口的模型校验差异：`POST /tasks` 为兼容旧入口不校验模型（保持兼容例外），草稿启动/计划确认/queued approved 恢复校验模型，未配置返回 409 `model_not_configured`；Token 仅存 `sessionStorage`；SSE 必须用 `fetch` 携带 Bearer 与 `Last-Event-ID`；Monaco 使用本地 workers 与 `migration-paper`/`migration-paper-dark` 主题，不引入 CDN 字体/图标或新 UI 库（Radix 原语与现有依赖除外）；组件/页面单文件保持 ≤300 行（`src/api/types.ts` 纯类型定义例外），样式走 token/类名，颜色只在 `theme.css`/`monacoTheme.ts` 定义，不使用内联 style、`!important` 或魔法数字；不引入用户登录/注册体系，沿用可选 `MIGRATION_AGENT_API_TOKEN`。
 - 页面模型设置保存的 API Key 明文只存在本机数据库 `app_settings` 中，接口仅返回掩码（`source=env` 固定 `****`），不得写入日志、事件、trace、产物、前端存储或文档；`model_test_failed` 不携带请求头或密钥。
 - 不在仓库、文档或提交信息中写入密钥；`.env*`、`work/`、`artifacts/`、缓存和虚拟环境已忽略。
-- 当前 `uv.lock` 由本机 `UV_DEFAULT_INDEX` 解析为清华镜像（`pyproject.toml` 不写入 `[[tool.uv.index]]`；每次 `uv add` 后检查是否被写回，若出现需删除并运行 `uv lock --check`）；公开 GitHub 前按 `docs/环境与模型配置记录.md` 的清单用公网 PyPI 重新锁定。
+- 当前 `uv.lock` 已按公网 PyPI 重锁（`pyproject.toml` 不写入 `[[tool.uv.index]]`；每次 `uv add` 后检查是否被写回，若出现需删除并运行 `uv lock --check`）；benchmark fixture 的 `uv.lock` 保留清华镜像用于复现历史评测环境。
 
 ## 文档入口
 
 - `docs/阶段计划与待确认事项.md`：阶段范围、验收和学习检查的权威来源。
 - `docs/阶段8/系统评测报告.md`、`docs/阶段8/评测结果.json`：固定任务集、四种方案对照、重复实验、失败分类、费用口径与已知局限；`docs/阶段8/部署与运维.md`、`docs/阶段8/部署验收结果.json`、`docs/阶段8/演示操作脚本.md` 记录部署、备份恢复与演示；新建 fixture 在 `backend/benchmarks/pydantic-v2/sources/{ledger,catalog}` 与 `acceptance/`。
-- `docs/改版说明/全量改版说明.md`：改版 P0–P3 的前端实现（路由含旧路由重定向/`?run=`/`?review=1`、1280/1024 响应式与抽屉、设计 token、事件标签表含 `run_paused` 历史兼容说明、SSE/动作锁/对话流/审查实现、E2E 与截图清单、最终验证结果与已知局限）；截图在 `docs/改版说明/截图/`；`frontend/README.md` 为前端命令与目录说明；`docs/阶段7/前端与端到端交互.md` 与 `docs/阶段7/截图/` 为改版前历史记录。
+- `docs/改版说明/全量改版说明.md`：改版 P0–P3 的前端实现（路由含旧路由重定向/`?run=`/`?review=1`、1280/1024 响应式与抽屉、设计 token、事件标签表含 `run_paused` 历史兼容说明、SSE/动作锁/对话流/审查实现、E2E 与截图清单、最终验证结果与已知局限）；截图在 `docs/改版说明/截图/`；`frontend/README.md` 为前端命令与目录说明；`docs/阶段7/前端与端到端交互.md` 为改版前历史记录。
 - `docs/阶段6/持久化与任务模型.md`：任务/运行/事件/产物表、状态机、CAS 事务、租约、Alembic 迁移、LangGraph interrupt/checkpointer、2B 恢复持久化、2C 跨进程 AgentService/CLI、2D preflight 对账、FastAPI 契约层、第 2 步服务边界拆分、第 3 步 Celery/Redis 调度和第 4 步心跳/恢复/trace 入库/协作取消。
 - `docs/阶段5/单任务Agent完整流程.md`：Agent 设计、真实运行、验收隔离、范围、工具和已知局限。
 - `docs/阶段5/阶段5第一步验收结果.json`：确定性回放、DeepSeek 运行、人工接管、预算和真实仓库诊断。
