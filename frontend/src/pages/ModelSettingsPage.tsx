@@ -1,4 +1,4 @@
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { ArrowLeft } from "lucide-react";
 
 import { ModelScopeNotice } from "../components/settings/ModelScopeNotice";
@@ -9,7 +9,17 @@ import { useModelSettings } from "../hooks/useModelSettings";
 
 export function ModelSettingsPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { status, settings, error, refresh } = useModelSettings();
+  // Direct navigation to this page has no in-app history; go to the workspace root.
+  // Otherwise go back to the exact task page the user came from.
+  const goBack = () => {
+    if (location.key !== "default") {
+      navigate(-1);
+    } else {
+      navigate("/app");
+    }
+  };
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-[640px] px-4 py-6 sm:px-6 sm:py-8">
@@ -18,7 +28,7 @@ export function ModelSettingsPage() {
             variant="ghost"
             size="sm"
             icon={<ArrowLeft size={15} />}
-            onClick={() => navigate("/app")}
+            onClick={goBack}
           >
             返回工作区
           </Button>

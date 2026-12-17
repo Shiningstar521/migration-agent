@@ -130,7 +130,7 @@ export function ChatComposer({
 
   return (
     <>
-      <div className="rounded-2xl border border-line bg-surface p-3 transition-colors focus-within:border-line2">
+      <div className="rounded-2xl bg-surface p-3">
         <textarea
           id="chat-composer-input"
           aria-label="消息输入"

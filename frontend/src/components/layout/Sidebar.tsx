@@ -1,4 +1,4 @@
-import { NavLink } from "react-router";
+import { Link, NavLink } from "react-router";
 import {
   Cpu,
   KeyRound,
@@ -87,12 +87,23 @@ export function Sidebar({
         />
       ) : null}
       <div className={cn("flex items-center gap-2.5 px-4 pb-2 pt-4", dense && "flex-col gap-2 px-2")}>
-        <LogoMark />
-        {!dense ? (
-          <span className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight">
-            Migration Agent
-          </span>
-        ) : null}
+        <Link
+          to="/"
+          onClick={onNavigate}
+          aria-label="返回项目介绍"
+          title="返回项目介绍"
+          className={cn(
+            "flex min-w-0 items-center rounded-lg transition-opacity hover:opacity-80",
+            dense ? "justify-center" : "flex-1 gap-2.5",
+          )}
+        >
+          <LogoMark />
+          {!dense ? (
+            <span className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight">
+              Migration Agent
+            </span>
+          ) : null}
+        </Link>
         {isNarrow ? (
           <button
             type="button"

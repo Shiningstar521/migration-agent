@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ApiClientError } from "../../src/api/client";
@@ -204,5 +204,54 @@ describe("ModelSettingsPage", () => {
     expect(await screen.findByText("network down")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByLabelText(/^API Key/)).toBeInTheDocument();
+  });
+
+  it("returns to the originating task page, not the workspace root", async () => {
+    vi.mocked(getModelSettings).mockResolvedValue(modelSettingsResponse());
+    const user = userEvent.setup();
+    let path = "";
+    const Probe = () => {
+      path = useLocation().pathname;
+      return null;
+    };
+    render(
+      <ModelSettingsProvider>
+        <MemoryRouter initialEntries={["/app/tasks/task-1", "/app/settings/model"]}>
+          <Probe />
+          <Routes>
+            <Route path="/app/tasks/:taskId" element={<div>任务工作页</div>} />
+            <Route path="/app/settings/model" element={<ModelSettingsPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ModelSettingsProvider>,
+    );
+    await screen.findByLabelText(/^API Key/);
+    expect(path).toBe("/app/settings/model");
+    await user.click(screen.getByRole("button", { name: "返回工作区" }));
+    expect(path).toBe("/app/tasks/task-1");
+  });
+
+  it("falls back to the workspace root on direct navigation", async () => {
+    vi.mocked(getModelSettings).mockResolvedValue(modelSettingsResponse());
+    const user = userEvent.setup();
+    let path = "";
+    const Probe = () => {
+      path = useLocation().pathname;
+      return null;
+    };
+    render(
+      <ModelSettingsProvider>
+        <MemoryRouter initialEntries={["/app/settings/model"]}>
+          <Probe />
+          <Routes>
+            <Route path="/app" element={<div>工作区首页</div>} />
+            <Route path="/app/settings/model" element={<ModelSettingsPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ModelSettingsProvider>,
+    );
+    await screen.findByLabelText(/^API Key/);
+    await user.click(screen.getByRole("button", { name: "返回工作区" }));
+    expect(path).toBe("/app");
   });
 });
