@@ -193,6 +193,7 @@ export function TaskWorkspacePage() {
           onPause={workspace.pause}
           onResume={workspace.resume}
           onCancel={workspace.cancel}
+          onBudgetTopup={workspace.topupBudget}
           onRedeliver={workspace.resume}
           onStart={handleStart}
           onOpenReview={openReview}

@@ -1,5 +1,11 @@
+import { useState } from "react";
+
 import type { Budget } from "../../api/types";
-import { BUDGET_PRESETS, BUDGET_PRESET_LABELS } from "../../lib/budgetPresets";
+import {
+  BUDGET_PRESETS,
+  BUDGET_PRESET_LABELS,
+  type BudgetPresetName,
+} from "../../lib/budgetPresets";
 import type { RetryableBudgetField } from "../../lib/budgetRetry";
 import { cn } from "../../lib/cn";
 import type { TaskFormValues } from "../../lib/taskForm";
@@ -32,6 +38,8 @@ export function TaskAdvancedFields({
   onChange: <K extends keyof TaskFormValues>(key: K, value: TaskFormValues[K]) => void;
   onBudgetChange: (key: keyof Budget, raw: string) => void;
 }) {
+  const [activePreset, setActivePreset] = useState<BudgetPresetName | null>(null);
+
   return (
     <div className="mt-4 space-y-5 rounded-xl bg-muted/50 p-4">
       <div className="grid gap-4 sm:grid-cols-2">
@@ -101,13 +109,19 @@ export function TaskAdvancedFields({
                 for (const field of BUDGET_FIELDS) {
                   onBudgetChange(field.key, String(preset[field.key]));
                 }
+                setActivePreset(name);
               }}
             >
               {BUDGET_PRESET_LABELS[name]}
             </Button>
           ))}
-          <span className="text-xs text-ink3">复杂仓库可选「高预算」，避免反复手调</span>
+          <span className="text-xs text-ink3">默认高预算，实测可覆盖真实仓库；-1 表示不限</span>
         </div>
+        {activePreset === "unlimited" ? (
+          <p className="mb-2 rounded-lg bg-warning-soft/50 px-3 py-2 text-xs text-warning">
+            无限制档仅受时间上限约束，可能持续消耗 token 且不会自动停止，请谨慎使用。
+          </p>
+        ) : null}
         <div className="grid gap-3 sm:grid-cols-3">
           {BUDGET_FIELDS.map((field) => {
             const highlighted = highlightedField === field.key;

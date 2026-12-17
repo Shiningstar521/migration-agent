@@ -4,6 +4,7 @@ import type { ReviewSummaryResponse, Run, Task } from "../../api/types";
 import { formatNumber } from "../../lib/format";
 import { Badge, Button, Spinner } from "../ui";
 import { BudgetFailureCard } from "./BudgetFailureCard";
+import { BudgetTopupCard } from "./BudgetTopupCard";
 import { FailureCard } from "./FailureCard";
 import { InterruptedCard } from "./InterruptedCard";
 import { PausedCard } from "./PausedCard";
@@ -21,6 +22,13 @@ export interface RunCardHandlers {
   onExport: () => void;
   onAsk: () => void;
   onRetryBudget: () => void;
+  onBudgetTopup: (increments: {
+    max_model_calls?: number;
+    max_tool_calls?: number;
+    max_repair_rounds?: number;
+    max_tokens?: number;
+  }) => void;
+  onStop: () => void;
   onNewTask: () => void;
 }
 
@@ -98,6 +106,16 @@ export function RunStatusCard({
   }
   if (run.status === "running") {
     return <RunningCard run={run} />;
+  }
+  if (run.status === "paused" && run.stopReason === "budget_topup") {
+    return (
+      <BudgetTopupCard
+        usage={run.usage}
+        busy={handlers.busy}
+        onTopup={handlers.onBudgetTopup}
+        onStop={handlers.onStop}
+      />
+    );
   }
   if (run.status === "paused") {
     return <PausedCard onResume={handlers.onResume} busy={handlers.busy} />;

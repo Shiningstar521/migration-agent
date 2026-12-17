@@ -67,7 +67,12 @@ const budgetTask = taskResponse(
     title: "报表模块 · 预算耗尽",
     source_path: "/home/demo/projects/report-service",
     acceptance_path: "/home/demo/contracts/report_contract.py",
-    budget: { ...DEFAULT_BUDGET, max_model_calls: 12 },
+    budget: {
+      ...DEFAULT_BUDGET,
+      max_model_calls: 12,
+      max_tokens: 200_000,
+      max_seconds: 600,
+    },
   },
   [{ status: "failed", stop_reason: "model_call_limit", error_code: "budget_exhausted" }],
 );

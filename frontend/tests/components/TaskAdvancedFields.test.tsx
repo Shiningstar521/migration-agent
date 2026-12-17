@@ -33,7 +33,7 @@ describe("TaskAdvancedFields budget presets", () => {
       />,
     );
 
-    await userEvent.setup().click(screen.getByRole("button", { name: "高预算" }));
+    await userEvent.setup().click(screen.getByRole("button", { name: /高预算/ }));
 
     const calls = onBudgetChange.mock.calls as [keyof Budget, string][];
     expect(calls).toHaveLength(9);

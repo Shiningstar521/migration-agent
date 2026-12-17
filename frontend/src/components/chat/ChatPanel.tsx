@@ -33,6 +33,12 @@ export interface ChatPanelProps {
   onPause: () => void;
   onResume: () => void;
   onCancel: () => void;
+  onBudgetTopup: (increments: {
+    max_model_calls?: number;
+    max_tool_calls?: number;
+    max_repair_rounds?: number;
+    max_tokens?: number;
+  }) => void;
   onRedeliver: () => void;
   onStart: (description: string) => Promise<boolean>;
   onOpenReview: () => void;
@@ -201,6 +207,8 @@ export function ChatPanel(props: ChatPanelProps) {
               onExport: props.onExport,
               onAsk: focusComposer,
               onRetryBudget: () => navigate(buildBudgetRetryPath(task.id, run.stopReason)),
+              onBudgetTopup: props.onBudgetTopup,
+              onStop: props.onCancel,
               onNewTask: () => navigate(`/app/tasks/new?from=${encodeURIComponent(task.id)}`),
             }}
           />

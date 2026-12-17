@@ -42,6 +42,7 @@ function props(overrides: Partial<ChatPanelProps> = {}): ChatPanelProps {
     onPause: vi.fn(),
     onResume: vi.fn(),
     onCancel: vi.fn(),
+    onBudgetTopup: vi.fn(),
     onRedeliver: vi.fn(),
     onStart: vi.fn(async () => true),
     onOpenReview: vi.fn(),

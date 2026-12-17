@@ -6,6 +6,7 @@ import {
   getPreflight,
   pauseRun,
   resumeRun,
+  topupBudget as topupBudgetRequest,
   startDraft as startDraftRequest,
   updateDraft,
 } from "../api/endpoints";
@@ -165,6 +166,26 @@ export function useTaskActions({
     });
   }, [errorPayload, exclusive, onTasksChanged, refreshRunById, run, setActionError]);
 
+  const topupBudget = useCallback(
+    (increments: { max_model_calls?: number; max_tool_calls?: number; max_repair_rounds?: number; max_tokens?: number; max_seconds?: number }) => {
+      if (!run) {
+        return;
+      }
+      void exclusive(async () => {
+        try {
+          await topupBudgetRequest(run.id, increments);
+        } catch (caught) {
+          setActionError(errorPayload(caught, "追加预算失败"));
+          await refreshRunById(run.id).catch(() => undefined);
+          return;
+        }
+        await refreshRunById(run.id).catch(() => undefined);
+        onTasksChanged?.();
+      });
+    },
+    [errorPayload, exclusive, onTasksChanged, refreshRunById, run, setActionError],
+  );
+
   const cancel = useCallback(() => {
     if (!run) {
       return;
@@ -239,6 +260,7 @@ export function useTaskActions({
     reject,
     pause,
     resume,
+    topupBudget,
     cancel,
     startDraft,
     clearActionError,

@@ -1,14 +1,16 @@
 import type { Budget, DraftPayload, Task } from "../api/types";
 
+// Default matches the "high" preset: evaluation showed a real repository needs
+// ~25 model calls and 25 repair rounds to succeed. -1 means unlimited.
 export const DEFAULT_BUDGET: Budget = {
-  max_model_calls: 12,
-  max_tool_calls: 30,
-  max_repair_rounds: 2,
-  max_tokens: 200_000,
-  max_seconds: 600,
-  max_execute_turns: 10,
+  max_model_calls: 40,
+  max_tool_calls: 80,
+  max_repair_rounds: 25,
+  max_tokens: 1_300_000,
+  max_seconds: 900,
+  max_execute_turns: 25,
   max_plan_attempts: 2,
-  max_tool_failures: 4,
+  max_tool_failures: 8,
   max_context_chars: 120_000,
   max_repeated_calls: 3,
 };
@@ -137,10 +139,10 @@ export function validateTaskFormNumbers(form: TaskFormValues): Record<string, st
   }
   const budget = form.budget;
   const integerRules: [keyof Budget, number, number, string][] = [
-    ["max_model_calls", 0, 1000, "模型调用上限需为 0–1000 的整数"],
-    ["max_tool_calls", 0, 5000, "工具调用上限需为 0–5000 的整数"],
-    ["max_repair_rounds", 0, 50, "修复轮数上限需为 0–50 的整数"],
-    ["max_tokens", 0, 20_000_000, "Token 上限需为 0–20000000 的整数"],
+    ["max_model_calls", -1, 1000, "模型调用上限需为 -1（不限）或 0–1000 的整数"],
+    ["max_tool_calls", -1, 5000, "工具调用上限需为 -1（不限）或 0–5000 的整数"],
+    ["max_repair_rounds", -1, 50, "修复轮数上限需为 -1（不限）或 0–50 的整数"],
+    ["max_tokens", -1, 20_000_000, "Token 上限需为 -1（不限）或 0–20000000 的整数"],
     ["max_execute_turns", 1, 1000, "执行轮数上限需为 1–1000 的整数"],
     ["max_plan_attempts", 1, 100, "计划尝试上限需为 1–100 的整数"],
     ["max_tool_failures", 1, 100, "工具失败上限需为 1–100 的整数"],

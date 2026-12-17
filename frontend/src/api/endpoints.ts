@@ -131,6 +131,13 @@ export async function resumeRun(runId: string): Promise<QueuedResponse> {
   return apiFetch<QueuedResponse>(`/runs/${idPart(runId)}/resume`, { method: "POST" });
 }
 
+export async function topupBudget(
+  runId: string,
+  increments: Partial<Record<"max_model_calls" | "max_tool_calls" | "max_repair_rounds" | "max_tokens" | "max_seconds", number>>,
+): Promise<QueuedResponse> {
+  return apiFetch<QueuedResponse>(`/runs/${idPart(runId)}/budget-topup`, jsonRequest("POST", increments));
+}
+
 export async function cancelRun(runId: string): Promise<CancelResponse> {
   return apiFetch<CancelResponse>(`/runs/${idPart(runId)}/cancel`, { method: "POST" });
 }
