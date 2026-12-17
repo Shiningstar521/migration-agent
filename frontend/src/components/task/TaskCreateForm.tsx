@@ -2,6 +2,7 @@ import { ChevronDown, Plus, Trash2 } from "lucide-react";
 
 import type { Budget } from "../../api/types";
 import type { RetryableBudgetField } from "../../lib/budgetRetry";
+import { cn } from "../../lib/cn";
 import type { TaskFormValues } from "../../lib/taskForm";
 import {
   Button,
@@ -85,7 +86,7 @@ export function TaskCreateForm({
               value={form.source}
               onChange={(event) => onChange("source", event.target.value)}
               placeholder="/path/to/repository…"
-              className={inputCls}
+              className={cn(inputCls, "min-w-0")}
             />
             <DirectoryPicker value={form.source} onSelect={(path) => onChange("source", path)} />
           </div>
@@ -101,7 +102,7 @@ export function TaskCreateForm({
               value={form.acceptance}
               onChange={(event) => onChange("acceptance", event.target.value)}
               placeholder="/path/to/test_contract.py…"
-              className={inputCls}
+              className={cn(inputCls, "min-w-0")}
             />
             <DirectoryPicker
               value={form.acceptance}
@@ -163,7 +164,7 @@ export function TaskCreateForm({
             value={form.targetProject}
             onChange={(event) => onChange("targetProject", event.target.value)}
             placeholder="/path/to/target-environment…"
-            className={inputCls}
+            className={cn(inputCls, "min-w-0")}
           />
           <DirectoryPicker
             value={form.targetProject}

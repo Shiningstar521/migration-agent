@@ -13,6 +13,8 @@ import type {
   ChatMessageListResponse,
   DirectoryBrowseResponse,
   DraftPayload,
+  NativePickPayload,
+  NativePickResolveResponse,
   EventListResponse,
   ModelSettings,
   ModelSettingsResponse,
@@ -182,6 +184,15 @@ export async function fetchArtifactText(runId: string, kind: string): Promise<st
 export async function browseDirectories(path?: string): Promise<DirectoryBrowseResponse> {
   const query = path ? `?path=${encodeURIComponent(path)}` : "";
   return apiFetch<DirectoryBrowseResponse>(`/fs/browse${query}`);
+}
+
+export async function resolveNativePick(
+  payload: NativePickPayload,
+): Promise<NativePickResolveResponse> {
+  return apiFetch<NativePickResolveResponse>(
+    "/fs/resolve-native",
+    jsonRequest("POST", payload),
+  );
 }
 
 export async function getModelSettings(): Promise<ModelSettings> {

@@ -1,12 +1,13 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { browseDirectories } from "../../src/api/endpoints";
+import { browseDirectories, resolveNativePick } from "../../src/api/endpoints";
 import { DirectoryPicker } from "../../src/components/task/DirectoryPicker";
 
 vi.mock("../../src/api/endpoints", () => ({
   browseDirectories: vi.fn(),
+  resolveNativePick: vi.fn(),
 }));
 
 const listing = (path: string) => ({
@@ -16,16 +17,21 @@ const listing = (path: string) => ({
   files: ["contract.py", "notes.txt"],
 });
 
-describe("DirectoryPicker", () => {
-  beforeEach(() => vi.mocked(browseDirectories).mockReset());
+const nativeInput = () => document.querySelector('input[aria-hidden="true"]') as HTMLInputElement;
 
-  it("picks the current directory in dir mode", async () => {
+describe("DirectoryPicker", () => {
+  beforeEach(() => {
+    vi.mocked(browseDirectories).mockReset();
+    vi.mocked(resolveNativePick).mockReset();
+  });
+
+  it("picks the current directory via manual browse", async () => {
     vi.mocked(browseDirectories).mockResolvedValue(listing("C:\\work\\repo"));
     const onSelect = vi.fn();
     const user = userEvent.setup();
     render(<DirectoryPicker value="C:\\work\\repo" onSelect={onSelect} />);
 
-    await user.click(screen.getByRole("button", { name: /浏览文件夹/ }));
+    await user.click(screen.getByRole("button", { name: "手动浏览" }));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "选择当前目录" })).toBeEnabled(),
     );
@@ -33,14 +39,14 @@ describe("DirectoryPicker", () => {
     expect(onSelect).toHaveBeenCalledWith("C:\\work\\repo");
   });
 
-  it("navigates into a child directory", async () => {
+  it("navigates into a child directory in manual browse", async () => {
     vi.mocked(browseDirectories)
       .mockResolvedValueOnce(listing("C:\\work"))
       .mockResolvedValueOnce(listing("C:\\work\\repo"));
     const user = userEvent.setup();
     render(<DirectoryPicker value="" onSelect={vi.fn()} />);
 
-    await user.click(screen.getByRole("button", { name: /浏览文件夹/ }));
+    await user.click(screen.getByRole("button", { name: "手动浏览" }));
     await waitFor(() => expect(screen.getByText("repo")).toBeInTheDocument());
     await user.click(screen.getByText("repo"));
     await waitFor(() =>
@@ -48,7 +54,7 @@ describe("DirectoryPicker", () => {
     );
   });
 
-  it("filters files by extension and selects a file path in file mode", async () => {
+  it("filters files by extension and selects a file path via manual browse", async () => {
     vi.mocked(browseDirectories).mockResolvedValue(listing("C:\\work\\acceptance"));
     const onSelect = vi.fn();
     const user = userEvent.setup();
@@ -61,10 +67,75 @@ describe("DirectoryPicker", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: /浏览文件/ }));
+    await user.click(screen.getByRole("button", { name: "手动浏览" }));
     await waitFor(() => expect(screen.getByText("contract.py")).toBeInTheDocument());
     expect(screen.queryByText("notes.txt")).not.toBeInTheDocument();
     await user.click(screen.getByText("contract.py"));
     expect(onSelect).toHaveBeenCalledWith("C:\\work\\acceptance\\contract.py");
+  });
+
+  it("resolves a native directory pick to the absolute path", async () => {
+    vi.mocked(resolveNativePick).mockResolvedValue({
+      path: "",
+      roots: [],
+      candidates: ["D:\\repos\\source"],
+    });
+    const onSelect = vi.fn();
+    render(<DirectoryPicker value="" onSelect={onSelect} />);
+
+    const file = new File(["x"], "pyproject.toml");
+    Object.defineProperty(file, "webkitRelativePath", {
+      value: "source/pyproject.toml",
+    });
+    fireEvent.change(nativeInput(), { target: { files: [file] } });
+
+    await waitFor(() => expect(onSelect).toHaveBeenCalledWith("D:\\repos\\source"));
+    expect(resolveNativePick).toHaveBeenCalledWith({
+      name: "source",
+      kind: "dir",
+      samples: ["pyproject.toml"],
+      file_size: null,
+    });
+  });
+
+  it("lists ambiguous native matches for the user to choose", async () => {
+    vi.mocked(resolveNativePick).mockResolvedValue({
+      path: "",
+      roots: [],
+      candidates: ["D:\\a\\source", "D:\\b\\source"],
+    });
+    const onSelect = vi.fn();
+    render(<DirectoryPicker value="" onSelect={onSelect} />);
+
+    const file = new File(["x"], "main.py");
+    Object.defineProperty(file, "webkitRelativePath", { value: "source/main.py" });
+    fireEvent.change(nativeInput(), { target: { files: [file] } });
+
+    const choice = await screen.findByTitle("D:\\b\\source");
+    await userEvent.setup().click(choice);
+    expect(onSelect).toHaveBeenCalledWith("D:\\b\\source");
+  });
+
+  it("resolves a native file pick by name and size", async () => {
+    vi.mocked(resolveNativePick).mockResolvedValue({
+      path: "",
+      roots: [],
+      candidates: ["D:\\repo\\test_contract.py"],
+    });
+    const onSelect = vi.fn();
+    render(<DirectoryPicker value="" onSelect={onSelect} mode="file" extensions={[".py"]} />);
+
+    const file = new File(["def test(): pass"], "test_contract.py");
+    fireEvent.change(nativeInput(), { target: { files: [file] } });
+
+    await waitFor(() =>
+      expect(onSelect).toHaveBeenCalledWith("D:\\repo\\test_contract.py"),
+    );
+    expect(resolveNativePick).toHaveBeenCalledWith({
+      name: "test_contract.py",
+      kind: "file",
+      samples: [],
+      file_size: file.size,
+    });
   });
 });

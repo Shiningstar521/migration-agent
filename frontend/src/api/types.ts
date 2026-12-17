@@ -430,3 +430,16 @@ export interface DirectoryBrowseResponse {
   directories: string[];
   files: string[];
 }
+
+export interface NativePickPayload {
+  name: string;
+  kind: "dir" | "file";
+  samples: string[];
+  file_size: number | null;
+}
+
+export interface NativePickResolveResponse {
+  path: string;
+  roots: string[];
+  candidates: string[];
+}
