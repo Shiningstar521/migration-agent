@@ -2,7 +2,7 @@
 
 当前已完成阶段 2 的可复现基线、阶段 3 的静态分析与上下文选择、阶段 4 的工具接口与 Docker 隔离执行、阶段 5 的模型客户端、工具协议、LangGraph 单任务流程和验收、阶段 6 的持久化与任务模型（interrupt、跨进程 AgentService/CLI、preflight 对账、FastAPI 契约层、Celery/Redis 调度、心跳租约、幂等恢复、对账重排、trace 入库、协作式取消与故障注入）、阶段 7 的 React/TypeScript 前端与端到端交互，以及阶段 8 的系统评测、部署与展示：扩充固定任务集（3 个构造 fixture + 1 个固定提交历史仓库）、对比直接升级/规则转换工具/一次性模型方案/完整 Agent 的重复实验、真实 PostgreSQL + Redis + Celery + API + 前端业务流验收、备份恢复校验与演示材料。在此之上，已按 `全量改版实施方案`（v1.6）完成 P0–P3 全量改版：模型设置、任务草稿与标题、暂停/继续、对话 Agent、审查汇总接口，以及基于页面原型重建的新前端（原型目录已在改版完成后移除，保留在 Git 历史）（Landing、工作区、模型设置、三栏任务对话页、事件栏、结果审查覆盖层/全页、窄屏抽屉、真实 API/SSE 接入），并补充单元测试、Playwright E2E、375/768/1024/1280/1440 视觉截图与文档。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，更新日期为 2026-12-17。
 
-后端测试：不带数据库/Redis 环境变量 **357 passed, 19 skipped**；带 `.env`（PostgreSQL + Redis 集成）**374 passed, 2 skipped**。前端单测 **31 files / 166 tests passed**，Playwright E2E **24 passed**。Alembic 已应用到 `0006_chat_messages`，`alembic check` 无待生成操作。阶段 8 评测结果、失败分类、部署与备份恢复验证见 `docs/阶段8/`。
+后端测试：不带数据库/Redis 环境变量 **357 passed, 19 skipped**；带 `.env`（PostgreSQL + Redis 集成）**374 passed, 2 skipped**。前端单测 **32 files / 169 tests passed**，Playwright E2E **24 passed**。Alembic 已应用到 `0006_chat_messages`，`alembic check` 无待生成操作。阶段 8 评测结果、失败分类、部署与备份恢复验证见 `docs/阶段8/`。
 
 本项目目标是交付一个具备完整使用流程、可验证工程能力和可复现实验结果的应用。
 
@@ -200,7 +200,7 @@ uv run --locked --env-file .env migration-agent agent resume <run_id>
 ```powershell
 npm run lint        # oxlint（exit 0；存在少量非阻塞风格 warning）
 npm run typecheck   # tsc --noEmit
-npm run test        # Vitest：31 files / 166 tests passed
+npm run test        # Vitest：32 files / 169 tests passed
 npm run build       # tsc --noEmit && vite build（本地打包 Monaco，有 >500kB chunk 提示）
 npm run test:e2e    # Playwright：24 passed（flows / controls / resilience / theme / visual）
 ```
