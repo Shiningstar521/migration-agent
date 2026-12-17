@@ -17,6 +17,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
 
 from migration_agent.agent.budget import AgentBudget, BudgetTracker
+from migration_agent.agent.control import RunStopped
 from migration_agent.agent.graph import (
     SYSTEM_PROMPT,
     AgentDependencies,
@@ -541,6 +542,27 @@ def run_agent(
             "usage": budget.snapshot(),
             "source_unchanged": source_unchanged,
             "error": final.get("error"),
+            "finished_at": datetime.now(UTC).isoformat(),
+        }
+    except RunStopped as stopped:
+        # The graph interrupts (rather than returning a terminal status) when a
+        # budget is exhausted, so its checkpoint stays resumable. For the CLI /
+        # evaluation path, project that interrupt back to the classic result.
+        detail = getattr(stopped, "detail", None) or stopped.reason
+        trace.record("budget_stop", reason=detail)
+        summary = {
+            "schema_version": 1,
+            "status": "budget_exhausted",
+            "stop_reason": detail,
+            "thread_id": run_thread_id,
+            "start_checkpoint": initial_checkpoint,
+            "task_directory": str(task_directory),
+            "repository": str(repository),
+            "source": str(source),
+            "diff": patch,
+            "usage": budget.snapshot(),
+            "source_unchanged": source_is_unchanged(),
+            "error": None,
             "finished_at": datetime.now(UTC).isoformat(),
         }
     except ModelError as error:

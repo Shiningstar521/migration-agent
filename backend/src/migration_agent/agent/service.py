@@ -321,6 +321,7 @@ class AgentService:
                 budget,
                 stopped.reason,
                 guard=guard,
+                detail=stopped.detail,
             )
         except Exception as error:
             return self._handle_claimed_error(
@@ -783,6 +784,7 @@ class AgentService:
                 budget,
                 stopped.reason,
                 guard=guard,
+                detail=stopped.detail,
             )
         except Exception as error:
             return self._handle_claimed_error(
@@ -1045,14 +1047,18 @@ class AgentService:
         reason: str,
         *,
         guard: LeaseHeartbeat | None = None,
+        detail: str | None = None,
     ) -> dict[str, Any]:
         if reason == "lease_lost":
             return self._lease_lost_result(run)
+        pause_reason = reason
+        if reason == "budget_topup" and detail:
+            pause_reason = f"budget_topup:{detail}"
         try:
             current = self.repository.get_run(run.id)
         except Exception:
             current = run
-        if reason in {"paused", "budget_topup"}:
+        if pause_reason in {"paused"} or pause_reason.startswith("budget_topup"):
             if snapshot is None:
                 snapshot_path = artifacts_dir / "initial-snapshot.json"
                 if snapshot_path.is_file():
@@ -1088,11 +1094,11 @@ class AgentService:
                 usage=usage,
                 source_unchanged=source_unchanged,
                 result_checkpoint=result_checkpoint,
-                stop_reason=reason,
+                stop_reason=pause_reason,
             )
             if paused_run is None:
                 return self._lease_lost_result(run)
-            final = {"status": "paused", "stop_reason": reason}
+            final = {"status": "paused", "stop_reason": pause_reason}
             return self._write_summary(
                 task,
                 paused_run,
@@ -1107,7 +1113,7 @@ class AgentService:
                 final,
                 source_fingerprint_path,
                 status_override="paused",
-                stop_reason_override=reason,
+                stop_reason_override=pause_reason,
                 precomputed_diff=(changed_files, patch),
                 precomputed_source_unchanged=source_unchanged,
             )

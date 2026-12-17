@@ -175,6 +175,7 @@ class BudgetTopupRequest(BaseModel):
     max_tool_calls: int = Field(default=0, ge=0, le=5_000)
     max_repair_rounds: int = Field(default=0, ge=0, le=50)
     max_tokens: int = Field(default=0, ge=0, le=20_000_000)
+    max_execute_turns: int = Field(default=0, ge=0, le=1_000)
     max_seconds: float = Field(default=0, ge=0, le=7_200)
 
 

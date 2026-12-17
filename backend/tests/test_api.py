@@ -1347,7 +1347,7 @@ def test_budget_topup_resumes_paused_run(api_factory, monkeypatch) -> None:
 
 
 def test_plan_budget_exhaustion_pauses_with_topup_reason(api_factory) -> None:
-    """Budget exhaustion during planning pauses the run (not a terminal failure)."""
+    """Budget exhaustion pauses with the real reason attached to stop_reason."""
     harness = api_factory([_plan_reply()])
     started = harness.start(budget={"max_model_calls": 0})
     result = harness.execute_start(started["run_id"])
@@ -1355,7 +1355,40 @@ def test_plan_budget_exhaustion_pauses_with_topup_reason(api_factory) -> None:
     assert result["status"] == "paused"
     run = harness.repository.get_run(started["run_id"])
     assert run.status == "paused"
-    assert run.stop_reason == "budget_topup"
+    assert run.stop_reason.startswith("budget_topup")
+    assert "model_call_limit" in run.stop_reason
+
+
+def test_execute_budget_topup_resumes_and_runs_model_again(api_factory, monkeypatch) -> None:
+    """Regression: a budget pause during execution must resume real work.
+
+    Previously graph stored a terminal ``budget_exhausted`` checkpoint, so every
+    topup re-paused instantly with zero new model calls (an endless topup loop).
+    """
+    monkeypatch.setattr(
+        service_module,
+        "resolve_model_config",
+        lambda repository=None: SimpleNamespace(configured=True),
+    )
+    # plan(1) + first execute call(2), then the next call is over budget.
+    harness = api_factory([_plan_reply(), _patch_reply(), _done_reply()])
+    started = harness.start(budget={"max_model_calls": 2, "max_tokens": 100_000})
+    run_id = started["run_id"]
+    harness.execute_start(run_id)
+    harness.client.post(f"/runs/{run_id}/confirm", json={"approved": True})
+
+    result = harness.execute_resume(run_id)
+    assert result["status"] == "paused"
+    assert len(harness.model.requests) == 2
+    assert "model_call_limit" in str(harness.repository.get_run(run_id).stop_reason)
+
+    topup = harness.client.post(f"/runs/{run_id}/budget-topup", json={"max_model_calls": 5})
+    assert topup.status_code == 202, topup.text
+    resumed = harness.execute_resume(run_id)
+
+    # The number of model calls must grow after the topup.
+    assert len(harness.model.requests) > 2
+    assert resumed["status"] == "success", resumed
 
 
 def test_budget_topup_rejects_non_budget_paused_run(api_factory) -> None:

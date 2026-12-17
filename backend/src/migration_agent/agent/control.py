@@ -11,10 +11,11 @@ class RunStopped(RuntimeError):
 
     code = "run_stopped"
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, detail: str | None = None) -> None:
         super().__init__(f"run stopped: {reason}")
         self.reason = reason
         self.code = reason
+        self.detail = detail
 
 
 DB_RETRYABLE_ERRORS = (

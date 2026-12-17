@@ -406,7 +406,7 @@ def topup_budget(
 ) -> QueuedResponse:
     """Raise a budget-paused run's limits and resume it from its checkpoint."""
     run = service.repository.get_run(run_id)
-    if run.status != "paused" or run.stop_reason != "budget_topup":
+    if run.status != "paused" or not str(run.stop_reason or "").startswith("budget_topup"):
         raise ApiError(409, "run_not_budget_paused", "run is not paused for a budget topup")
     increments = {key: value for key, value in request.model_dump().items() if value > 0}
     if not increments:

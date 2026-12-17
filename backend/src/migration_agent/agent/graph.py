@@ -292,11 +292,9 @@ def build_graph(
             stop = deps.budget.check_model_call()
             if stop is not None:
                 deps.trace.record("budget_stop", node="plan", reason=stop)
-                return {
-                    "messages": messages,
-                    "status": "budget_exhausted",
-                    "stop_reason": stop,
-                }
+                # Interrupt instead of returning a terminal status: the graph
+                # checkpoint then stays resumable for a budget topup.
+                raise RunStopped("budget_topup", detail=stop)
             request_messages, omitted, over_limit = _shrink_messages(
                 messages + [{"role": "user", "content": PLAN_INSTRUCTION}],
                 deps.budget.budget.max_context_chars,
@@ -490,14 +488,7 @@ def build_graph(
             stop = deps.budget.check_model_call()
             if stop is not None:
                 deps.trace.record("budget_stop", node="execute", reason=stop)
-                return {
-                    "messages": messages,
-                    "status": "budget_exhausted",
-                    "stop_reason": stop,
-                    "tool_failures": tool_failures,
-                    "repeated_call_signature": repeated_signature,
-                    "repeated_call_count": repeated_count,
-                }
+                raise RunStopped("budget_topup", detail=stop)
             request_messages, omitted, over_limit = _shrink_messages(
                 messages, deps.budget.budget.max_context_chars
             )
@@ -589,14 +580,7 @@ def build_graph(
                                 f"Tool budget stopped the run: {stop}",
                             )
                         )
-                    return {
-                        "messages": messages,
-                        "status": "budget_exhausted",
-                        "stop_reason": stop,
-                        "tool_failures": tool_failures,
-                        "repeated_call_signature": repeated_signature,
-                        "repeated_call_count": repeated_count,
-                    }
+                    raise RunStopped("budget_topup", detail=stop)
                 signature = _call_signature(call.name, call.arguments)
                 # Read-only tools are the realistic loop source; mutating tools are
                 # left to the tool-failure budget so patch retries still work.
