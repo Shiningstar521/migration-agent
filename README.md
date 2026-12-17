@@ -1,6 +1,6 @@
 # 面向 Python 仓库的依赖升级与迁移 Agent 平台
 
-当前已完成阶段 2 的可复现基线、阶段 3 的静态分析与上下文选择、阶段 4 的工具接口与 Docker 隔离执行、阶段 5 的模型客户端、工具协议、LangGraph 单任务流程和验收、阶段 6 的持久化与任务模型（interrupt、跨进程 AgentService/CLI、preflight 对账、FastAPI 契约层、Celery/Redis 调度、心跳租约、幂等恢复、对账重排、trace 入库、协作式取消与故障注入）、阶段 7 的 React/TypeScript 前端与端到端交互，以及阶段 8 的系统评测、部署与展示：扩充固定任务集（3 个构造 fixture + 1 个固定提交历史仓库）、对比直接升级/规则转换工具/一次性模型方案/完整 Agent 的重复实验、真实 PostgreSQL + Redis + Celery + API + 前端业务流验收、备份恢复校验与演示材料。在此之上，已按 `全量改版实施方案`（v1.6）完成 P0–P3 全量改版：模型设置、任务草稿与标题、暂停/继续、对话 Agent、审查汇总接口，以及基于页面原型重建的新前端（原型目录已在改版完成后移除，保留在 Git 历史）（Landing、工作区、模型设置、三栏任务对话页、事件栏、结果审查覆盖层/全页、窄屏抽屉、真实 API/SSE 接入），并补充单元测试、Playwright E2E、375/768/1024/1280/1440 视觉截图与文档。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，更新日期为 2026-12-17。
+当前已完成阶段 2 的可复现基线、阶段 3 的静态分析与上下文选择、阶段 4 的工具接口与 Docker 隔离执行、阶段 5 的模型客户端、工具协议、LangGraph 单任务流程和验收、阶段 6 的持久化与任务模型（interrupt、跨进程 AgentService/CLI、preflight 对账、FastAPI 契约层、Celery/Redis 调度、心跳租约、幂等恢复、对账重排、trace 入库、协作式取消与故障注入）、阶段 7 的 React/TypeScript 前端与端到端交互，以及阶段 8 的系统评测、部署与展示：扩充固定任务集（3 个构造 fixture + 1 个固定提交历史仓库）、对比直接升级/规则转换工具/一次性模型方案/完整 Agent 的重复实验、真实 PostgreSQL + Redis + Celery + API + 前端业务流验收、备份恢复校验与演示材料。在此之上，已按全量改版实施方案（v1.6）完成 P0–P3 全量改版：模型设置、任务草稿与标题、暂停/继续、对话 Agent、审查汇总接口，以及基于页面原型重建的新前端（原型目录已在改版完成后移除，保留在 Git 历史）（Landing、工作区、模型设置、三栏任务对话页、事件栏、结果审查覆盖层/全页、窄屏抽屉、真实 API/SSE 接入），并补充单元测试、Playwright E2E、375/768/1024/1280/1440 视觉截图与文档。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，更新日期为 2026-12-17。
 
 后端测试：不带数据库/Redis 环境变量 **406 passed, 19 skipped**（2026-12-17 全量运行结果，以 CI 为准）；带 `.env`（PostgreSQL + Redis 集成）**396 passed, 2 skipped**（历史记录，来源待确认，本轮未复跑，以 CI 为准）。前端单测 **41 files / 227 tests passed**（2026-12-17 全量运行结果，以 CI 为准），Playwright E2E 共 24 条，**24 passed**（2026-12-17 复跑，flow 8 已通过，以 CI 为准）。Alembic 已应用到 `0006_chat_messages`，`alembic check` 无待生成操作。阶段 8 评测结果、失败分类、部署与备份恢复验证见 `docs/阶段8/`。
 
@@ -14,7 +14,6 @@
 - [阶段 8 部署与运维](docs/阶段8/部署与运维.md)记录本机真实部署拓扑、启动步骤、部署验收、PostgreSQL 备份恢复流程与本机备份校验、回归结果和发布前检查；结构化部署记录见[部署验收结果](docs/阶段8/部署验收结果.json)。
 - [阶段 8 演示操作脚本](docs/阶段8/演示操作脚本.md)提供页面主流程、人工确认、结果审查/导出、预算耗尽与收尾检查的操作脚本。
 - [前端改版说明](docs/改版说明/全量改版说明.md)记录基于页面原型重建的前端：路由（含旧路由重定向、`?run=`、`?review=1`）、响应式断点与抽屉布局、设计 token、事件标签表、SSE/动作锁/对话流实现、E2E 清单与 375/768/1024/1280/1440 截图清单（截图见 `docs/改版说明/截图/`）。
-- 全量改版实施方案记录 P0–P3 的设计依据与文末“实施记录与偏差”；配套页面原型已在改版完成后移除，仅保留在 Git 历史。
 - [阶段 7 前端与端到端交互](docs/阶段7/前端与端到端交互.md)保留改版前阶段 7 的前端验收记录；当前前端以 `docs/改版说明/全量改版说明.md` 为准。
 - [阶段 6 持久化、任务模型与 interrupt](docs/阶段6/持久化与任务模型.md)记录任务、运行、事件和产物表、状态机、事务性仓储、租约、Alembic 迁移、LangGraph interrupt、checkpointer、2B 恢复持久化、2C 跨进程 AgentService/CLI、2D `preflight_resume` 对账、第 3～4 步的 Celery/Redis、心跳恢复、trace 入库、协作式取消、6.5 故障注入验收，以及 SSE 事件流、`POST /runs/{run_id}/resume` 与 API 加固。
 - [故障注入验收结果](docs/阶段6/故障注入验收结果.json)记录三类中断点的真实 worker 进程实验、恢复动作、DB/图/工作区/产物一致性与重复投递结果；脱敏日志与验收摘要见[故障注入证据](docs/阶段6/故障注入证据/README.md)。
@@ -60,7 +59,6 @@
   docs/             阶段文档与截图
   README.md
   CLAUDE.md
-               全量改版实施方案（设计依据与实施偏差记录）
 ```
 
 ### 1. 后端依赖与数据库
@@ -210,3 +208,7 @@ npm run test:e2e    # Playwright：24 条；24 passed（2026-12-17 复跑，flow
 E2E 使用系统 Chrome/Edge（`PLAYWRIGHT_BROWSER_PATH` 可覆盖，不下载 Playwright Chromium）；`playwright.config.ts` 自动启动确定性后端 `backend/scripts/frontend_e2e_server.py`（端口 8765，SQLite + InMemorySaver + 脚本化模型 + 真实 host 验收）和 Vite（端口 5173，`VITE_API_TARGET=http://127.0.0.1:8765`）。截图验收可用 `CAPTURE_SCREENSHOTS=1 npx playwright test e2e/visual.spec.ts` 重新生成到 `docs/改版说明/截图/`。完整前端说明见 `frontend/README.md` 与 `docs/改版说明/全量改版说明.md`。
 
 项目源码、测试、依赖锁文件和阶段文档纳入 Git 版本管理；虚拟环境、缓存、运行产物和本地配置由 `.gitignore` 排除。`inspect-repo` 可以检查已有提交的本地仓库，详细用法见阶段 2 文档。
+
+## License
+
+[MIT](LICENSE) © 2026 Shiningstar
