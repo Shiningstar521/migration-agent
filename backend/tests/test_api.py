@@ -328,6 +328,19 @@ def test_worker_execute_start_pauses_at_confirmation(api_factory) -> None:
     assert len(harness.model.requests) == 1
 
 
+def test_status_reports_live_usage_during_run(api_factory) -> None:
+    """Usage in status is aggregated from events so it updates while running."""
+    harness = api_factory([_plan_reply(), _patch_reply(), _done_reply()])
+    started = harness.start()
+    harness.execute_start(started["run_id"])  # stops at confirmation, 1 model call
+
+    status = harness.client.get(f"/runs/{started['run_id']}/status").json()
+
+    assert status["run"]["usage"]["model_calls"] == 1
+    assert status["run"]["usage"]["total_tokens"] == 7
+    assert status["run"]["usage"]["limits"]["max_model_calls"] == 10
+
+
 def test_task_run_and_terminal_preflight_views(api_factory) -> None:
     harness = api_factory([_plan_reply(), _patch_reply(), _done_reply()])
     started = harness.start()

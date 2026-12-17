@@ -1665,6 +1665,54 @@ class AgentService:
 
     # ------------------------------------------------------------------ status
 
+    @staticmethod
+    def _live_usage(run, events: list) -> dict[str, Any]:
+        """Aggregate usage from projected events so running progress is current.
+
+        ``run.usage`` is only persisted at terminal/pause transitions, while
+        model_response/tool_call events are written after every call. Summing
+        those events gives the frontend an up-to-date counter during execution.
+        """
+        stored = dict(run.usage or {})
+        limits = dict(stored.get("limits") or {})
+        model_calls = 0
+        tool_calls = 0
+        prompt_tokens = 0
+        completion_tokens = 0
+        total_tokens = 0
+        saw_model = False
+        for event in events:
+            # list_events is task-scoped; a retried task has multiple runs whose
+            # counters must not be mixed together.
+            if str(getattr(event, "run_id", "") or "") != str(run.id):
+                continue
+            payload = event.payload if isinstance(event.payload, dict) else {}
+            if event.type == "model_response":
+                usage = payload.get("usage")
+                if not isinstance(usage, dict):
+                    continue
+                saw_model = True
+                model_calls += 1
+                prompt_tokens += int(usage.get("prompt_tokens") or 0)
+                completion_tokens += int(usage.get("completion_tokens") or 0)
+                total_tokens += int(usage.get("total_tokens") or 0)
+            elif event.type == "tool_call":
+                tool_calls += 1
+        if not saw_model:
+            return stored
+        # Keep the terminal snapshot when it is more advanced than projections.
+        if int(stored.get("model_calls") or 0) > model_calls:
+            return stored
+        return {
+            "model_calls": model_calls,
+            "tool_calls": tool_calls,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+            "elapsed_seconds": stored.get("elapsed_seconds", 0.0),
+            "limits": limits,
+        }
+
     def status(
         self,
         run_id,
@@ -1675,6 +1723,7 @@ class AgentService:
         task = self.repository.get_task(run.task_id)
         events = self.repository.list_events(task_id=task.id, limit=1_000)
         artifacts = self.repository.list_artifacts(run.id)
+        usage = self._live_usage(run, events)
         payload = {
             "run": {
                 "id": str(run.id),
@@ -1689,7 +1738,7 @@ class AgentService:
                 "plan": run.plan,
                 "confirmation": run.confirmation,
                 "confirmed_at": self._iso(run.confirmed_at),
-                "usage": run.usage,
+                "usage": usage,
                 "recovery_attempts": run.recovery_attempts,
                 "recovery_not_before": self._iso(run.recovery_not_before),
                 "pause_requested": bool(run.pause_requested),
