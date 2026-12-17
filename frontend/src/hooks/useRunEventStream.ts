@@ -49,10 +49,17 @@ export function useRunEventStream({
       initialAfterId: cursorRef.current,
       signal: controller.signal,
       onEvent: (raw: EventModel) => {
+        if (controller.signal.aborted) {
+          return;
+        }
         cursorRef.current = Math.max(cursorRef.current, raw.id);
         onEventRef.current(mapEvent(raw));
       },
-      onStatus: () => onClosedRef.current?.(),
+      onStatus: () => {
+        if (!controller.signal.aborted) {
+          onClosedRef.current?.();
+        }
+      },
       getRunStatus: async () => {
         const run = await getRun(runId);
         return { status: run.status };

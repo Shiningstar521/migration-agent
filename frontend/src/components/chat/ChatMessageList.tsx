@@ -76,7 +76,7 @@ export function ChatMessageList({
     } else if (!loadingEarlier) {
       pendingPrependRef.current = null;
     }
-  }, [loadingEarlier, messages.length]);
+  }, [hasMore, loadingEarlier, messages.length]);
 
   const requestEarlier = () => {
     const el = scrollRef.current;

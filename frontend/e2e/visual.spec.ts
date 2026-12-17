@@ -90,3 +90,41 @@ test("visual acceptance at 375/768/1024/1280/1440 has no overflow or console err
   expect(consoleErrors).toEqual([]);
   expect(badResponses).toEqual([]);
 });
+
+test("dark theme screenshots at 1280/1440 have no overflow or console errors", async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on("pageerror", (error) => consoleErrors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      consoleErrors.push(message.text());
+    }
+  });
+
+  const { taskId, runId } = await createAndCompleteTask(page, "E2E 深色主题验收");
+  await page.evaluate(() => window.localStorage.setItem("ma.theme", "dark"));
+
+  for (const width of [1280, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+
+    await page.goto("/");
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    await expectNoHorizontalOverflow(page);
+    await snap(page, "landing-dark", width);
+
+    await page.goto("/app");
+    await expectNoHorizontalOverflow(page);
+    await snap(page, "welcome-dark", width);
+
+    await page.goto(`/app/tasks/${taskId}?run=${runId}`);
+    await expect(page.getByText("任务已完成")).toBeVisible({ timeout: 30_000 });
+    await expectNoHorizontalOverflow(page);
+    await snap(page, "task-workspace-dark", width);
+
+    await page.goto(`/app/tasks/${taskId}/review?run=${runId}`);
+    await expect(page.locator(".monaco-diff-editor")).toBeVisible({ timeout: 30_000 });
+    await expectNoHorizontalOverflow(page);
+    await snap(page, "review-dark", width);
+  }
+
+  expect(consoleErrors).toEqual([]);
+});

@@ -12,6 +12,7 @@ import type { TaskSummary } from "../../api/types";
 import { cn } from "../../lib/cn";
 import { LogoMark } from "./Logo";
 import { SidebarTaskItem } from "./SidebarTaskItem";
+import { ThemeMenu } from "./ThemeMenu";
 
 export interface SidebarProps {
   tasks: TaskSummary[];
@@ -183,6 +184,7 @@ export function Sidebar({
             </span>
           )}
         </button>
+        <ThemeMenu variant="row" collapsed={dense} />
       </div>
     </aside>
   );

@@ -120,6 +120,30 @@ describe("consumeRunEventStream", () => {
     expect(sleep).not.toHaveBeenCalled();
   });
 
+  it("does not emit replayed events after the signal is aborted", async () => {
+    const controller = new AbortController();
+    const fetchEvents = vi.fn(async () => {
+      controller.abort();
+      return [eventModel(1)];
+    });
+    const fetchImpl = vi.fn();
+    const getRunStatus = vi.fn();
+    const events: number[] = [];
+    await consumeRunEventStream({
+      runId: "run-1",
+      initialAfterId: 0,
+      signal: controller.signal,
+      onEvent: (event) => events.push(event.id),
+      getRunStatus,
+      fetchEvents,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      sleep: async () => undefined,
+    });
+    expect(events).toEqual([]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(getRunStatus).not.toHaveBeenCalled();
+  });
+
   it("retries after a stream error and reports errors to onError", async () => {
     let streamCount = 0;
     const fetchImpl = vi.fn(async () => {

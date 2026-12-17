@@ -26,11 +26,18 @@ interface FixtureCase {
 const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as { cases: FixtureCase[] };
 
 describe("diff stats fixture (shared with backend)", () => {
-  it("has 7 cases and frontend stats match every expected entry", () => {
-    expect(fixture.cases).toHaveLength(7);
+  it("has 8 cases and frontend stats match every expected entry", () => {
+    expect(fixture.cases).toHaveLength(8);
     for (const item of fixture.cases) {
       expect(parseDiffStats(item.diff), item.name).toEqual(item.expected);
     }
+  });
+
+  it("unquotes git-quoted unicode paths into sections", () => {
+    const quoted = fixture.cases.find((item) => item.name === "git_quoted_unicode_path")!;
+    const sections = splitUnifiedDiff(quoted.diff);
+    expect(sections).toHaveLength(1);
+    expect(sections[0].path).toBe("sample_app/中文 文件.py");
   });
 
   it("splits renamed and binary files into sections", () => {

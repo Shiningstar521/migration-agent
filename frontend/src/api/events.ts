@@ -151,7 +151,7 @@ export async function consumeRunEventStream(options: RunEventStreamOptions): Pro
   let backoff = INITIAL_BACKOFF_MS;
 
   const emit = (event: EventModel) => {
-    if (event.id <= cursor || seen.has(event.id)) {
+    if (signal.aborted || event.id <= cursor || seen.has(event.id)) {
       return;
     }
     seen.add(event.id);
@@ -162,6 +162,9 @@ export async function consumeRunEventStream(options: RunEventStreamOptions): Pro
   while (!signal.aborted) {
     try {
       const missed = await fetchEvents(cursor);
+      if (signal.aborted) {
+        return;
+      }
       for (const event of [...missed].sort((a, b) => a.id - b.id)) {
         emit(event);
       }
@@ -206,7 +209,7 @@ export async function consumeRunEventStream(options: RunEventStreamOptions): Pro
             }
           }
           buffer += decoder.decode();
-          if (buffer.trim()) {
+          if (!signal.aborted && buffer.trim()) {
             const tail = parseSseBuffer(`${buffer}\n\n`);
             for (const frame of tail.frames) {
               const event = parseEventFrame(frame);
@@ -230,6 +233,9 @@ export async function consumeRunEventStream(options: RunEventStreamOptions): Pro
     }
     try {
       const run = await getRunStatus();
+      if (signal.aborted) {
+        return;
+      }
       onStatus?.();
       if (isStreamTerminal(run.status)) {
         return;

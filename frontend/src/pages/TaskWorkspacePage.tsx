@@ -24,7 +24,6 @@ export function TaskWorkspacePage() {
   const { openSidebar, refreshTasks } = useWorkspaceChrome();
   const isNarrow = useMediaQuery("(max-width: 1023px)");
   const [eventsOpen, setEventsOpen] = useState(false);
-  const [exportError, setExportError] = useState<string | null>(null);
   const id = taskId ?? "";
   const runQuery = searchParams.get("run");
   const reviewOpen = searchParams.get("review") === "1";
@@ -60,6 +59,13 @@ export function TaskWorkspacePage() {
   const status = run?.status ?? task?.status ?? "pending";
   const blockedNotice =
     (location.state as { editBlockedNotice?: string } | null)?.editBlockedNotice ?? null;
+  const exportScopeKey = `${id}:${reviewRunId ?? ""}`;
+  const [exportErrorState, setExportErrorState] = useState<{
+    scope: string;
+    message: string;
+  } | null>(null);
+  const exportError =
+    exportErrorState && exportErrorState.scope === exportScopeKey ? exportErrorState.message : null;
 
   useEffect(() => {
     if (isNarrow && reviewOpen && task && reviewRunId) {
@@ -92,11 +98,14 @@ export function TaskWorkspacePage() {
     if (!reviewRunId) {
       return;
     }
-    setExportError(null);
+    setExportErrorState(null);
     try {
       await downloadArtifact(reviewRunId, "diff", "agent.diff");
     } catch (caught) {
-      setExportError(errorMessage(caught, "导出补丁失败"));
+      setExportErrorState({
+        scope: exportScopeKey,
+        message: errorMessage(caught, "导出补丁失败"),
+      });
     }
   };
 
@@ -126,7 +135,7 @@ export function TaskWorkspacePage() {
         </Alert>
         <Link
           to="/app"
-          className="mt-2 rounded-xl bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover"
+          className="mt-2 rounded-xl bg-accent px-4 py-2 text-sm font-medium text-bg transition-colors hover:bg-accent-hover"
         >
           返回工作区
         </Link>
@@ -141,7 +150,7 @@ export function TaskWorkspacePage() {
         <p className="text-sm text-ink2">这个任务可能已被删除，或者链接有误。</p>
         <Link
           to="/app"
-          className="mt-2 rounded-xl bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover"
+          className="mt-2 rounded-xl bg-accent px-4 py-2 text-sm font-medium text-bg transition-colors hover:bg-accent-hover"
         >
           返回工作区
         </Link>

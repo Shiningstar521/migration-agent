@@ -110,7 +110,14 @@ export function TaskCreateForm({
             className={inputCls}
           />
         </Field>
-        <Field label="验证模式">
+        <Field
+          label="验证模式"
+          hint={
+            form.validationMode === "docker"
+              ? "需要本机已安装 Docker，并提前构建验收镜像。"
+              : "使用本机 uv 与目标环境执行独立验收。"
+          }
+        >
           <div className="relative">
             <select
               value={form.validationMode}
@@ -128,7 +135,16 @@ export function TaskCreateForm({
         </Field>
       </div>
 
-      <Field label="目标环境路径（可选）">
+      <Field
+        label={form.validationMode === "host" ? "目标环境路径" : "目标环境路径（可选）"}
+        required={form.validationMode === "host"}
+        error={errors.targetProject}
+        hint={
+          form.validationMode === "host"
+            ? "host 模式必填：已安装目标版本依赖的 Python 项目目录（含 pyproject.toml / uv.lock）。"
+            : "docker 模式可留空，使用验收镜像内的 Python 环境。"
+        }
+      >
         <input
           value={form.targetProject}
           onChange={(event) => onChange("targetProject", event.target.value)}

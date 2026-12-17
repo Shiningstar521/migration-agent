@@ -191,6 +191,48 @@ describe("TaskWorkspacePage", () => {
     expect(await screen.findByText("运行排队中…")).toBeInTheDocument();
   });
 
+  it("appends a supplementary note without replacing the existing description", async () => {
+    const draft = setupTask({ status: "pending", description: "原有说明" }, []);
+    const queued = taskResponse(
+      { id: "t1", status: "queued" },
+      [{ id: "r2", status: "queued" }],
+    );
+    vi.mocked(getTask).mockResolvedValueOnce(draft).mockResolvedValueOnce(queued);
+    vi.mocked(getRun).mockResolvedValue(queued.runs[0]);
+    const user = userEvent.setup();
+    renderWorkspace();
+    expect(await screen.findByText("原有说明")).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText(/补充任务说明/), "补充说明");
+    await user.click(screen.getByRole("button", { name: /开始任务/ }));
+    await waitFor(() =>
+      expect(updateDraft).toHaveBeenCalledWith("t1", {
+        description: "原有说明\n\n补充说明",
+      }),
+    );
+    expect(startDraft).toHaveBeenCalledWith("t1");
+    expect(await screen.findByText("运行排队中…")).toBeInTheDocument();
+  });
+
+  it("shows the backend validation environment reason when starting a draft fails", async () => {
+    setupTask({ status: "pending" }, []);
+    vi.mocked(startDraft).mockRejectedValue(
+      new ApiClientError(
+        409,
+        "validation_environment_unavailable",
+        "Docker image 'migration-agent-runner:py312' is not available locally",
+      ),
+    );
+    const user = userEvent.setup();
+    renderWorkspace();
+    await user.click(await screen.findByRole("button", { name: /开始任务/ }));
+    expect(
+      await screen.findByText(
+        "验证环境不可用：Docker image 'migration-agent-runner:py312' is not available locally",
+      ),
+    ).toBeInTheDocument();
+    expect(startDraft).toHaveBeenCalledWith("t1");
+  });
+
   it("shows the task-level model override in the composer badge", async () => {
     setupTask(
       {

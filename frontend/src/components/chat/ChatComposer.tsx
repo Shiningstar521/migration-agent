@@ -90,7 +90,11 @@ export function ChatComposer({
     if (action.kind === "new") {
       if (run) {
         const isBudget = run.errorCode === "budget_exhausted";
-        navigate(isBudget ? buildBudgetRetryPath(task.id, run.stopReason) : "/app/tasks/new");
+        navigate(
+          isBudget
+            ? buildBudgetRetryPath(task.id, run.stopReason)
+            : `/app/tasks/new?from=${encodeURIComponent(task.id)}`,
+        );
       } else {
         navigate(`/app/tasks/new?from=${encodeURIComponent(task.id)}`);
       }
@@ -133,6 +137,7 @@ export function ChatComposer({
       <div className="rounded-2xl border border-line bg-surface p-3 transition-colors focus-within:border-line2">
         <textarea
           id="chat-composer-input"
+          aria-label="消息输入"
           rows={rows}
           maxLength={4000}
           value={input}

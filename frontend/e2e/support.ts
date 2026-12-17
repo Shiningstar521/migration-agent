@@ -188,8 +188,27 @@ export function runStateHelper(state: "queued" | "interrupted" | "paused" | "bud
 }
 
 export async function expectNoHorizontalOverflow(page: Page): Promise<void> {
-  const overflow = await page.evaluate(
-    () => document.documentElement.scrollWidth - window.innerWidth,
-  );
-  expect(overflow).toBeLessThanOrEqual(1);
+  const overflow = await page.evaluate(() => {
+    const docOverflow = document.documentElement.scrollWidth - window.innerWidth;
+    const containers: string[] = [];
+    for (const element of Array.from(document.querySelectorAll<HTMLElement>("body *"))) {
+      if (element.closest(".monaco-diff-editor, pre")) {
+        continue;
+      }
+      const style = getComputedStyle(element);
+      if (style.overflowX !== "auto" && style.overflowX !== "scroll") {
+        continue;
+      }
+      if (element.clientWidth === 0 || element.scrollWidth <= element.clientWidth + 1) {
+        continue;
+      }
+      const className = (element.getAttribute("class") ?? "").slice(0, 80);
+      containers.push(
+        `${element.tagName.toLowerCase()}.${className} (${element.scrollWidth}>${element.clientWidth})`,
+      );
+    }
+    return { docOverflow, containers };
+  });
+  expect(overflow.docOverflow).toBeLessThanOrEqual(1);
+  expect(overflow.containers).toEqual([]);
 }

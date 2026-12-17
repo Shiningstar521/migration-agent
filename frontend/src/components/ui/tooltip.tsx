@@ -19,7 +19,7 @@ export function Tooltip({
         <TooltipPrimitive.Content
           side={side}
           sideOffset={6}
-          className="z-50 rounded-lg bg-ink px-2 py-1 text-[11px] text-white shadow-sm"
+          className="z-50 rounded-lg bg-ink px-2 py-1 text-[11px] text-bg shadow-sm"
         >
           {label}
         </TooltipPrimitive.Content>

@@ -7,7 +7,7 @@ export function WelcomePage() {
   const navigate = useNavigate();
   return (
     <div className="flex h-full flex-col items-center justify-center overflow-y-auto px-6 py-10 text-center">
-      <span className="mb-5 inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-accent text-white">
+      <span className="mb-5 inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-accent text-bg">
         <Sparkles size={26} strokeWidth={2.2} />
       </span>
       <h1 className="text-[28px] font-semibold leading-tight tracking-tight text-ink">开始一个新任务</h1>

@@ -4,7 +4,13 @@ import { AlertTriangle } from "lucide-react";
 
 import type { ReviewFileView } from "../../api/types";
 import { languageForPath } from "../../lib/reviewBuild";
-import { MONACO_THEME, defineMigrationMonacoTheme } from "../../monacoTheme";
+import {
+  MONACO_THEME,
+  MONACO_THEME_DARK,
+  defineMigrationDarkTheme,
+  defineMigrationMonacoTheme,
+} from "../../monacoTheme";
+import { useTheme } from "../../providers/ThemeProvider";
 import { Alert } from "../ui";
 
 type Disposable = { dispose: () => void };
@@ -21,6 +27,7 @@ export function DiffViewer({
   wrap?: boolean;
 }) {
   const modelsRef = useRef<{ original: Disposable; modified: Disposable } | null>(null);
+  const { resolved } = useTheme();
 
   useEffect(
     () => () => {
@@ -65,8 +72,11 @@ export function DiffViewer({
         original={file.original}
         modified={file.modified}
         language={languageForPath(file.path)}
-        theme={MONACO_THEME}
-        beforeMount={defineMigrationMonacoTheme}
+        theme={resolved === "dark" ? MONACO_THEME_DARK : MONACO_THEME}
+        beforeMount={(monaco) => {
+          defineMigrationMonacoTheme(monaco);
+          defineMigrationDarkTheme(monaco);
+        }}
         keepCurrentOriginalModel
         keepCurrentModifiedModel
         onMount={(editor) => {

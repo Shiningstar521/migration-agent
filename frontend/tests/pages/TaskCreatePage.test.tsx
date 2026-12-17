@@ -210,6 +210,7 @@ describe("TaskCreatePage", () => {
     await user.type(screen.getByLabelText(/任务说明/), "请迁移模型");
     await user.type(screen.getByLabelText(/^来源仓库路径/), "/repo/demo");
     await user.type(screen.getByLabelText(/^验收契约路径/), "/repo/contract.py");
+    await user.type(screen.getByLabelText(/^目标环境路径/), "/repo/target");
     await user.click(screen.getByRole("button", { name: /创建任务/ }));
     await waitFor(() => expect(createDraft).toHaveBeenCalledTimes(1));
     expect(vi.mocked(createDraft).mock.calls[0][0]).toMatchObject({
@@ -219,12 +220,35 @@ describe("TaskCreatePage", () => {
       acceptance: "/repo/contract.py",
       workspace_root: "work/agent-tasks",
       validation_mode: "host",
-      target_project: null,
+      target_project: "/repo/target",
       max_context_files: 12,
       max_context_bytes: 40000,
       budget: DEFAULT_BUDGET,
     });
     expect(await screen.findByText("task:new-id")).toBeInTheDocument();
+  });
+
+  it("requires target_project for host mode and allows blank target in docker mode", async () => {
+    vi.mocked(getModelSettings).mockResolvedValue(modelSettingsResponse());
+    vi.mocked(createDraft).mockResolvedValue(taskModel({ id: "new-docker" }));
+    const user = userEvent.setup();
+    renderCreate("/app/tasks/new");
+    await screen.findByLabelText(/^来源仓库路径/);
+    await user.type(screen.getByLabelText(/^来源仓库路径/), "/repo/demo");
+    await user.type(screen.getByLabelText(/^验收契约路径/), "/repo/contract.py");
+    await user.click(screen.getByRole("button", { name: /创建任务/ }));
+    expect(await screen.findByText("host 模式需填写目标环境路径")).toBeInTheDocument();
+    expect(createDraft).not.toHaveBeenCalled();
+
+    await user.selectOptions(screen.getByLabelText(/验证模式/), "docker");
+    expect(screen.getByText("目标环境路径（可选）")).toBeInTheDocument();
+    expect(screen.queryByText("host 模式需填写目标环境路径")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /创建任务/ }));
+    await waitFor(() => expect(createDraft).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(createDraft).mock.calls[0][0]).toMatchObject({
+      validation_mode: "docker",
+      target_project: null,
+    });
   });
 
   it("retains input and shows a 422 error alert", async () => {
@@ -237,6 +261,7 @@ describe("TaskCreatePage", () => {
     await screen.findByLabelText(/^来源仓库路径/);
     await user.type(screen.getByLabelText(/^来源仓库路径/), "/missing/repo");
     await user.type(screen.getByLabelText(/^验收契约路径/), "/repo/contract.py");
+    await user.type(screen.getByLabelText(/^目标环境路径/), "/repo/target");
     await user.click(screen.getByRole("button", { name: /创建任务/ }));
     expect(await screen.findByText("source directory does not exist")).toBeInTheDocument();
     expect((screen.getByLabelText(/^来源仓库路径/) as HTMLInputElement).value).toBe("/missing/repo");
@@ -249,6 +274,7 @@ describe("TaskCreatePage", () => {
     await screen.findByLabelText(/^来源仓库路径/);
     await user.type(screen.getByLabelText(/^来源仓库路径/), "/repo/demo");
     await user.type(screen.getByLabelText(/^验收契约路径/), "/repo/contract.py");
+    await user.type(screen.getByLabelText(/^目标环境路径/), "/repo/target");
     await user.click(screen.getByRole("button", { name: /高级配置/ }));
     const timeoutInput = screen.getByLabelText("超时秒数");
     await user.clear(timeoutInput);

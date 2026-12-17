@@ -37,7 +37,19 @@ export function useTaskActions({
   refreshRunById,
   reloadLatest,
 }: TaskActionOptions) {
-  const [actionError, setActionError] = useState<ActionError | null>(null);
+  const scopeKey = `${task?.id ?? ""}:${run?.id ?? ""}`;
+  const [actionErrorState, setActionErrorState] = useState<{
+    scope: string;
+    error: ActionError;
+  } | null>(null);
+  const actionError =
+    actionErrorState && actionErrorState.scope === scopeKey ? actionErrorState.error : null;
+  const setActionError = useCallback(
+    (error: ActionError | null) => {
+      setActionErrorState(error ? { scope: scopeKey, error } : null);
+    },
+    [scopeKey],
+  );
   const [busy, setBusy] = useState(false);
   const lockRef = useRef(false);
 
@@ -54,7 +66,7 @@ export function useTaskActions({
       lockRef.current = false;
       setBusy(false);
     }
-  }, []);
+  }, [setActionError]);
 
   const describeError = useCallback((caught: unknown, fallback: string): ActionError => {
     return { message: errorMessage(caught, fallback), code: errorCodeOf(caught) };
@@ -81,7 +93,7 @@ export function useTaskActions({
       await refreshRunById(targetId).catch(() => undefined);
       onTasksChanged?.();
     });
-  }, [errorPayload, exclusive, onTasksChanged, refreshRunById, run?.id, runId]);
+  }, [errorPayload, exclusive, onTasksChanged, refreshRunById, run?.id, runId, setActionError]);
 
   const reject = useCallback(() => {
     const targetId = run?.id ?? runId;
@@ -99,7 +111,7 @@ export function useTaskActions({
       await refreshRunById(targetId).catch(() => undefined);
       onTasksChanged?.();
     });
-  }, [errorPayload, exclusive, onTasksChanged, refreshRunById, run?.id, runId]);
+  }, [errorPayload, exclusive, onTasksChanged, refreshRunById, run?.id, runId, setActionError]);
 
   const pause = useCallback(() => {
     if (!run) {
@@ -115,7 +127,7 @@ export function useTaskActions({
       }
       await refreshRunById(run.id).catch(() => undefined);
     });
-  }, [errorPayload, exclusive, refreshRunById, run]);
+  }, [errorPayload, exclusive, refreshRunById, run, setActionError]);
 
   const resume = useCallback(() => {
     if (!run) {
@@ -151,7 +163,7 @@ export function useTaskActions({
       await refreshRunById(run.id).catch(() => undefined);
       onTasksChanged?.();
     });
-  }, [errorPayload, exclusive, onTasksChanged, refreshRunById, run]);
+  }, [errorPayload, exclusive, onTasksChanged, refreshRunById, run, setActionError]);
 
   const cancel = useCallback(() => {
     if (!run) {
@@ -168,7 +180,7 @@ export function useTaskActions({
       await refreshRunById(run.id).catch(() => undefined);
       onTasksChanged?.();
     });
-  }, [errorPayload, exclusive, onTasksChanged, refreshRunById, run]);
+  }, [errorPayload, exclusive, onTasksChanged, refreshRunById, run, setActionError]);
 
   const startDraft = useCallback(
     async (descriptionInput: string): Promise<boolean> => {
@@ -179,8 +191,15 @@ export function useTaskActions({
       await exclusive(async () => {
         try {
           const trimmed = descriptionInput.trim();
-          if (trimmed && trimmed !== (task.description ?? "").trim()) {
-            await updateDraft(task.id, { description: trimmed });
+          const existing = (task.description ?? "").trim();
+          const nextDescription =
+            !trimmed || trimmed === existing
+              ? existing
+              : existing
+                ? `${existing}\n\n${trimmed}`
+                : trimmed;
+          if (nextDescription && nextDescription !== existing) {
+            await updateDraft(task.id, { description: nextDescription });
           }
           await startDraftRequest(task.id);
           started = true;
@@ -192,6 +211,11 @@ export function useTaskActions({
             onTasksChanged?.();
           } else if (code === "model_not_configured") {
             setActionError({ code, message: "模型未配置，请先完成模型设置" });
+          } else if (code === "validation_environment_unavailable") {
+            setActionError({
+              code,
+              message: `验证环境不可用：${errorMessage(caught, "请检查验证环境配置")}`,
+            });
           } else {
             setActionError(errorPayload(caught, "开始任务失败"));
           }
@@ -203,10 +227,10 @@ export function useTaskActions({
       }
       return started;
     },
-    [errorPayload, exclusive, onTasksChanged, reloadLatest, task],
+    [errorPayload, exclusive, onTasksChanged, reloadLatest, setActionError, task],
   );
 
-  const clearActionError = useCallback(() => setActionError(null), []);
+  const clearActionError = useCallback(() => setActionError(null), [setActionError]);
 
   return {
     actionError,

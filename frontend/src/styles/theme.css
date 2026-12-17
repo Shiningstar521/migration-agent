@@ -1,31 +1,31 @@
 @import "tailwindcss";
 
 @theme {
-  /* Colors: Claude-like warm paper palette (light theme only). */
-  --color-bg: #faf9f5;
-  --color-sidebar: #f5f4ef;
+  /* Colors: dusk-navy palette (light theme). */
+  --color-bg: #f7f8fa;
+  --color-sidebar: #eef1f5;
   --color-surface: #ffffff;
-  --color-muted: #f1f0ea;
-  --color-ink: #1f1e1d;
-  --color-ink2: #5e5d59;
-  --color-ink3: #8a8880;
-  --color-line: #e6e4dc;
-  --color-line2: #d2cfc5;
-  --color-accent: #c96442;
-  --color-accent-hover: #b5573a;
-  --color-accent-soft: #f6e9e3;
-  --color-success: #2f7d5b;
-  --color-success-soft: #e7f2ec;
-  --color-warning: #9a6b1f;
-  --color-warning-soft: #f7efe0;
-  --color-danger: #b4432f;
-  --color-danger-soft: #f8e7e3;
-  --color-info: #3f6a8a;
-  --color-info-soft: #e8f0f6;
-  --color-diff-add: #e6f4ea;
-  --color-diff-add-ink: #1e6b3c;
-  --color-diff-del: #fbe9e7;
-  --color-diff-del-ink: #9b3225;
+  --color-muted: #f1f4f8;
+  --color-ink: #152238;
+  --color-ink2: #4c5c73;
+  --color-ink3: #8796a8;
+  --color-line: #dde4ed;
+  --color-line2: #c5d0de;
+  --color-accent: #a67c00;
+  --color-accent-hover: #8a6800;
+  --color-accent-soft: #f7f0d9;
+  --color-success: #166534;
+  --color-success-soft: #e7f2ea;
+  --color-warning: #a16207;
+  --color-warning-soft: #f8f0dc;
+  --color-danger: #b91c1c;
+  --color-danger-soft: #f9e9e7;
+  --color-info: #1d4ed8;
+  --color-info-soft: #e8eefb;
+  --color-diff-add: #e4f3ea;
+  --color-diff-add-ink: #166534;
+  --color-diff-del: #fae9e7;
+  --color-diff-del-ink: #9b2c26;
 
   /* Typography: offline system stacks. Latin UI resolves to Inter/system fonts;
      Chinese falls back to platform CJK sans. No external font is loaded. */
@@ -45,8 +45,42 @@
 }
 
 :root {
+  color-scheme: light;
   --shadow-popover: 0 12px 40px rgba(0, 0, 0, 0.12);
   --overlay-mask: rgba(0, 0, 0, 0.35);
+}
+
+/* Dark theme: overrides the same token names so components need no changes. */
+.dark {
+  color-scheme: dark;
+
+  --color-bg: #0f1826;
+  --color-sidebar: #162133;
+  --color-surface: #1c2a3e;
+  --color-muted: #243449;
+  --color-ink: #eaf0f8;
+  --color-ink2: #b2c0d2;
+  --color-ink3: #8090a5;
+  --color-line: #2c3d54;
+  --color-line2: #42556f;
+  --color-accent: #e8c766;
+  --color-accent-hover: #f2d98a;
+  --color-accent-soft: #353017;
+  --color-success: #6ee7a0;
+  --color-success-soft: #173328;
+  --color-warning: #e5c063;
+  --color-warning-soft: #383017;
+  --color-danger: #f87171;
+  --color-danger-soft: #3e1f22;
+  --color-info: #7c9ff0;
+  --color-info-soft: #1a2541;
+  --color-diff-add: #173328;
+  --color-diff-add-ink: #86efac;
+  --color-diff-del: #3e1f22;
+  --color-diff-del-ink: #fca5a5;
+
+  --shadow-popover: 0 12px 40px rgba(0, 0, 0, 0.45);
+  --overlay-mask: rgba(0, 0, 0, 0.6);
 }
 
 html,
@@ -107,6 +141,23 @@ button:disabled {
 
 .animate-fade-up {
   animation: fade-up 150ms ease-out;
+}
+
+@keyframes marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-marquee {
+  animation: marquee 32s linear infinite;
+}
+
+.animate-marquee:hover {
+  animation-play-state: paused;
 }
 
 @keyframes blink-caret {

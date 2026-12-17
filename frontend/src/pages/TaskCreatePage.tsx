@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
-import { AlertCircle, Settings2 } from "lucide-react";
 
 import { createDraft, deleteDraft, updateDraft } from "../api/endpoints";
 import type { Budget } from "../api/types";
 import { DeleteDraftModal } from "../components/task/DeleteDraftModal";
+import { ModelConfigNotice } from "../components/task/ModelConfigNotice";
 import { TaskCreateForm } from "../components/task/TaskCreateForm";
 import { Alert, Button, Spinner } from "../components/ui";
 import { useModelSettings } from "../hooks/useModelSettings";
@@ -19,11 +19,24 @@ import { useTaskCreateInitial } from "../hooks/useTaskCreateInitial";
 import { useWorkspaceChrome } from "../components/layout/WorkspaceLayout";
 
 export function TaskCreatePage() {
+  const { taskId } = useParams();
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const routeKey = `${taskId ?? "new"}:${searchParams.get("from") ?? ""}:${location.key}`;
+  return <TaskCreatePageContent key={routeKey} />;
+}
+
+function TaskCreatePageContent() {
   const navigate = useNavigate();
   const location = useLocation();
   const { taskId } = useParams();
   const [searchParams] = useSearchParams();
-  const { configured, modelName, status: modelStatus, refresh: refreshModelSettings } = useModelSettings();
+  const {
+    configured,
+    modelName,
+    status: modelStatus,
+    refresh: refreshModelSettings,
+  } = useModelSettings();
   const { refreshTasks } = useWorkspaceChrome();
   const editing = Boolean(taskId);
   const fromId = searchParams.get("from");
@@ -58,8 +71,20 @@ export function TaskCreatePage() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  const clearError = (key: string) => {
+    setErrors((prev) => {
+      if (!(key in prev)) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
   const set = <K extends keyof TaskFormValues>(key: K, value: TaskFormValues[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
+    clearError(key === "validationMode" ? "targetProject" : String(key));
   };
 
   const setBudget = (key: keyof Budget, raw: string) => {
@@ -68,6 +93,7 @@ export function TaskCreatePage() {
       ...prev,
       budget: { ...prev.budget, [key]: Number.isFinite(value) ? value : 0 },
     }));
+    clearError(`budget.${key}`);
   };
 
   const handleSubmit = async () => {
@@ -80,6 +106,9 @@ export function TaskCreatePage() {
     }
     if (!form.acceptance.trim()) {
       nextErrors.acceptance = "请填写验收契约路径";
+    }
+    if (form.validationMode === "host" && !form.targetProject.trim()) {
+      nextErrors.targetProject = "host 模式需填写目标环境路径";
     }
     const numericErrors = validateTaskFormNumbers(form);
     Object.assign(nextErrors, numericErrors);
@@ -181,54 +210,14 @@ export function TaskCreatePage() {
           </p>
         </div>
 
-        {modelLoadFailed && !configured ? (
-          <div
-            role="alert"
-            className="mb-5 flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 border-l-4 border-l-warning bg-warning-soft px-4 py-3 text-[13px] font-medium leading-5 text-warning"
-          >
-            <AlertCircle size={17} className="shrink-0" />
-            <span className="min-w-0 flex-1">
-              模型配置加载失败，暂时无法确认模型是否已配置，请重试或前往模型设置。
-            </span>
-            <div className="flex shrink-0 flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => void refreshModelSettings()}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-warning/30 bg-surface px-3 py-1.5 text-[12px] font-medium text-warning transition-colors hover:bg-warning-soft"
-              >
-                重试
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate("/app/settings/model")}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-warning/30 bg-surface px-3 py-1.5 text-[12px] font-medium text-warning transition-colors hover:bg-warning-soft"
-              >
-                <Settings2 size={13} />
-                去设置模型
-              </button>
-            </div>
-          </div>
-        ) : !configured && !modelLoading ? (
-          <div
-            role="alert"
-            className="mb-5 flex flex-wrap items-center gap-3 rounded-xl border border-danger/40 border-l-4 border-l-danger bg-danger-soft px-4 py-3 text-[13px] font-medium leading-5 text-danger"
-          >
-            <AlertCircle size={17} className="shrink-0" />
-            <span className="min-w-0 flex-1">
-              {editing
-                ? "尚未配置模型，保存草稿后仍需完成模型设置才能开始任务。"
-                : "尚未配置模型，请先完成模型设置后再创建任务。"}
-            </span>
-            <button
-              type="button"
-              onClick={() => navigate("/app/settings/model")}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-danger/30 bg-surface px-3 py-1.5 text-[12px] font-medium text-danger transition-colors hover:bg-danger-soft"
-            >
-              <Settings2 size={13} />
-              去设置模型
-            </button>
-          </div>
-        ) : null}
+        <ModelConfigNotice
+          editing={editing}
+          configured={configured}
+          modelLoading={modelLoading}
+          modelLoadFailed={modelLoadFailed}
+          onRetry={() => void refreshModelSettings()}
+          onOpenSettings={() => navigate("/app/settings/model")}
+        />
 
         {notice ? (
           <Alert tone={notice.tone} className="mb-5">

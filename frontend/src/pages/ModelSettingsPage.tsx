@@ -55,7 +55,22 @@ export function ModelSettingsPage() {
             {error ?? "加载模型设置失败"}
           </Alert>
         ) : settings ? (
-          <ModelSettingsForm settings={settings} />
+          <>
+            {status === "error" ? (
+              <Alert
+                tone="danger"
+                className="mb-4"
+                action={
+                  <Button variant="secondary" size="sm" onClick={() => void refresh()}>
+                    重试
+                  </Button>
+                }
+              >
+                {error ?? "刷新模型设置失败，当前显示上次加载的结果"}
+              </Alert>
+            ) : null}
+            <ModelSettingsForm settings={settings} />
+          </>
         ) : null}
 
         <ModelScopeNotice />

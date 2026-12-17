@@ -40,6 +40,9 @@ export const EVENT_LABELS: Record<string, string> = {
   validation: "验收结果",
   validation_started: "独立验收开始",
   validation_passed: "独立验收通过",
+  validation_error: "验收异常",
+  checkpoint_error: "检查点错误",
+  service_error: "服务错误",
   confirmation: "人工确认",
   interrupt: "确认中断点",
   graph: "图状态",
@@ -85,6 +88,9 @@ const STATUS_LABELS: Record<string, string> = {
   validation_failed: "验收未通过",
   validation_passed: "验收通过",
   validation_error: "验收异常",
+  validation_timeout: "验收超时",
+  validation_environment_unavailable: "验证环境不可用",
+  restore_failed: "测试环境恢复失败",
   max_repair_rounds: "达到最大修复轮次",
   repairing: "修复中",
   turn_limit: "达到执行轮次上限",
@@ -99,7 +105,7 @@ const STATUS_LABELS: Record<string, string> = {
   unknown: "未知状态",
 };
 
-function statusLabel(token: string): string {
+export function statusLabel(token: string): string {
   return STATUS_LABELS[token] ?? token;
 }
 
@@ -162,10 +168,6 @@ export function eventSummary(event: Pick<TaskEvent, "type" | "payload">): string
     }
     return event.type === "start_checkpoint_recorded" ? "起始检查点已记录" : "工作区检查点已保存";
   }
-  const direct = stringField(payload, ["message", "summary", "reason", "stop_reason", "error"]);
-  if (direct) {
-    return direct;
-  }
   if (event.type === "plan_ready" || event.type === "plan" || event.type === "plan_reconciled") {
     const plan = payload.plan;
     if (plan && typeof plan === "object" && !Array.isArray(plan)) {
@@ -193,7 +195,13 @@ export function eventSummary(event: Pick<TaskEvent, "type" | "payload">): string
   }
   if (event.type === "run_resume_dispatch_failed") {
     return "继续投递失败";
-
+  }
+  if (event.type === "run_paused") {
+    return "等待人工确认";
+  }
+  if (event.type === "run_stopped") {
+    const reason = typeof payload.reason === "string" ? payload.reason.trim() : "";
+    return reason ? `运行已停止：${statusLabel(reason)}` : "运行已停止";
   }
   if (event.type === "run_cancelled" || event.type === "task_cancelled") {
     const reason = typeof payload.reason === "string" ? `（${payload.reason}）` : "";
@@ -224,6 +232,11 @@ export function eventSummary(event: Pick<TaskEvent, "type" | "payload">): string
     const tool = typeof payload.tool === "string" ? payload.tool : "";
     const path = typeof payload.path === "string" ? payload.path : "";
     return [tool, path].filter(Boolean).join(" → ") || "工具调用";
+  }
+  // Generic fallback for events without a tailored summary (errors, messages, etc.).
+  const direct = stringField(payload, ["message", "summary", "reason", "stop_reason", "error"]);
+  if (direct) {
+    return direct;
   }
   return "";
 }

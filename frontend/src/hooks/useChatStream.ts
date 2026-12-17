@@ -45,6 +45,7 @@ export function useChatStream(taskId: string) {
     sessionRef.current = session;
     setMessages([]);
     setHasMore(false);
+    setLoadingEarlier(false);
     setError(null);
     setStreaming(false);
     setLoading(true);

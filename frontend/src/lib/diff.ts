@@ -58,8 +58,73 @@ function toLineItems(text: string): LineItem[] {
   });
 }
 
+function unquoteGitPath(raw: string): string {
+  const token = raw.trim();
+  if (!token.startsWith('"')) {
+    return token.split("\t")[0];
+  }
+  let end = 1;
+  let escaped = false;
+  while (end < token.length) {
+    const char = token[end];
+    if (escaped) {
+      escaped = false;
+    } else if (char === "\\") {
+      escaped = true;
+    } else if (char === '"') {
+      break;
+    }
+    end += 1;
+  }
+  const body = token.slice(1, end < token.length ? end : token.length);
+  const encoder = new TextEncoder();
+  const bytes: number[] = [];
+  const simple: Record<string, number> = {
+    a: 7,
+    b: 8,
+    t: 9,
+    n: 10,
+    v: 11,
+    f: 12,
+    r: 13,
+    '"': 34,
+    "\\": 92,
+  };
+  let index = 0;
+  while (index < body.length) {
+    const char = body[index];
+    if (char !== "\\") {
+      const codePoint = body.codePointAt(index)!;
+      const symbol = String.fromCodePoint(codePoint);
+      bytes.push(...encoder.encode(symbol));
+      index += symbol.length;
+      continue;
+    }
+    index += 1;
+    if (index >= body.length) {
+      bytes.push(92);
+      break;
+    }
+    const escape = body[index];
+    index += 1;
+    if (escape in simple) {
+      bytes.push(simple[escape]);
+    } else if (escape >= "0" && escape <= "7") {
+      let digits = escape;
+      while (digits.length < 3 && index < body.length && body[index] >= "0" && body[index] <= "7") {
+        digits += body[index];
+        index += 1;
+      }
+      bytes.push(parseInt(digits, 8) & 0xff);
+    } else {
+      bytes.push(...encoder.encode(`\\${escape}`));
+    }
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
 export function normalizeDiffPath(raw: string): string | null {
-  const token = raw.trim().split("\t")[0];
+  const token = unquoteGitPath(raw);
   if (!token || token === "/dev/null") {
     return null;
   }
@@ -82,9 +147,33 @@ function parseHunkHeader(line: string): HunkHeader {
   };
 }
 
+function takeGitToken(text: string): [string, string] {
+  const value = text.trimStart();
+  if (!value) {
+    return ["", ""];
+  }
+  if (value.startsWith('"')) {
+    let escaped = false;
+    for (let index = 1; index < value.length; index += 1) {
+      const char = value[index];
+      if (escaped) {
+        escaped = false;
+      } else if (char === "\\") {
+        escaped = true;
+      } else if (char === '"') {
+        return [value.slice(0, index + 1), value.slice(index + 1).trimStart()];
+      }
+    }
+    return [value, ""];
+  }
+  const match = /^(\S+)\s*(.*)$/.exec(value);
+  return match ? [match[1], match[2]] : ["", ""];
+}
+
 function pathFromGitHeader(line: string): string {
-  const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
-  return match ? match[2] : "";
+  const [left, remainder] = takeGitToken(line.slice("diff --git ".length));
+  const [right] = takeGitToken(remainder);
+  return normalizeDiffPath(right || left) ?? "";
 }
 
 /** Split a unified diff into per-file sections (supports binary and renames). */
@@ -173,9 +262,9 @@ export function splitUnifiedDiff(patch: string): DiffSection[] {
     } else if (line.startsWith("deleted file mode")) {
       markerStatus = "D";
     } else if (line.startsWith("rename from ")) {
-      oldPath = line.slice("rename from ".length).trim();
+      oldPath = unquoteGitPath(line.slice("rename from ".length));
     } else if (line.startsWith("rename to ")) {
-      newPath = line.slice("rename to ".length).trim();
+      newPath = unquoteGitPath(line.slice("rename to ".length));
     } else if (line.startsWith("--- ")) {
       oldPath = normalizeDiffPath(line.slice(4));
       oldIsNull = oldPath === null;

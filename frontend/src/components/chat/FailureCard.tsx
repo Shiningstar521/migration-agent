@@ -1,6 +1,7 @@
 import { XCircle } from "lucide-react";
 
 import type { Run } from "../../api/types";
+import { statusLabel } from "../../lib/eventLabels";
 import { Button } from "../ui";
 
 export function FailureCard({ run, onNewTask }: { run: Run; onNewTask: () => void }) {
@@ -23,8 +24,11 @@ export function FailureCard({ run, onNewTask }: { run: Run; onNewTask: () => voi
               </span>
             ) : null}
             {run.stopReason ? (
-              <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-ink2">
-                停止原因 {run.stopReason}
+              <span
+                className="rounded bg-surface px-1.5 py-0.5 font-mono text-ink2"
+                title={run.stopReason}
+              >
+                停止原因 {statusLabel(run.stopReason)}
               </span>
             ) : null}
           </div>
