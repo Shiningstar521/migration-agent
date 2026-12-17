@@ -21,6 +21,8 @@ class AgentBudget:
     max_plan_attempts: int = 2
     max_tool_failures: int = 4
     max_context_chars: int = 120_000
+    # Consecutive identical tool calls (same tool + arguments) that indicate a loop.
+    max_repeated_calls: int = 3
 
     def __post_init__(self) -> None:
         if self.max_model_calls < 0:
@@ -39,6 +41,8 @@ class AgentBudget:
             raise ValueError("max_plan_attempts must be at least 1.")
         if self.max_tool_failures < 1:
             raise ValueError("max_tool_failures must be at least 1.")
+        if self.max_repeated_calls < 2:
+            raise ValueError("max_repeated_calls must be at least 2.")
         if self.max_context_chars < 1_000:
             raise ValueError("max_context_chars must be at least 1000.")
 
@@ -123,5 +127,6 @@ class BudgetTracker:
                 "max_plan_attempts": self.budget.max_plan_attempts,
                 "max_tool_failures": self.budget.max_tool_failures,
                 "max_context_chars": self.budget.max_context_chars,
+                "max_repeated_calls": self.budget.max_repeated_calls,
             },
         }

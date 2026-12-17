@@ -24,6 +24,7 @@ class BudgetRequest(BaseModel):
     max_plan_attempts: int = Field(default=2, ge=1, le=100)
     max_tool_failures: int = Field(default=4, ge=1, le=100)
     max_context_chars: int = Field(default=120_000, ge=1_000, le=5_000_000)
+    max_repeated_calls: int = Field(default=3, ge=2, le=50)
 
 
 class TaskCreateRequest(BaseModel):

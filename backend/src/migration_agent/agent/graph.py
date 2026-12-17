@@ -104,6 +104,8 @@ def initial_state(messages: list[dict[str, Any]]) -> AgentState:
         "checkpoint": None,
         "workspace_checkpoint": None,
         "tool_failures": 0,
+        "repeated_call_signature": None,
+        "repeated_call_count": 0,
         "error": None,
     }
 
@@ -124,6 +126,15 @@ def _assistant_message(reply: ModelReply) -> dict[str, Any]:
 
 def _tool_message(call_id: str, content: str) -> dict[str, Any]:
     return {"role": "tool", "tool_call_id": call_id, "content": content}
+
+
+def _call_signature(name: str, arguments: Any) -> str:
+    """Stable signature for detecting an agent stuck repeating the same tool call."""
+    try:
+        canonical = json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        canonical = str(arguments)
+    return f"{name}:{canonical}"
 
 
 def _tool_error(call_id: str, code: str, message: str) -> dict[str, Any]:
@@ -424,6 +435,26 @@ def build_graph(
         messages = list(state.get("messages", []))
         # Consecutive non-probe failures; a successful tool call resets the count.
         tool_failures = int(state.get("tool_failures", 0))
+        # Consecutive identical calls; any different call resets the streak.
+        repeated_signature = state.get("repeated_call_signature")
+        repeated_count = int(state.get("repeated_call_count", 0))
+        max_repeated = deps.budget.budget.max_repeated_calls
+
+        def note_repeat(signature: str) -> int:
+            """Return the new consecutive-repeat count for a call signature."""
+            nonlocal repeated_signature, repeated_count
+            if signature == repeated_signature:
+                repeated_count += 1
+            else:
+                repeated_signature = signature
+                repeated_count = 1
+            return repeated_count
+
+        def reset_repeat() -> None:
+            nonlocal repeated_signature, repeated_count
+            repeated_signature = None
+            repeated_count = 0
+
         for turn in range(1, deps.budget.budget.max_execute_turns + 1):
             _check_stop(deps)
             stop = deps.budget.check_model_call()
@@ -434,6 +465,8 @@ def build_graph(
                     "status": "budget_exhausted",
                     "stop_reason": stop,
                     "tool_failures": tool_failures,
+                    "repeated_call_signature": repeated_signature,
+                    "repeated_call_count": repeated_count,
                 }
             request_messages, omitted, over_limit = _shrink_messages(
                 messages, deps.budget.budget.max_context_chars
@@ -451,6 +484,8 @@ def build_graph(
                     "status": "context_limit",
                     "stop_reason": "context_limit",
                     "tool_failures": tool_failures,
+                    "repeated_call_signature": repeated_signature,
+                    "repeated_call_count": repeated_count,
                 }
             try:
                 reply = deps.model.complete(request_messages, tools=deps.toolbox.schemas())
@@ -461,6 +496,8 @@ def build_graph(
                     "status": "model_error",
                     "stop_reason": "model_error",
                     "tool_failures": tool_failures,
+                    "repeated_call_signature": repeated_signature,
+                    "repeated_call_count": repeated_count,
                     "error": str(error),
                 }
             deps.budget.record_model_call(reply.usage)
@@ -503,8 +540,13 @@ def build_graph(
                     "messages": messages,
                     "status": "executing",
                     "tool_failures": tool_failures,
+                    "repeated_call_signature": repeated_signature,
+                    "repeated_call_count": repeated_count,
                 }
             for index, call in enumerate(reply.tool_calls):
+                # Only the first call of a reply continues a cross-turn streak;
+                # additional batched calls never trip the loop guard.
+                batched = index > 0
                 _check_stop(deps)
                 stop = deps.budget.check_tool_call()
                 if stop is not None:
@@ -522,6 +564,43 @@ def build_graph(
                         "status": "budget_exhausted",
                         "stop_reason": stop,
                         "tool_failures": tool_failures,
+                        "repeated_call_signature": repeated_signature,
+                        "repeated_call_count": repeated_count,
+                    }
+                signature = _call_signature(call.name, call.arguments)
+                # Read-only tools are the realistic loop source; mutating tools are
+                # left to the tool-failure budget so patch retries still work.
+                if call.name not in {"read_file", "list_files", "read_many"} or batched:
+                    reset_repeat()
+                streak = note_repeat(signature)
+                if streak >= max_repeated and not batched:
+                    deps.trace.record(
+                        "tool_loop_detected",
+                        node="execute",
+                        tool=call.name,
+                        repeats=repeated_count,
+                    )
+                    for remaining in reply.tool_calls[index:]:
+                        messages.append(
+                            _tool_error(
+                                remaining.id,
+                                "tool_loop",
+                                "Stopped after repeated identical tool calls.",
+                            )
+                        )
+                    return {
+                        "messages": messages,
+                        "status": "tool_loop",
+                        "stop_reason": "tool_loop_limit",
+                        "tool_failures": tool_failures,
+                        "repeated_call_signature": repeated_signature,
+                        "repeated_call_count": repeated_count,
+                        "error": (
+                            f"Agent repeated the {call.name} tool with identical arguments "
+                            f"{repeated_count} times without progress; stopped to avoid "
+                            "burning the tool budget. Narrow the file scope or ask the "
+                            "Agent to change approach before retrying."
+                        ),
                     }
                 deps.budget.record_tool_call()
                 content = deps.toolbox.execute(call.name, call.arguments)
@@ -534,6 +613,9 @@ def build_graph(
                 if parsed_ok:
                     tool_failures = 0
                 else:
+                    # Failing calls are handled by the tool-failure budget; they do
+                    # not count as a "read loop" (which needs repeated successes).
+                    reset_repeat()
                     error = parsed.get("error") if isinstance(parsed, dict) else None
                     code = error.get("code") if isinstance(error, dict) else None
                     if code != "missing_path":
@@ -557,6 +639,8 @@ def build_graph(
                         "status": "tool_failure",
                         "stop_reason": "tool_failure_limit",
                         "tool_failures": tool_failures,
+                        "repeated_call_signature": repeated_signature,
+                        "repeated_call_count": repeated_count,
                     }
         deps.trace.record(
             "turn_limit",
@@ -568,6 +652,8 @@ def build_graph(
             "status": "executing",
             "stop_reason": "turn_limit",
             "tool_failures": tool_failures,
+            "repeated_call_signature": repeated_signature,
+            "repeated_call_count": repeated_count,
         }
 
     def execute_node(state: AgentState) -> AgentState:
@@ -635,6 +721,20 @@ def build_graph(
                 "validation": outcome.to_dict(),
             }
         if outcome.passed:
+            # A terminal stop from execute must not be upgraded to success by an
+            # unrelated passing contract (e.g. no changes were actually applied).
+            if previous_status in {
+                "budget_exhausted",
+                "tool_failure",
+                "tool_loop",
+                "model_error",
+                "context_limit",
+            }:
+                return {
+                    "validation": outcome.to_dict(),
+                    "status": previous_status,
+                    "stop_reason": str(state.get("stop_reason") or previous_status),
+                }
             checkpoint = None
             try:
                 checkpoint_result = create_checkpoint(
@@ -663,7 +763,13 @@ def build_graph(
         repair_round = int(state.get("repair_round", 0))
         can_repair = (
             previous_status
-            not in {"budget_exhausted", "tool_failure", "model_error", "context_limit"}
+            not in {
+                "budget_exhausted",
+                "tool_failure",
+                "tool_loop",
+                "model_error",
+                "context_limit",
+            }
             and repair_round < deps.budget.budget.max_repair_rounds
         )
         if can_repair:
@@ -695,6 +801,7 @@ def build_graph(
         if previous_status in {
             "budget_exhausted",
             "tool_failure",
+            "tool_loop",
             "model_error",
             "context_limit",
         }:

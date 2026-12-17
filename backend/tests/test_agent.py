@@ -667,6 +667,61 @@ def test_agent_stops_after_repeated_tool_failures(tmp_path: Path):
     assert validation.calls == 1
 
 
+def test_agent_stops_after_repeated_identical_tool_calls(tmp_path: Path):
+    """A stuck agent re-reading the same file is stopped before the tool budget burns out."""
+    source, contract = _setup(tmp_path)
+    validation = ScriptedValidation([])
+    model = ScriptedModel(
+        [
+            _plan_reply(),
+            _read_reply("app.py", "read-1"),
+            _read_reply("app.py", "read-2"),
+            _read_reply("app.py", "read-3"),
+            _done_reply(),
+        ]
+    )
+
+    result = run_agent(
+        _config(tmp_path, source, contract),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=validation,
+    )
+
+    assert result["status"] == "tool_loop"
+    assert result["stop_reason"] == "tool_loop_limit"
+    # 3rd identical read is refused before execution; only the first two run.
+    assert result["usage"]["tool_calls"] == 2
+    assert result["usage"]["model_calls"] == 4
+    assert validation.calls == 1
+
+
+def test_different_tool_calls_reset_repeat_streak(tmp_path: Path):
+    """Alternating tools are not a loop even if each repeats within the window."""
+    source, contract = _setup(tmp_path)
+    validation = ScriptedValidation([])
+    model = ScriptedModel(
+        [
+            _plan_reply(),
+            _read_reply("app.py", "r1"),
+            _read_reply("README.md", "r2"),
+            _read_reply("app.py", "r3"),
+            _read_reply("README.md", "r4"),
+            _done_reply(),
+        ]
+    )
+
+    result = run_agent(
+        _config(tmp_path, source, contract),
+        model=model,
+        confirm=lambda plan: True,
+        validation_runner=validation,
+    )
+
+    assert result["stop_reason"] == "validation_passed"
+    assert result["usage"]["tool_calls"] == 4
+
+
 def test_missing_path_probes_do_not_consume_tool_failure_budget(tmp_path: Path):
     source, contract = _setup(tmp_path)
     validation = ScriptedValidation([ValidationOutcome(True, 0, False, "passed", "", mode="host")])

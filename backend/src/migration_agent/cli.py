@@ -141,6 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     agent_run.add_argument("--max-execute-turns", type=int, default=10)
     agent_run.add_argument("--max-plan-attempts", type=int, default=2)
     agent_run.add_argument("--max-tool-failures", type=int, default=4)
+    agent_run.add_argument("--max-repeated-calls", type=int, default=3)
     agent_run.add_argument("--max-context-chars", type=int, default=120_000)
     agent_run.add_argument("--max-context-files", type=int, default=12)
     agent_run.add_argument("--max-context-bytes", type=int, default=40_000)
@@ -227,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
                                 max_execute_turns=args.max_execute_turns,
                                 max_plan_attempts=args.max_plan_attempts,
                                 max_tool_failures=args.max_tool_failures,
+                                max_repeated_calls=args.max_repeated_calls,
                                 max_context_chars=args.max_context_chars,
                             ),
                             max_context_files=args.max_context_files,

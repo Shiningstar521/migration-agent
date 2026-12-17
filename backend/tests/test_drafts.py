@@ -212,6 +212,7 @@ def test_patch_draft_partial_updates_preserve_other_fields(draft_env) -> None:
                 "max_plan_attempts": 2,
                 "max_tool_failures": 4,
                 "max_context_chars": 120_000,
+                "max_repeated_calls": 3,
             },
         },
     )
