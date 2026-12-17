@@ -2,7 +2,9 @@
 
 当前已完成阶段 2 的可复现基线、阶段 3 的静态分析与上下文选择、阶段 4 的工具接口与 Docker 隔离执行、阶段 5 的模型客户端、工具协议、LangGraph 单任务流程和验收、阶段 6 的持久化与任务模型（interrupt、跨进程 AgentService/CLI、preflight 对账、FastAPI 契约层、Celery/Redis 调度、心跳租约、幂等恢复、对账重排、trace 入库、协作式取消与故障注入）、阶段 7 的 React/TypeScript 前端与端到端交互，以及阶段 8 的系统评测、部署与展示：扩充固定任务集（3 个构造 fixture + 1 个固定提交历史仓库）、对比直接升级/规则转换工具/一次性模型方案/完整 Agent 的重复实验、真实 PostgreSQL + Redis + Celery + API + 前端业务流验收、备份恢复校验与演示材料。在此之上，已按 `全量改版实施方案`（v1.6）完成 P0–P3 全量改版：模型设置、任务草稿与标题、暂停/继续、对话 Agent、审查汇总接口，以及基于页面原型重建的新前端（原型目录已在改版完成后移除，保留在 Git 历史）（Landing、工作区、模型设置、三栏任务对话页、事件栏、结果审查覆盖层/全页、窄屏抽屉、真实 API/SSE 接入），并补充单元测试、Playwright E2E、375/768/1024/1280/1440 视觉截图与文档。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，更新日期为 2026-12-17。
 
-后端测试：不带数据库/Redis 环境变量 **379 passed, 19 skipped**；带 `.env`（PostgreSQL + Redis 集成）**396 passed, 2 skipped**。前端单测 **35 files / 188 tests passed**，Playwright E2E **24 passed**。Alembic 已应用到 `0006_chat_messages`，`alembic check` 无待生成操作。阶段 8 评测结果、失败分类、部署与备份恢复验证见 `docs/阶段8/`。
+后端测试：不带数据库/Redis 环境变量 **406 passed, 19 skipped**（2026-12-17 全量运行结果，以 CI 为准）；带 `.env`（PostgreSQL + Redis 集成）**396 passed, 2 skipped**（历史记录，来源待确认，本轮未复跑，以 CI 为准）。前端单测 **41 files / 227 tests passed**（2026-12-17 全量运行结果，以 CI 为准），Playwright E2E 共 24 条，历史记录 **23 passed / 1 failed**（flow 8 固定预算数据已修复待重跑，来源待确认，本轮未复跑，以 CI 为准）。Alembic 已应用到 `0006_chat_messages`，`alembic check` 无待生成操作。阶段 8 评测结果、失败分类、部署与备份恢复验证见 `docs/阶段8/`。
+
+近期收尾改动：新增只读目录浏览/原生选择指纹反查（`GET /fs/browse`、`POST /fs/resolve-native`，未配置 `MIGRATION_AGENT_ALLOWED_ROOTS` 时默认限制用户 home，过滤点目录/隐藏文件与链接）；预算默认档为 40 模型调用 / 80 工具调用 / 25 修复轮 / 1.3M token / 900s，`max_repeated_calls=3` 且 `-1` 表示不限，预算耗尽转为 `paused`（`stop_reason=budget_topup:<reason>`）并通过 `POST /runs/{run_id}/budget-topup` 在同一任务追加预算原地续跑；上下文无损压缩（旧工具结果替换为可重读占位符）、工具循环检测（`tool_loop`）、SQL 聚合的实时用量、草稿态对话、可拖拽/键盘调宽侧栏与事件栏、带 `webkitdirectory` 能力探测的原生文件选择及「手动浏览」入口、新事件标签与审查刷新失败重试提示；SSE 按游标去重、空 200 退避、4xx（含 429）不重试。
 
 本项目目标是交付一个具备完整使用流程、可验证工程能力和可复现实验结果的应用。
 
@@ -76,7 +78,7 @@ uv run --locked --env-file .env python scripts/setup_checkpointer.py
 
 ### 2. 模型配置（两种方式）
 
-1. **页面「模型设置」（优先）**：启动服务后打开前端 `/app/settings/model`，选择供应商预设，填写模型名、Base URL、API Key、超时与重试次数，可先「测试连接」再保存。设置写入本机数据库 `app_settings` 表，逐字段合并，未提交或留空的字段保持原值；保存后对下一条对话消息与下一个新开始的任务立即生效，运行中的任务不会中途切换模型。
+1. **页面「模型设置」（优先）**：启动服务后打开前端 `/app/settings/model`，选择供应商预设，填写模型名、Base URL、API Key、超时与重试次数，可先「测试连接」再保存。设置写入本机数据库 `app_settings` 表，逐字段合并，未提交或 `null` 的字段保持原值；提交空字符串会按校验失败返回 422。保存后对下一条对话消息与下一个新开始的任务立即生效，运行中的任务不会中途切换模型。
 2. **`.env` 环境变量兜底**：在 `backend/.env` 设置 `DEEPSEEK_API_KEY`（以及可选 `DEEPSEEK_MODEL`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_TIMEOUT`、`DEEPSEEK_MAX_RETRIES`）。页面清除设置后回退到环境变量；环境变量 Key 在接口中固定显示为 `****`。
 
 解析顺序为逐字段：数据库页面覆盖值 > 环境变量 > 内置默认值（provider `deepseek`、模型 `deepseek-flash`、Base URL `https://api.deepseek.com`）。接口只返回掩码（已保存 Key 显示前 3 位与末 4 位，环境变量 Key 固定 `****`），不写日志、事件、trace 或产物。
@@ -130,9 +132,9 @@ $env:VITE_API_TARGET = "http://127.0.0.1:8765"; npm run dev -- --host 127.0.0.1 
 | `/app/tasks/:taskId` | 三栏任务页 | 对话、模型徽标与快捷切换、主操作按钮、实时事件栏；支持 `?run=<runId>` 与 `?review=1` |
 | `/app/tasks/:taskId/review` | 结果审查全页 | 深链与窄屏兜底；支持 `?run=<runId>` |
 
-旧路由保持兼容并保留查询参数：`/tasks` → `/app`；`/tasks/new?...` → `/app/tasks/new?...`；`/tasks/:taskId?...` → `/app/tasks/:taskId?...`；`/tasks/:taskId/review?...` → `/app/tasks/:taskId/review?...`。
+旧路由保持兼容：`/tasks/new?...` → `/app/tasks/new?...`、`/tasks/:taskId?...` → `/app/tasks/:taskId?...`、`/tasks/:taskId/review?...` → `/app/tasks/:taskId/review?...` 保留查询参数；`/tasks` → `/app`（不保留查询参数）。
 
-旧接口 `POST /tasks` 保持原请求/响应契约作为兼容入口，**不校验模型是否已配置**（未配置时由 worker 以 `DEEPSEEK_API_KEY is not set` 失败）。新草稿流程中，创建/编辑草稿不校验模型，`POST /tasks/{task_id}/start` 在模型未配置时返回 409 `model_not_configured`。
+旧接口 `POST /tasks` 保持原请求/响应契约作为兼容入口，**不校验模型是否已配置**（未配置时由 worker 以通用中文提示「模型未配置，请先在设置页配置模型。」失败）。新草稿流程中，创建/编辑草稿不校验模型，`POST /tasks/{task_id}/start`、计划批准（`POST /runs/{run_id}/confirm`）与 queued approved 的 `POST /runs/{run_id}/resume` 在模型未配置时返回 409 `model_not_configured`。
 
 ## 环境变量表
 
@@ -141,11 +143,11 @@ $env:VITE_API_TARGET = "http://127.0.0.1:8765"; npm run dev -- --host 127.0.0.1 
 | 变量 | 作用 | 默认/说明 |
 | --- | --- | --- |
 | `MIGRATION_AGENT_DATABASE_URL` | 业务数据库 URL（`postgresql+psycopg://` 或 SQLite） | 数据库命令与集成测试必需 |
-| `MIGRATION_AGENT_TEST_DATABASE_URL` | PostgreSQL 集成测试数据库 | 未设置时跳过相关测试 |
+| `MIGRATION_AGENT_TEST_DATABASE_URL` | PostgreSQL 集成测试数据库（使用独立测试库，模板为 `migration_agent_test`） | 未设置时跳过相关测试 |
 | `MIGRATION_AGENT_REDIS_URL` | Celery broker URL | 未设置时 API 使用 `NullDispatcher`；API 与 worker 需一致 |
 | `MIGRATION_AGENT_TEST_REDIS_URL` | Redis 集成测试（建议 DB index `/15`） | 未设置时跳过相关测试 |
 | `MIGRATION_AGENT_API_TOKEN` | 可选 Bearer 访问令牌 | 未设置时仅允许本机回环且拒绝代理头/非本机 Host；设置后需 `Authorization: Bearer <token>`，并同时保护 docs/openapi |
-| `MIGRATION_AGENT_ALLOWED_ROOTS` | 允许的来源/验收等路径根目录（`os.pathsep` 分隔） | 未设置时不限制；对外暴露前必须配置 |
+| `MIGRATION_AGENT_ALLOWED_ROOTS` | 允许的来源/验收等路径根目录（`os.pathsep` 分隔） | 未设置时任务路径不限制，但 `/fs/browse`、`/fs/resolve-native` 默认限制在用户 home；对外暴露前必须配置 |
 | `MIGRATION_AGENT_ALLOWED_IMAGES` | 允许的 Docker 镜像名（逗号分隔） | 未设置时允许任意合法镜像名 |
 | `MIGRATION_AGENT_CORS_ORIGINS` | 显式 CORS origin（逗号分隔，禁止 `*`） | 未设置时不启用 CORS；开发期推荐 Vite proxy |
 | `DEEPSEEK_API_KEY` | 执行 Agent 与对话 Agent 的 API Key 兜底 | 页面模型设置优先；不写入仓库/文档 |
@@ -171,8 +173,8 @@ $env:VITE_API_TARGET = "http://127.0.0.1:8765"; npm run dev -- --host 127.0.0.1 
 ```powershell
 uv sync --locked
 uv run --locked migration-agent --help
-uv run --locked pytest -q          # 379 passed, 19 skipped
-uv run --locked --env-file .env pytest -q   # 396 passed, 2 skipped
+uv run --locked pytest -q          # 406 passed, 19 skipped
+uv run --locked --env-file .env pytest -q   # 历史记录 396 passed, 2 skipped（来源待确认，以 CI 为准）
 uv run --locked ruff check
 uv run --locked ruff format --check
 uv run --locked --env-file .env alembic upgrade head
@@ -200,9 +202,9 @@ uv run --locked --env-file .env migration-agent agent resume <run_id>
 ```powershell
 npm run lint        # oxlint（exit 0；存在少量非阻塞风格 warning）
 npm run typecheck   # tsc --noEmit
-npm run test        # Vitest：35 files / 188 tests passed
+npm run test        # Vitest：41 files / 227 tests passed（2026-12-17 全量运行结果，以 CI 为准）
 npm run build       # tsc --noEmit && vite build（本地打包 Monaco，有 >500kB chunk 提示）
-npm run test:e2e    # Playwright：24 passed（flows / controls / resilience / theme / visual）
+npm run test:e2e    # Playwright：24 条；历史记录 23 passed / 1 failed（flow 8 固定预算数据已修复待重跑，来源待确认，本轮未复跑，以 CI 为准）
 ```
 
 E2E 使用系统 Chrome/Edge（`PLAYWRIGHT_BROWSER_PATH` 可覆盖，不下载 Playwright Chromium）；`playwright.config.ts` 自动启动确定性后端 `backend/scripts/frontend_e2e_server.py`（端口 8765，SQLite + InMemorySaver + 脚本化模型 + 真实 host 验收）和 Vite（端口 5173，`VITE_API_TARGET=http://127.0.0.1:8765`）。截图验收可用 `CAPTURE_SCREENSHOTS=1 npx playwright test e2e/visual.spec.ts` 重新生成到 `docs/改版说明/截图/`。完整前端说明见 `frontend/README.md` 与 `docs/改版说明/全量改版说明.md`。
