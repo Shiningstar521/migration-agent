@@ -24,6 +24,7 @@ export interface ChatComposerProps {
   onInputChange: (value: string) => void;
   centered: boolean;
   streaming: boolean;
+  historyLoading: boolean;
   modelConfigured: boolean;
   busy: boolean;
   onSend: (content: string) => Promise<boolean>;
@@ -42,6 +43,7 @@ export function ChatComposer({
   onInputChange,
   centered,
   streaming,
+  historyLoading,
   modelConfigured,
   busy,
   onSend,
@@ -59,6 +61,9 @@ export function ChatComposer({
   const runActions = availableRunActions(run);
 
   const handleSend = async () => {
+    if (historyLoading) {
+      return;
+    }
     const accepted = await onSend(input);
     if (accepted) {
       onInputChange("");
@@ -117,14 +122,17 @@ export function ChatComposer({
       <Play size={14} />
     ) : undefined;
 
-  const sendDisabled = !input.trim() || streaming || !modelConfigured || busy;
-  const sendTitle = !modelConfigured
-    ? "请先完成模型设置"
-    : streaming
-      ? "正在生成回复…"
-      : draftMode
-        ? "向 Agent 咨询这个迁移任务（Enter）"
-        : "发送（Enter）";
+  const sendDisabled =
+    !input.trim() || streaming || historyLoading || !modelConfigured || busy;
+  const sendTitle = historyLoading
+    ? "正在加载对话记录…"
+    : !modelConfigured
+      ? "请先完成模型设置"
+      : streaming
+        ? "正在生成回复…"
+        : draftMode
+          ? "向 Agent 咨询这个迁移任务（Enter）"
+          : "发送（Enter）";
 
   const rows = Math.min(6, Math.max(2, input.split("\n").length));
 
@@ -155,7 +163,7 @@ export function ChatComposer({
                 ? "问问 Agent：这个迁移要怎么做？"
                 : "问问 Agent：现在执行到哪个阶段了？出现了什么状态？"
           }
-          className="block max-h-40 w-full resize-none border-0 bg-transparent px-1.5 py-1 text-[14px] leading-6 text-ink placeholder:text-ink3 focus:outline-none focus-visible:outline-none"
+          className="block max-h-40 w-full resize-none border-0 bg-transparent px-1.5 py-1 text-[14px] leading-6 text-ink placeholder:text-ink3"
         />
         <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
           <ComposerModelBadge taskModelName={task.modelName} onError={onModelError} />

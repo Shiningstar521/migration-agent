@@ -43,10 +43,12 @@ export function AccessTokenDialog({ open, onClose }: { open: boolean; onClose: (
         </div>
         <Field
           label="访问令牌"
+          htmlFor="access-token-input"
           hint="本机部署默认不需要令牌；仅当后端设置了 MIGRATION_AGENT_API_TOKEN 时填写同一值；令牌只保存在当前标签页会话中，关闭标签页失效。"
         >
           <div className="relative">
             <input
+              id="access-token-input"
               type={showToken ? "text" : "password"}
               value={token}
               onChange={(event) => setTokenValue(event.target.value)}

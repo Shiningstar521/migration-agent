@@ -113,7 +113,7 @@ export function useChatStream(taskId: string) {
   const send = useCallback(
     async (content: string): Promise<boolean> => {
       const trimmed = content.trim();
-      if (!trimmed || trimmed.length > MAX_CHAT_CHARS || abortRef.current) {
+      if (!trimmed || trimmed.length > MAX_CHAT_CHARS || loading || abortRef.current) {
         return false;
       }
       const session = sessionRef.current;
@@ -141,6 +141,20 @@ export function useChatStream(taskId: string) {
         }
         if (sessionRef.current !== session) {
           return false;
+        }
+        const aborted =
+          controller.signal.aborted ||
+          (caught instanceof Error && caught.name === "AbortError");
+        if (aborted) {
+          setStreaming(false);
+          setMessages((prev) =>
+            prev.map((item) =>
+              item.id === tempAssistantId
+                ? { ...item, streaming: false, aborted: true }
+                : item,
+            ),
+          );
+          return true;
         }
         setStreaming(false);
         setMessages((prev) =>
@@ -223,6 +237,17 @@ export function useChatStream(taskId: string) {
           );
         },
       })
+        .then((completed) => {
+          if (completed || sessionRef.current !== session) {
+            return;
+          }
+          setError("对话连接意外中断，回复可能不完整");
+          setMessages((prev) =>
+            prev.map((item) =>
+              item.id === tempAssistantId ? { ...item, streaming: false, aborted: true } : item,
+            ),
+          );
+        })
         .catch((caught) => {
           if (sessionRef.current !== session) {
             return;
@@ -261,7 +286,7 @@ export function useChatStream(taskId: string) {
         });
       return true;
     },
-    [taskId],
+    [loading, taskId],
   );
 
   const stop = useCallback(() => {

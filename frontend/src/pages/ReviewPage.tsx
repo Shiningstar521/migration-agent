@@ -114,13 +114,20 @@ export function ReviewPage() {
 
   const returnTo = `/app/tasks/${taskId}?run=${encodeURIComponent(target.run.id)}`;
   return (
-    <div className="h-full min-w-0 overflow-hidden bg-bg">
-      <ReviewContent
-        runId={target.run.id}
-        variant="page"
-        closeLabel="返回任务"
-        onClose={() => navigate(returnTo)}
-      />
+    <div className="flex h-full min-w-0 flex-col overflow-hidden bg-bg">
+      {target.missing ? (
+        <div className="shrink-0 px-4 pt-3">
+          <Alert tone="info">指定的运行记录不存在，已显示最新可用运行。</Alert>
+        </div>
+      ) : null}
+      <div className="min-h-0 flex-1">
+        <ReviewContent
+          runId={target.run.id}
+          variant="page"
+          closeLabel="返回任务"
+          onClose={() => navigate(returnTo)}
+        />
+      </div>
     </div>
   );
 }

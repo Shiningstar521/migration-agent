@@ -88,6 +88,24 @@ describe("BudgetFailureCard", () => {
     expect(screen.getByText("Token（触顶项）")).toBeInTheDocument();
   });
 
+  it("highlights the time budget when the time limit was hit", () => {
+    const timeRun: Run = {
+      ...run,
+      stopReason: "time_limit",
+      usage: { ...run.usage!, elapsedSeconds: 600, maxSeconds: 600 },
+    };
+    render(
+      <BudgetFailureCard
+        run={timeRun}
+        canReview={false}
+        onRetry={() => undefined}
+        onOpenReview={() => undefined}
+      />,
+    );
+    expect(screen.getByText("时间（秒）（触顶项）")).toBeInTheDocument();
+    expect(screen.getByText("600 / 600 次")).toBeInTheDocument();
+  });
+
   it("hides the review action when there is no diff artifact", () => {
     render(
       <BudgetFailureCard

@@ -1,5 +1,5 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ReviewSummaryResponse, Run } from "../../src/api/types";
 import { TaskResultCard } from "../../src/components/chat/TaskResultCard";
@@ -53,6 +53,46 @@ describe("TaskResultCard", () => {
     expect(screen.getByText("未找到验收结果（result 产物缺失或未生成）")).toBeInTheDocument();
     expect(screen.getByText("未找到验收结果")).toBeInTheDocument();
     expect(screen.queryByText("正在读取验收结果…")).not.toBeInTheDocument();
+  });
+
+  it("shows a retryable error state when the review failed to load", () => {
+    const onRetryReview = vi.fn();
+    render(
+      <TaskResultCard
+        run={run}
+        review={null}
+        reviewError="review endpoint failed"
+        onRetryReview={onRetryReview}
+        onOpenReview={() => undefined}
+        onExport={() => undefined}
+      />,
+    );
+    expect(screen.getByText("验收结果加载失败：review endpoint failed")).toBeInTheDocument();
+    expect(screen.getByText("加载失败")).toBeInTheDocument();
+    expect(screen.queryByText("正在读取验收结果…")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /重试加载/ }));
+    expect(onRetryReview).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a retry banner above existing review content when refresh fails", () => {
+    const onRetryReview = vi.fn();
+    render(
+      <TaskResultCard
+        run={run}
+        review={reviewSummary({
+          validation: { passed: true, returncode: 0 },
+          source_unchanged: true,
+        })}
+        reviewError="refresh failed"
+        onRetryReview={onRetryReview}
+        onOpenReview={() => undefined}
+        onExport={() => undefined}
+      />,
+    );
+    expect(screen.getByText(/验收通过/)).toBeInTheDocument();
+    expect(screen.getByText("刷新失败，重试：refresh failed")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(onRetryReview).toHaveBeenCalledTimes(1);
   });
 
   it("reports source repository changes and unknown status distinctly", () => {

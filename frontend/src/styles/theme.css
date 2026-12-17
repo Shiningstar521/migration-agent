@@ -49,6 +49,38 @@
   color-scheme: light;
   --shadow-popover: 0 12px 40px rgba(0, 0, 0, 0.12);
   --overlay-mask: rgba(0, 0, 0, 0.35);
+  --lifecycle-track-width: 700%;
+  --lifecycle-slide-duration: 1400ms;
+  --lifecycle-slide-step: 14.2857%;
+  --lifecycle-preview-min-height: 228px;
+}
+
+.lifecycle-offset-0 {
+  transform: translateX(0);
+}
+
+.lifecycle-offset-1 {
+  transform: translateX(calc(var(--lifecycle-slide-step) * -1));
+}
+
+.lifecycle-offset-2 {
+  transform: translateX(calc(var(--lifecycle-slide-step) * -2));
+}
+
+.lifecycle-offset-3 {
+  transform: translateX(calc(var(--lifecycle-slide-step) * -3));
+}
+
+.lifecycle-offset-4 {
+  transform: translateX(calc(var(--lifecycle-slide-step) * -4));
+}
+
+.lifecycle-offset-5 {
+  transform: translateX(calc(var(--lifecycle-slide-step) * -5));
+}
+
+.lifecycle-offset-6 {
+  transform: translateX(calc(var(--lifecycle-slide-step) * -6));
 }
 
 /* Dark theme: overrides the same token names so components need no changes. */
@@ -112,8 +144,8 @@ button:disabled {
   cursor: not-allowed;
 }
 
-/* Text areas use the caret as their focus cue; no visible focus box while typing. */
-:focus-visible:not(textarea) {
+/* Visible keyboard focus ring for all interactive controls, including text areas. */
+:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }

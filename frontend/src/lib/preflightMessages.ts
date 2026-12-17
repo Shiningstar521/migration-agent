@@ -14,6 +14,8 @@ const CHECK_LABELS: Record<string, string> = {
   graph_interrupt: "计划确认中断点缺失",
   graph_resume: "执行检查点缺失",
   plan: "迁移计划缺失或不一致",
+  recovery: "中断状态无法恢复",
+  recovery_attempts: "恢复次数已耗尽",
 };
 
 const REASON_LABELS: Record<string, string> = {

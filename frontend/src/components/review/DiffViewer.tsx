@@ -5,6 +5,9 @@ import { AlertTriangle } from "lucide-react";
 import type { ReviewFileView } from "../../api/types";
 import { languageForPath } from "../../lib/reviewBuild";
 import {
+  DIFF_VIEWER_HEIGHT,
+  MONACO_FONT_SIZE,
+  MONACO_LINE_HEIGHT,
   MONACO_THEME,
   MONACO_THEME_DARK,
   defineMigrationDarkTheme,
@@ -68,7 +71,7 @@ export function DiffViewer({
         Monaco diff · 只读
       </div>
       <DiffEditor
-        height="520px"
+        height={DIFF_VIEWER_HEIGHT}
         original={file.original}
         modified={file.modified}
         language={languageForPath(file.path)}
@@ -96,8 +99,8 @@ export function DiffViewer({
             revealLineCount: 20,
           },
           fontFamily: '"JetBrains Mono", "Cascadia Code", ui-monospace, Consolas, monospace',
-          fontSize: 13,
-          lineHeight: 20,
+          fontSize: MONACO_FONT_SIZE,
+          lineHeight: MONACO_LINE_HEIGHT,
           fontLigatures: false,
           scrollBeyondLastLine: false,
           contextmenu: false,

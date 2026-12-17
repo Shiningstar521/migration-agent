@@ -7,17 +7,18 @@ export interface ChatStreamHandlers {
   onError?: (payload: { code?: string; message?: string }) => void;
 }
 
-/** Read a chat POST SSE response until done/error or abort. */
+/** Read a chat POST SSE response until done/error or abort. Returns whether a terminal frame arrived. */
 export async function consumeChatStream(
   response: Response,
   handlers: ChatStreamHandlers,
-): Promise<void> {
+): Promise<boolean> {
   if (!response.body) {
-    return;
+    return false;
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let completed = false;
   const dispatch = (frame: SseFrame) => {
     let payload: Record<string, unknown> = {};
     try {
@@ -33,8 +34,10 @@ export async function consumeChatStream(
     } else if (frame.event === "delta") {
       handlers.onDelta?.(typeof payload.text === "string" ? payload.text : "");
     } else if (frame.event === "done") {
+      completed = true;
       handlers.onDone?.(payload);
     } else if (frame.event === "error") {
+      completed = true;
       handlers.onError?.({
         code: typeof payload.code === "string" ? payload.code : undefined,
         message: typeof payload.message === "string" ? payload.message : undefined,
@@ -60,6 +63,7 @@ export async function consumeChatStream(
         dispatch(frame);
       }
     }
+    return completed;
   } finally {
     reader.releaseLock();
   }

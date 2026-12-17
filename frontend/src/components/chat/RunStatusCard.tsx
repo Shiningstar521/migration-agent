@@ -28,6 +28,7 @@ export interface RunCardHandlers {
     max_repair_rounds?: number;
     max_execute_turns?: number;
     max_tokens?: number;
+    max_seconds?: number;
   }) => void;
   onStop: () => void;
   onNewTask: () => void;
@@ -66,11 +67,15 @@ function RunningCard({ run }: { run: Run }) {
 export function RunStatusCard({
   run,
   review,
+  reviewError,
+  onRetryReview,
   handlers,
 }: {
   task?: Task;
   run: Run;
   review: ReviewSummaryResponse | null;
+  reviewError?: string | null;
+  onRetryReview?: () => void;
   handlers: RunCardHandlers;
 }) {
   if (run.status === "queued") {
@@ -130,6 +135,8 @@ export function RunStatusCard({
       <TaskResultCard
         run={run}
         review={review}
+        reviewError={reviewError}
+        onRetryReview={onRetryReview}
         onOpenReview={handlers.onOpenReview}
         onExport={handlers.onExport}
       />

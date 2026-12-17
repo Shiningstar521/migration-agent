@@ -18,6 +18,18 @@ function streamResponse(chunks: string[]): Response {
   return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
 }
 
+function streamResponseBytes(chunks: Uint8Array[]): Response {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(chunk);
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+}
+
 function sseEvent(id: number, type: string, payload: Record<string, unknown> = {}): string {
   return `id: ${id}\nevent: ${type}\ndata: ${JSON.stringify({
     id,
@@ -175,6 +187,164 @@ describe("consumeRunEventStream", () => {
     expect(events).toEqual([2]);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
+
+  it("does not retry non-transient 4xx stream errors", async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: { code: "not_found", message: "missing" } }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    const getRunStatus = vi.fn(async () => ({ status: "running" }));
+    const sleep = vi.fn(async () => undefined);
+    const onError = vi.fn();
+    const controller = new AbortController();
+
+    await consumeRunEventStream({
+      runId: "run-1",
+      initialAfterId: 0,
+      signal: controller.signal,
+      onEvent: vi.fn(),
+      onError,
+      getRunStatus,
+      fetchEvents: async () => [],
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      sleep,
+    });
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(getRunStatus).not.toHaveBeenCalled();
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("backs off when a 200 stream closes without events", async () => {
+    const fetchImpl = vi.fn(async () => streamResponse([]));
+    const getRunStatus = vi.fn(async () => ({ status: "running" }));
+    const delays: number[] = [];
+    const controller = new AbortController();
+    const sleep = vi.fn(async (ms: number) => {
+      delays.push(ms);
+      if (delays.length >= 3) {
+        controller.abort();
+      }
+    });
+
+    await consumeRunEventStream({
+      runId: "run-1",
+      initialAfterId: 0,
+      signal: controller.signal,
+      onEvent: vi.fn(),
+      getRunStatus,
+      fetchEvents: async () => [],
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      sleep,
+    });
+
+    expect(delays).toEqual([1000, 2000, 4000]);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it("parses SSE frames that span multiple chunks", async () => {
+    const raw =
+      sseEvent(1, "run_start", { step: 1 }) +
+      sseEvent(2, "run_finished", { step: 2 });
+    const fetchImpl = vi.fn(async () =>
+      streamResponse([raw.slice(0, 13), raw.slice(13, 47), raw.slice(47)]),
+    );
+    const events: number[] = [];
+    await consumeRunEventStream({
+      runId: "run-1",
+      initialAfterId: 0,
+      signal: new AbortController().signal,
+      onEvent: (event) => events.push(event.id),
+      getRunStatus: async () => ({ status: "succeeded" }),
+      fetchEvents: async () => [],
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      sleep: async () => undefined,
+    });
+    expect(events).toEqual([1, 2]);
+  });
+
+  it("decodes multibyte UTF-8 split across chunks", async () => {
+    const bytes = new TextEncoder().encode(
+      sseEvent(1, "run_start", { text: "中文标题" }),
+    );
+    const marker = new TextEncoder().encode("中");
+    const markerIndex = bytes.findIndex(
+      (_, index) =>
+        index + marker.length <= bytes.length &&
+        marker.every((byte, offset) => bytes[index + offset] === byte),
+    );
+    expect(markerIndex).toBeGreaterThan(0);
+    const fetchImpl = vi.fn(async () =>
+      streamResponseBytes([
+        bytes.slice(0, markerIndex + 1),
+        bytes.slice(markerIndex + 1, markerIndex + 2),
+        bytes.slice(markerIndex + 2),
+      ]),
+    );
+    const received: EventModel[] = [];
+    await consumeRunEventStream({
+      runId: "run-1",
+      initialAfterId: 0,
+      signal: new AbortController().signal,
+      onEvent: (event) => received.push(event),
+      getRunStatus: async () => ({ status: "succeeded" }),
+      fetchEvents: async () => [],
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      sleep: async () => undefined,
+    });
+    expect(received).toHaveLength(1);
+    expect(received[0].payload).toEqual({ text: "中文标题" });
+  });
+
+  it("stops without reconnecting or reporting an error when aborted mid-stream", async () => {
+    const controller = new AbortController();
+    const onError = vi.fn();
+    const events: number[] = [];
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        start(streamController) {
+          streamController.enqueue(encoder.encode(sseEvent(1, "run_start")));
+          init?.signal?.addEventListener("abort", () => {
+            streamController.error(new DOMException("Aborted", "AbortError"));
+          });
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    });
+    const getRunStatus = vi.fn(async () => ({ status: "running" }));
+    const sleep = vi.fn(async () => undefined);
+
+    await consumeRunEventStream({
+      runId: "run-1",
+      initialAfterId: 0,
+      signal: controller.signal,
+      onEvent: (event) => {
+        events.push(event.id);
+        if (event.id === 1) {
+          controller.abort();
+        }
+      },
+      onError,
+      getRunStatus,
+      fetchEvents: async () => [],
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      sleep,
+    });
+
+    expect(events).toEqual([1]);
+    expect(onError).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(getRunStatus).not.toHaveBeenCalled();
+    expect(sleep).not.toHaveBeenCalled();
+  });
 });
 
 describe("consumeChatStream", () => {
@@ -203,5 +373,25 @@ describe("consumeChatStream", () => {
       code: "chat_timeout",
       message: "timed out",
     });
+  });
+
+  it("returns false when the stream ends without done or error", async () => {
+    const response = streamResponse([`event: delta\ndata: {"text":"半"}\n\n`]);
+    const onDelta = vi.fn();
+
+    await expect(consumeChatStream(response, { onDelta })).resolves.toBe(false);
+    expect(onDelta).toHaveBeenCalledWith("半");
+  });
+
+  it("returns true when done or error terminates the stream", async () => {
+    const doneResponse = streamResponse([
+      `event: done\ndata: {"message":{"id":2,"role":"assistant","content":"ok"}}\n\n`,
+    ]);
+    const errorResponse = streamResponse([
+      `event: error\ndata: {"code":"chat_error","message":"failed"}\n\n`,
+    ]);
+
+    await expect(consumeChatStream(doneResponse, {})).resolves.toBe(true);
+    await expect(consumeChatStream(errorResponse, {})).resolves.toBe(true);
   });
 });

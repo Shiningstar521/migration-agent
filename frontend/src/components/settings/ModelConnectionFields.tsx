@@ -27,9 +27,14 @@ export function ModelConnectionFields({
 }: ModelConnectionFieldsProps) {
   return (
     <>
-      <Field label="供应商预设" hint="仅用于自动填入 Base URL 与默认模型，最终以填写的值为准。">
+      <Field
+        label="供应商预设"
+        htmlFor="model-provider-preset"
+        hint="仅用于自动填入 Base URL 与默认模型，最终以填写的值为准。"
+      >
         <div className="relative">
           <select
+            id="model-provider-preset"
             value={values.provider}
             onChange={(event) => onProviderChange(event.target.value)}
             className={selectCls}
@@ -51,10 +56,12 @@ export function ModelConnectionFields({
         label="API Key"
         required={!settings.configured}
         error={errors.apiKey}
+        htmlFor="model-api-key"
         hint={keyHintForSettings(settings)}
       >
         <div className="relative">
           <input
+            id="model-api-key"
             type={showKey ? "text" : "password"}
             value={values.apiKey}
             onChange={(event) => onChange("apiKey", event.target.value)}

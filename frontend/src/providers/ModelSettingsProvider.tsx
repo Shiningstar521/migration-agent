@@ -35,15 +35,18 @@ export function ModelSettingsProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const lastLoadedRef = useRef(0);
   const aliveRef = useRef(true);
+  const requestSeqRef = useRef(0);
 
   const load = useCallback(async (force: boolean): Promise<ModelSettings | null> => {
     if (!force && Date.now() - lastLoadedRef.current < REFRESH_THROTTLE_MS) {
       return null;
     }
+    const seq = requestSeqRef.current + 1;
+    requestSeqRef.current = seq;
     setStatus((prev) => (prev === "ready" ? prev : "loading"));
     try {
       const next = await getModelSettings();
-      if (!aliveRef.current) {
+      if (!aliveRef.current || seq !== requestSeqRef.current) {
         return next;
       }
       lastLoadedRef.current = Date.now();
@@ -52,7 +55,7 @@ export function ModelSettingsProvider({ children }: { children: ReactNode }) {
       setStatus("ready");
       return next;
     } catch (caught) {
-      if (aliveRef.current) {
+      if (aliveRef.current && seq === requestSeqRef.current) {
         setError(errorMessage(caught, "加载模型设置失败"));
         setStatus("error");
       }
@@ -80,6 +83,7 @@ export function ModelSettingsProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(async () => load(true), [load]);
 
   const apply = useCallback((next: ModelSettings) => {
+    requestSeqRef.current += 1;
     lastLoadedRef.current = Date.now();
     setSettings(next);
     setError(null);

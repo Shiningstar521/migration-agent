@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { ArrowUp, FileText, Folder, LoaderCircle, MonitorUp } from "lucide-react";
 
 import { browseDirectories, resolveNativePick } from "../../api/endpoints";
@@ -8,6 +8,28 @@ const join = (base: string, name: string) =>
   `${base.replace(/[\\/]+$/, "")}${base.includes("\\") ? "\\" : "/"}${name}`;
 
 const MAX_SAMPLES = 8;
+
+function supportsDirectoryUpload(): boolean {
+  if (typeof document === "undefined") {
+    return false;
+  }
+  return "webkitdirectory" in document.createElement("input");
+}
+
+function parentDirectory(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const index = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+  if (index < 0) {
+    return "";
+  }
+  if (index === 0) {
+    return "/";
+  }
+  if (index === 2 && /^[A-Za-z]:[\\/]/.test(trimmed)) {
+    return trimmed.slice(0, 3);
+  }
+  return trimmed.slice(0, index);
+}
 
 /** Relative child paths of a native directory pick, capped for the fingerprint. */
 function fingerprint(files: FileList | null): { name: string; samples: string[] } {
@@ -28,7 +50,6 @@ function fingerprint(files: FileList | null): { name: string; samples: string[] 
 
 /** Path picker: opens the native OS chooser first, with manual browsing as fallback. */
 export function DirectoryPicker({
-  value,
   onSelect,
   label = "浏览文件",
   mode = "dir",
@@ -50,25 +71,59 @@ export function DirectoryPicker({
   const [resolving, setResolving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const directoryUploadSupported = mode === "dir" && supportsDirectoryUpload();
+
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+    },
+    [],
+  );
 
   const load = useCallback(async (path: string) => {
+    requestSeqRef.current += 1;
+    const seq = requestSeqRef.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setLoading(true);
     setError(null);
     setCandidates([]);
     try {
-      const result = await browseDirectories(path || undefined);
+      const result = await browseDirectories(path || undefined, controller.signal);
+      if (requestSeqRef.current !== seq || controller.signal.aborted) {
+        return;
+      }
       setRoots(result.roots);
       setDirectories(result.directories);
       setFiles(result.files);
       setCurrent(result.path);
     } catch (caught) {
+      if (requestSeqRef.current !== seq || controller.signal.aborted) {
+        return;
+      }
       setError(caught instanceof Error ? caught.message : "读取目录失败");
       setDirectories([]);
       setFiles([]);
     } finally {
-      setLoading(false);
+      if (requestSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, []);
+
+  const openManual = useCallback(
+    async (path: string, message: string | null = null) => {
+      setOpen(true);
+      await load(path);
+      if (message) {
+        setError(message);
+      }
+    },
+    [load],
+  );
 
   const handleNative = async (event: ChangeEvent<HTMLInputElement>) => {
     const picked = event.target.files;
@@ -87,17 +142,36 @@ export function DirectoryPicker({
         finishResolve(result.candidates);
         return;
       }
+      if (mode === "dir" && !directoryUploadSupported) {
+        const entries = Array.from(picked ?? []);
+        const hasRelativePaths = entries.some((entry) =>
+          Boolean((entry as File & { webkitRelativePath?: string }).webkitRelativePath),
+        );
+        if (!hasRelativePaths) {
+          const file = entries[0];
+          if (!file) return;
+          const result = await resolveNativePick({
+            name: file.name,
+            kind: "file",
+            samples: [],
+            file_size: file.size,
+          });
+          const directories = Array.from(
+            new Set(result.candidates.map((candidate) => parentDirectory(candidate))),
+          ).filter(Boolean);
+          finishResolve(directories);
+          return;
+        }
+      }
       const { name, samples } = fingerprint(picked);
       if (!name) {
-        setError("空文件夹无法定位，请改用「手动浏览」选择。");
-        setOpen(true);
+        await openManual("", "空文件夹无法定位，请改用「手动浏览」选择。");
         return;
       }
       const result = await resolveNativePick({ name, kind: "dir", samples, file_size: null });
       finishResolve(result.candidates);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "定位所选位置失败");
-      setOpen(true);
+      await openManual("", caught instanceof Error ? caught.message : "定位所选位置失败");
     } finally {
       setResolving(false);
       if (inputRef.current) inputRef.current.value = "";
@@ -113,9 +187,7 @@ export function DirectoryPicker({
       setOpen(true);
       setError("找到多个同名位置，请选择正确的一项：");
     } else {
-      setError("未能定位所选位置，请确认它在允许的目录内，或改用「手动浏览」。");
-      setOpen(true);
-      void load(value.trim());
+      void openManual("", "未能定位所选位置，请确认它在允许的目录内，或改用「手动浏览」。");
     }
   };
 
@@ -145,27 +217,52 @@ export function DirectoryPicker({
 
   return (
     <>
-      <Button
-        type="button"
-        variant="secondary"
-        size="sm"
-        disabled={resolving}
-        onClick={() => inputRef.current?.click()}
-        title="从本机选择，自动定位到允许目录内的完整路径"
-      >
-        {resolving ? <LoaderCircle size={14} className="animate-spin" /> : <MonitorUp size={14} />}
-        {resolving ? "定位中…" : label}
-      </Button>
+      <span className="inline-flex flex-wrap items-center gap-1.5">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={resolving}
+          onClick={() => inputRef.current?.click()}
+          title={
+            mode === "dir" && !directoryUploadSupported
+              ? "当前浏览器不支持选择文件夹，将按所选文件名定位其所在目录"
+              : "从本机选择，自动定位到允许目录内的完整路径"
+          }
+        >
+          {resolving ? (
+            <LoaderCircle size={14} className="animate-spin" />
+          ) : (
+            <MonitorUp size={14} />
+          )}
+          {resolving ? "定位中…" : label}
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => void openManual(current || "")}
+          title="在允许目录内手动浏览"
+        >
+          <Folder size={14} />
+          手动浏览
+        </Button>
+        {mode === "dir" && !directoryUploadSupported ? (
+          <span className="w-full text-xs text-ink3">
+            当前浏览器不支持直接选择文件夹，将按所选文件名定位所在目录，或使用手动浏览。
+          </span>
+        ) : null}
+      </span>
       <input
         ref={inputRef}
         type="file"
         className="hidden"
         aria-hidden="true"
         tabIndex={-1}
-        multiple={mode === "dir"}
+        multiple={directoryUploadSupported}
         accept={mode === "file" ? extensions?.join(",") : undefined}
         onChange={(event) => void handleNative(event)}
-        {...(mode === "dir" ? { webkitdirectory: "", directory: "" } : {})}
+        {...(directoryUploadSupported ? { webkitdirectory: "", directory: "" } : {})}
       />
       <Modal open={open} onClose={() => setOpen(false)} title={mode === "file" ? "选择文件" : "选择文件夹"}>
         <div className="space-y-3">

@@ -79,10 +79,12 @@ export function TaskCreateForm({
           label="来源仓库路径"
           required
           error={errors.source}
+          htmlFor="task-source-path"
           hint="运行 worker 的本机上的仓库路径，只读不改。"
         >
           <div className="flex items-center gap-2">
             <input
+              id="task-source-path"
               value={form.source}
               onChange={(event) => onChange("source", event.target.value)}
               placeholder="/path/to/repository…"
@@ -95,10 +97,12 @@ export function TaskCreateForm({
           label="验收契约路径"
           required
           error={errors.acceptance}
+          htmlFor="task-acceptance-path"
           hint="独立验收阶段执行的测试契约文件。"
         >
           <div className="flex items-center gap-2">
             <input
+              id="task-acceptance-path"
               value={form.acceptance}
               onChange={(event) => onChange("acceptance", event.target.value)}
               placeholder="/path/to/test_contract.py…"
@@ -125,6 +129,7 @@ export function TaskCreateForm({
         </Field>
         <Field
           label="验证模式"
+          htmlFor="task-validation-mode"
           hint={
             form.validationMode === "docker"
               ? "需要本机已安装 Docker，并提前构建验收镜像。"
@@ -133,6 +138,7 @@ export function TaskCreateForm({
         >
           <div className="relative">
             <select
+              id="task-validation-mode"
               value={form.validationMode}
               onChange={(event) => onChange("validationMode", event.target.value as "host" | "docker")}
               className={selectCls}
@@ -152,6 +158,7 @@ export function TaskCreateForm({
         label={form.validationMode === "host" ? "目标环境路径" : "目标环境路径（可选）"}
         required={form.validationMode === "host"}
         error={errors.targetProject}
+        htmlFor="task-target-project"
         hint={
           form.validationMode === "host"
             ? "host 模式必填：已安装目标版本依赖的 Python 项目目录（含 pyproject.toml / uv.lock）。"
@@ -160,6 +167,7 @@ export function TaskCreateForm({
       >
         <div className="flex items-center gap-2">
           <input
+            id="task-target-project"
             value={form.targetProject}
             onChange={(event) => onChange("targetProject", event.target.value)}
             placeholder="/path/to/target-environment…"

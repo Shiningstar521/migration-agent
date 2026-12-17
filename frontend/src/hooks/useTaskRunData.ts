@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
   getReviewSummary,
@@ -59,13 +59,17 @@ export function useTaskRunData(
   const [run, setRun] = useState<Run | null>(null);
   const [events, setEvents] = useState<TaskEvent[]>([]);
   const [review, setReview] = useState<ReviewSummaryResponse | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
   const [runMissing, setRunMissing] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [loadedTaskId, setLoadedTaskId] = useState<string | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
 
   const selectedRunIdRef = useRef<string | null>(null);
   const loadedTaskIdRef = useRef<string | null>(null);
+  const currentTaskIdRef = useRef(taskId);
+  useLayoutEffect(() => {
+    currentTaskIdRef.current = taskId;
+  }, [taskId]);
   const requestSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
   const debounceRef = useRef<number | null>(null);
@@ -118,6 +122,9 @@ export function useTaskRunData(
     // Review is best-effort: a failing review endpoint must not hide run state.
     if (reviewResult.status === "fulfilled") {
       setReview(reviewResult.value);
+      setReviewError(null);
+    } else {
+      setReviewError(errorMessage(reviewResult.reason, "加载验收结果失败"));
     }
     if (historyResult.status === "fulfilled") {
       setEvents((prev) => mergeEvents(prev, historyResult.value));
@@ -126,14 +133,22 @@ export function useTaskRunData(
 
   const loadAll = useCallback(
     async (showSpinner: boolean, overrideRunQuery?: string | null) => {
+      const requestTaskId = taskId;
+      if (requestTaskId !== currentTaskIdRef.current) {
+        return null;
+      }
       const seq = requestSeqRef.current + 1;
       requestSeqRef.current = seq;
       detailSeqRef.current += 1;
       const query = overrideRunQuery === undefined ? runQuery : overrideRunQuery;
-      const switchingTask = loadedTaskIdRef.current !== taskId;
+      const switchingTask = loadedTaskIdRef.current !== requestTaskId;
+      const isCurrentRequest = () =>
+        aliveRef.current &&
+        requestTaskId === currentTaskIdRef.current &&
+        loadedTaskIdRef.current === requestTaskId &&
+        seq === requestSeqRef.current;
       if (switchingTask) {
-        loadedTaskIdRef.current = taskId;
-        setLoadedTaskId(taskId);
+        loadedTaskIdRef.current = requestTaskId;
         selectedRunIdRef.current = null;
         statusRef.current = null;
         setTask(null);
@@ -141,6 +156,7 @@ export function useTaskRunData(
         setRun(null);
         setEvents([]);
         setReview(null);
+        setReviewError(null);
         setRunMissing(false);
         setPageError(null);
       }
@@ -149,8 +165,8 @@ export function useTaskRunData(
         setPageError(null);
       }
       try {
-        const data: TaskWorkspaceData = await getTask(taskId);
-        if (seq !== requestSeqRef.current || !aliveRef.current) {
+        const data: TaskWorkspaceData = await getTask(requestTaskId);
+        if (!isCurrentRequest()) {
           return data;
         }
         setTask(data.task);
@@ -167,12 +183,14 @@ export function useTaskRunData(
           setRun(null);
           setEvents([]);
           setReview(null);
+          setReviewError(null);
           return data;
         }
         if (selectedRunIdRef.current !== selected.id) {
           setRun(null);
           setEvents([]);
           setReview(null);
+          setReviewError(null);
         }
         selectedRunIdRef.current = selected.id;
         const [detailResult, eventsResult, reviewResult] = await Promise.allSettled([
@@ -180,7 +198,7 @@ export function useTaskRunData(
           listAllEvents(selected.id),
           getReviewSummary(selected.id),
         ]);
-        if (seq !== requestSeqRef.current || !aliveRef.current) {
+        if (!isCurrentRequest()) {
           return data;
         }
         if (detailResult.status === "rejected") {
@@ -192,16 +210,23 @@ export function useTaskRunData(
         setPageError(null);
         statusRef.current = detail.status;
         setRun(detail);
-        setEvents(eventsResult.status === "fulfilled" ? eventsResult.value : []);
-        setReview(reviewResult.status === "fulfilled" ? reviewResult.value : null);
+        if (eventsResult.status === "fulfilled") {
+          setEvents((prev) => mergeEvents(prev, eventsResult.value));
+        }
+        if (reviewResult.status === "fulfilled") {
+          setReview(reviewResult.value);
+          setReviewError(null);
+        } else {
+          setReviewError(errorMessage(reviewResult.reason, "加载验收结果失败"));
+        }
         return data;
       } catch (caught) {
-        if (seq === requestSeqRef.current && aliveRef.current) {
+        if (isCurrentRequest()) {
           setPageError(errorMessage(caught, "加载任务详情失败"));
         }
         return null;
       } finally {
-        if (seq === requestSeqRef.current && aliveRef.current) {
+        if (isCurrentRequest()) {
           setLoading(false);
         }
       }
@@ -286,8 +311,9 @@ export function useTaskRunData(
     run,
     events,
     review,
+    reviewError,
     runMissing,
-    loading: loading || loadedTaskId !== taskId,
+    loading: loading || (task !== null && task.id !== taskId),
     pageError,
     streamActive,
     latestEventId,

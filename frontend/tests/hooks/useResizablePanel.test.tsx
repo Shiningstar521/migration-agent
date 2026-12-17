@@ -91,4 +91,44 @@ describe("useResizablePanel", () => {
     );
     expect(result.current.panelStyle).toEqual({ "--panel-w": "260px" });
   });
+
+  it("supports keyboard resizing and exposes separator aria values", () => {
+    const { result } = renderHook(() =>
+      useResizablePanel({ ...options, handleEdge: "end" }),
+    );
+    expect(result.current.handleProps["aria-valuenow"]).toBe(260);
+    act(() =>
+      result.current.handleProps.onKeyDown({
+        key: "ArrowRight",
+        preventDefault: () => undefined,
+      } as never),
+    );
+    expect(result.current.width).toBe(276);
+    expect(result.current.handleProps["aria-valuenow"]).toBe(276);
+    act(() =>
+      result.current.handleProps.onKeyDown({
+        key: "End",
+        preventDefault: () => undefined,
+      } as never),
+    );
+    expect(result.current.width).toBe(420);
+    act(() =>
+      result.current.handleProps.onKeyDown({
+        key: "Home",
+        preventDefault: () => undefined,
+      } as never),
+    );
+    expect(result.current.width).toBe(200);
+  });
+
+  it("ignores corrupted storage values and clamps out-of-range widths", () => {
+    window.localStorage.setItem("ma.test.width", JSON.stringify("wide"));
+    const first = renderHook(() => useResizablePanel({ ...options, handleEdge: "end" }));
+    expect(first.result.current.width).toBe(260);
+    first.unmount();
+
+    window.localStorage.setItem("ma.test.width", "9999");
+    const second = renderHook(() => useResizablePanel({ ...options, handleEdge: "end" }));
+    expect(second.result.current.width).toBe(420);
+  });
 });

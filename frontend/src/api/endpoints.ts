@@ -175,22 +175,42 @@ export async function postChatMessage(
   );
 }
 
-export async function getReviewSummary(runId: string): Promise<ReviewSummaryResponse> {
-  return apiFetch<ReviewSummaryResponse>(`/runs/${idPart(runId)}/review`);
+export async function getReviewSummary(
+  runId: string,
+  signal?: AbortSignal,
+): Promise<ReviewSummaryResponse> {
+  return apiFetch<ReviewSummaryResponse>(
+    `/runs/${idPart(runId)}/review`,
+    signal ? { signal } : undefined,
+  );
 }
 
-export async function fetchArtifactBlob(runId: string, kind: string): Promise<Blob> {
-  return apiFetchBlob(`/runs/${idPart(runId)}/artifacts/${idPart(kind)}`);
+export async function fetchArtifactBlob(
+  runId: string,
+  kind: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  return apiFetchBlob(`/runs/${idPart(runId)}/artifacts/${idPart(kind)}`, fetch, signal);
 }
 
-export async function fetchArtifactText(runId: string, kind: string): Promise<string> {
-  const blob = await fetchArtifactBlob(runId, kind);
+export async function fetchArtifactText(
+  runId: string,
+  kind: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const blob = await fetchArtifactBlob(runId, kind, signal);
   return blob.text();
 }
 
-export async function browseDirectories(path?: string): Promise<DirectoryBrowseResponse> {
+export async function browseDirectories(
+  path?: string,
+  signal?: AbortSignal,
+): Promise<DirectoryBrowseResponse> {
   const query = path ? `?path=${encodeURIComponent(path)}` : "";
-  return apiFetch<DirectoryBrowseResponse>(`/fs/browse${query}`);
+  return apiFetch<DirectoryBrowseResponse>(
+    `/fs/browse${query}`,
+    signal ? { signal } : undefined,
+  );
 }
 
 export async function resolveNativePick(

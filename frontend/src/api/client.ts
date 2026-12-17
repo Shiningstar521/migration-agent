@@ -102,10 +102,12 @@ export async function apiFetch<T>(
 export async function apiFetchBlob(
   path: string,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<Blob> {
   const response = await fetchImpl(`${apiBase()}${path}`, {
     headers: authHeaders(),
     cache: "no-store",
+    signal,
   });
   if (!response.ok) {
     throw parseErrorResponse(response.status, await readErrorBody(response));

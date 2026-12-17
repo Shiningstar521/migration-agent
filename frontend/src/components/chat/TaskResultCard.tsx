@@ -1,4 +1,4 @@
-import { CheckCircle2, Download, FileSearch, ShieldCheck } from "lucide-react";
+import { CheckCircle2, Download, FileSearch, RotateCcw, ShieldCheck } from "lucide-react";
 
 import type { ReviewSummaryResponse, Run } from "../../api/types";
 import { formatNumber } from "../../lib/format";
@@ -8,11 +8,15 @@ import { Badge, Button } from "../ui";
 export function TaskResultCard({
   run,
   review,
+  reviewError = null,
+  onRetryReview,
   onOpenReview,
   onExport,
 }: {
   run: Run;
   review: ReviewSummaryResponse | null;
+  reviewError?: string | null;
+  onRetryReview?: () => void;
   onOpenReview: () => void;
   onExport: () => void;
 }) {
@@ -21,8 +25,10 @@ export function TaskResultCard({
   const additions = review?.total_additions ?? 0;
   const deletions = review?.total_deletions ?? 0;
   const sourceUnchanged = review?.source_unchanged ?? run.sourceUnchanged;
-  const subtitle =
-    passed === false
+  const reviewFailed = review === null && Boolean(reviewError);
+  const subtitle = reviewFailed
+    ? `验收结果加载失败：${reviewError}`
+    : passed === false
       ? sourceUnchanged === false
         ? "独立验收未通过，源仓库可能已发生变更"
         : "独立验收未通过，请查看验收输出"
@@ -48,16 +54,29 @@ export function TaskResultCard({
             <p className="mt-0.5 text-xs text-ink3">{subtitle}</p>
           </div>
         </div>
-        <Badge tone={passed === false ? "danger" : passed === true ? "success" : "neutral"}>
-          {passed === false
-            ? "验收未通过"
-            : passed === true
-              ? "验收通过"
-              : review === null
-                ? "等待验收结果"
-                : "未找到验收结果"}
+        <Badge tone={reviewFailed || passed === false ? "danger" : passed === true ? "success" : "neutral"}>
+          {reviewFailed
+            ? "加载失败"
+            : passed === false
+              ? "验收未通过"
+              : passed === true
+                ? "验收通过"
+                : review === null
+                  ? "等待验收结果"
+                  : "未找到验收结果"}
         </Badge>
       </div>
+
+      {review !== null && reviewError ? (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger">
+          <span>刷新失败，重试：{reviewError}</span>
+          {onRetryReview ? (
+            <button type="button" className="font-medium underline" onClick={onRetryReview}>
+              重试
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
         {[
@@ -109,6 +128,16 @@ export function TaskResultCard({
               : "源仓库未改变 · 补丁仅存在于任务副本"}
         </span>
         <div className="flex gap-2">
+          {reviewFailed && onRetryReview ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<RotateCcw size={14} />}
+              onClick={onRetryReview}
+            >
+              重试加载
+            </Button>
+          ) : null}
           <Button variant="secondary" size="sm" icon={<Download size={14} />} onClick={onExport}>
             导出补丁
           </Button>

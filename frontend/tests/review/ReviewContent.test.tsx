@@ -18,7 +18,6 @@ vi.mock("../../src/api/endpoints", () => ({
   getReviewSummary: vi.fn(),
   fetchArtifactText: vi.fn(),
   getTask: vi.fn(),
-  getReviewSummaryIfAny: vi.fn(),
 }));
 
 vi.mock("../../src/lib/download", async (importOriginal) => {
@@ -193,10 +192,10 @@ describe("ReviewContent", () => {
     });
     setArtifactsOk();
     const { rerender } = render(<ReviewContent runId="r1" onClose={() => undefined} />);
-    await waitFor(() => expect(getReviewSummary).toHaveBeenCalledWith("r1"));
+    await waitFor(() => expect(getReviewSummary).toHaveBeenCalledWith("r1", expect.any(AbortSignal)));
     expect(await screen.findByText("变更文件 · 2")).toBeInTheDocument();
     rerender(<ReviewContent runId="r2" onClose={() => undefined} />);
-    await waitFor(() => expect(getReviewSummary).toHaveBeenCalledWith("r2"));
+    await waitFor(() => expect(getReviewSummary).toHaveBeenCalledWith("r2", expect.any(AbortSignal)));
     expect(await screen.findByText("加载审查数据…")).toBeInTheDocument();
     expect(screen.queryByText("变更文件 · 2")).not.toBeInTheDocument();
     resolvers[0]?.(
@@ -239,7 +238,7 @@ describe("ReviewPage run selection", () => {
         </Routes>
       </MemoryRouter>,
     );
-    await waitFor(() => expect(getReviewSummary).toHaveBeenCalledWith("r2"));
+    await waitFor(() => expect(getReviewSummary).toHaveBeenCalledWith("r2", expect.any(AbortSignal)));
     const back = await screen.findByRole("button", { name: "返回任务" });
     await user.click(back);
     expect(await screen.findByText("task-location:?run=r2")).toBeInTheDocument();
@@ -261,6 +260,27 @@ describe("ReviewPage run selection", () => {
         </Routes>
       </MemoryRouter>,
     );
-    await waitFor(() => expect(getReviewSummary).toHaveBeenCalledWith("r1"));
+    await waitFor(() => expect(getReviewSummary).toHaveBeenCalledWith("r1", expect.any(AbortSignal)));
+  });
+
+  it("warns and falls back when the explicit ?run= is missing", async () => {
+    vi.mocked(getTask).mockResolvedValue(
+      taskResponse({ id: "t1" }, [
+        { id: "r1", status: "succeeded", finished_at: "2026-01-01T00:10:00Z" },
+      ]),
+    );
+    vi.mocked(getReviewSummary).mockResolvedValue(reviewSummary({ run_id: "r1" }));
+    setArtifactsOk();
+    render(
+      <MemoryRouter initialEntries={["/app/tasks/t1/review?run=missing"]}>
+        <Routes>
+          <Route path="/app/tasks/:taskId/review" element={<ReviewPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() =>
+      expect(getReviewSummary).toHaveBeenCalledWith("r1", expect.any(AbortSignal)),
+    );
+    expect(await screen.findByText(/指定的运行记录不存在/)).toBeInTheDocument();
   });
 });

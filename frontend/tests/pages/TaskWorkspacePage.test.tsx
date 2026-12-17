@@ -55,7 +55,7 @@ vi.mock("../../src/api/events", async (importOriginal) => {
   return {
     ...actual,
     consumeRunEventStream: vi.fn(() => new Promise<void>(() => undefined)),
-    consumeChatStream: vi.fn(async () => undefined),
+    consumeChatStream: vi.fn(async () => true),
   };
 });
 

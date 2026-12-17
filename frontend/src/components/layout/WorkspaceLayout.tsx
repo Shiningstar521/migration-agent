@@ -65,7 +65,11 @@ export function WorkspaceLayout() {
   const { configured, modelName } = useModelSettings();
   const { configured: tokenConfigured } = useAccessToken();
 
-  const [collapsed, setCollapsed] = usePersistentState("ma.sidebar", false);
+  const [collapsed, setCollapsed] = usePersistentState(
+    "ma.sidebar",
+    false,
+    (value): value is boolean => typeof value === "boolean",
+  );
   const [narrowOpen, setNarrowOpen] = useState(false);
   const [tokenOpen, setTokenOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<TaskSummary | null>(null);

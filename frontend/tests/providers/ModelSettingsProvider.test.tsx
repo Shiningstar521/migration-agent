@@ -98,6 +98,31 @@ describe("ModelSettingsProvider", () => {
     await waitFor(() => expect(getModelSettings).toHaveBeenCalledTimes(1));
   });
 
+  it("ignores a stale load response after a newer load resolves", async () => {
+    let resolveFirst: ((value: ReturnType<typeof modelSettingsResponse>) => void) | null = null;
+    vi.mocked(getModelSettings)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(modelSettingsResponse({ model: "deepseek-chat" }));
+    renderProvider();
+    fireEvent.click(screen.getByRole("button", { name: "manual-refresh" }));
+    await waitFor(() => expect(screen.getByTestId("model")).toHaveTextContent("deepseek-chat"));
+
+    await act(async () => {
+      (resolveFirst as ((value: ReturnType<typeof modelSettingsResponse>) => void) | null)?.(
+        modelSettingsResponse({ model: "stale-model" }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId("model")).toHaveTextContent("deepseek-chat");
+    expect(screen.getByTestId("status")).toHaveTextContent("ready");
+  });
+
   it("keeps rendering usable after a failed load and can retry", async () => {
     vi.mocked(getModelSettings)
       .mockRejectedValueOnce(new Error("network down"))

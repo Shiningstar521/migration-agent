@@ -82,6 +82,7 @@ const STATUS_LABELS: Record<string, string> = {
   model_format_error: "模型输出格式错误",
   confirmation_error: "确认失败",
   budget_exhausted: "预算耗尽",
+  budget_topup: "预算耗尽",
   tool_failure: "工具失败",
   model_error: "模型错误",
   context_limit: "上下文超限",
@@ -114,6 +115,10 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 export function statusLabel(token: string): string {
+  if (token.startsWith("budget_topup:")) {
+    const reason = token.slice("budget_topup:".length).trim();
+    return `预算耗尽（${STATUS_LABELS[reason] ?? reason}）`;
+  }
   return STATUS_LABELS[token] ?? token;
 }
 

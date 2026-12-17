@@ -98,6 +98,8 @@ function mapUsage(raw: Record<string, unknown> | null | undefined): RunUsage | n
     maxModelCalls: num(limits.max_model_calls, num(raw.max_model_calls, 0)),
     maxToolCalls: num(limits.max_tool_calls, num(raw.max_tool_calls, 0)),
     maxTokens: num(limits.max_tokens, num(raw.max_tokens, 0)),
+    elapsedSeconds: num(raw.elapsed_seconds, 0),
+    maxSeconds: num(limits.max_seconds, num(raw.max_seconds, 0)),
   };
 }
 

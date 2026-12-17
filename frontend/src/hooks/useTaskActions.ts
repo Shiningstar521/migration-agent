@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import {
   cancelRun,
@@ -53,6 +53,14 @@ export function useTaskActions({
   );
   const [busy, setBusy] = useState(false);
   const lockRef = useRef(false);
+  const currentTaskIdRef = useRef<string | null>(task?.id ?? null);
+  const reloadLatestRef = useRef(reloadLatest);
+  useLayoutEffect(() => {
+    currentTaskIdRef.current = task?.id ?? null;
+  }, [task?.id]);
+  useLayoutEffect(() => {
+    reloadLatestRef.current = reloadLatest;
+  }, [reloadLatest]);
 
   const exclusive = useCallback(async (work: () => Promise<void>) => {
     if (lockRef.current) {
@@ -88,11 +96,25 @@ export function useTaskActions({
         await confirmRun(targetId, true);
       } catch (caught) {
         const code = errorCodeOf(caught);
-        setActionError(
-          code === "model_not_configured"
-            ? { code, message: "模型未配置，请先完成模型设置" }
-            : errorPayload(caught, "批准计划失败"),
-        );
+        if (code === "model_not_configured") {
+          setActionError({ code, message: "模型未配置，请先完成模型设置" });
+        } else if (code === "preflight_failed") {
+          let details: string[] = [];
+          try {
+            details = preflightErrorMessages(await getPreflight(targetId));
+          } catch {
+            // Fall back to a generic message below.
+          }
+          setActionError({
+            code,
+            message: details.length
+              ? `计划批准前检查未通过：${details.join("；")}`
+              : "计划批准前检查未通过，请检查任务工作区与检查点",
+            details,
+          });
+        } else {
+          setActionError(errorPayload(caught, "批准计划失败"));
+        }
         await refreshRunById(targetId).catch(() => undefined);
         return;
       }
@@ -132,8 +154,9 @@ export function useTaskActions({
         return;
       }
       await refreshRunById(run.id).catch(() => undefined);
+      onTasksChanged?.();
     });
-  }, [errorPayload, exclusive, refreshRunById, run, setActionError]);
+  }, [errorPayload, exclusive, onTasksChanged, refreshRunById, run, setActionError]);
 
   const resume = useCallback(() => {
     if (!run) {
@@ -214,6 +237,8 @@ export function useTaskActions({
       if (!task || lockRef.current) {
         return false;
       }
+      const startTaskId = task.id;
+      const isCurrentTask = () => currentTaskIdRef.current === startTaskId;
       let started = false;
       await exclusive(async () => {
         try {
@@ -226,16 +251,20 @@ export function useTaskActions({
                 ? `${existing}\n\n${trimmed}`
                 : trimmed;
           if (nextDescription && nextDescription !== existing) {
-            await updateDraft(task.id, { description: nextDescription });
+            await updateDraft(startTaskId, { description: nextDescription });
           }
-          await startDraftRequest(task.id);
+          await startDraftRequest(startTaskId);
           started = true;
         } catch (caught) {
           const code = errorCodeOf(caught);
           if (code === "task_already_started") {
-            setActionError(null);
-            await reloadLatest();
+            if (isCurrentTask()) {
+              setActionError(null);
+              await reloadLatestRef.current();
+            }
             onTasksChanged?.();
+          } else if (!isCurrentTask()) {
+            return;
           } else if (code === "model_not_configured") {
             setActionError({ code, message: "模型未配置，请先完成模型设置" });
           } else if (code === "validation_environment_unavailable") {
@@ -248,13 +277,13 @@ export function useTaskActions({
           }
         }
       });
-      if (started) {
-        await reloadLatest();
+      if (started && isCurrentTask()) {
+        await reloadLatestRef.current();
         onTasksChanged?.();
       }
-      return started;
+      return started && isCurrentTask();
     },
-    [errorPayload, exclusive, onTasksChanged, reloadLatest, setActionError, task],
+    [errorPayload, exclusive, onTasksChanged, setActionError, task],
   );
 
   const clearActionError = useCallback(() => setActionError(null), [setActionError]);

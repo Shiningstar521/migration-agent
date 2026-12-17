@@ -2,6 +2,9 @@ import type { Monaco } from "@monaco-editor/react";
 
 export const MONACO_THEME = "migration-paper";
 export const MONACO_THEME_DARK = "migration-paper-dark";
+export const DIFF_VIEWER_HEIGHT = "520px";
+export const MONACO_FONT_SIZE = 13;
+export const MONACO_LINE_HEIGHT = 20;
 
 /** Dusk-navy Monaco theme aligned with styles/theme.css tokens. */
 export function defineMigrationMonacoTheme(monaco: Monaco): void {

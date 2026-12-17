@@ -28,11 +28,15 @@ function settle<T>(promise: Promise<T>): Promise<Result<T>> {
 
 export function useReviewData(runId: string | null | undefined) {
   const [data, setData] = useState<ReviewData | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(runId));
   const [error, setError] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async (targetRunId: string) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     const seq = requestSeqRef.current + 1;
     requestSeqRef.current = seq;
     setData(null);
@@ -40,12 +44,12 @@ export function useReviewData(runId: string | null | undefined) {
     setError(null);
     try {
       const [summaryResult, diffResult, snapshotResult, resultArtifact] = await Promise.all([
-        settle(getReviewSummary(targetRunId)),
-        settle(fetchArtifactText(targetRunId, "diff")),
-        settle(fetchArtifactText(targetRunId, "initial_snapshot")),
-        settle(fetchArtifactText(targetRunId, "result")),
+        settle(getReviewSummary(targetRunId, controller.signal)),
+        settle(fetchArtifactText(targetRunId, "diff", controller.signal)),
+        settle(fetchArtifactText(targetRunId, "initial_snapshot", controller.signal)),
+        settle(fetchArtifactText(targetRunId, "result", controller.signal)),
       ]);
-      if (seq !== requestSeqRef.current) {
+      if (seq !== requestSeqRef.current || controller.signal.aborted) {
         return;
       }
       if (!summaryResult.ok) {
@@ -107,7 +111,7 @@ export function useReviewData(runId: string | null | undefined) {
         warnings,
       });
     } catch (caught) {
-      if (seq === requestSeqRef.current) {
+      if (seq === requestSeqRef.current && !controller.signal.aborted) {
         setError(errorMessage(caught, "加载审查数据失败"));
         setData(null);
       }
@@ -120,6 +124,7 @@ export function useReviewData(runId: string | null | undefined) {
 
   useEffect(() => {
     if (!runId) {
+      abortRef.current?.abort();
       setData(null);
       setError(null);
       setLoading(false);
@@ -128,6 +133,8 @@ export function useReviewData(runId: string | null | undefined) {
     void load(runId);
     return () => {
       requestSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
     };
   }, [load, runId]);
 
@@ -137,5 +144,6 @@ export function useReviewData(runId: string | null | undefined) {
     }
   }, [load, runId]);
 
-  return { data, loading, error, reload };
+  const initialLoading = Boolean(runId) && data === null && error === null;
+  return { data, loading: loading || initialLoading, error, reload };
 }

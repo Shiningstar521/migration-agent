@@ -26,9 +26,8 @@ export function ComposerModelBadge({
   const navigate = useNavigate();
   const { configured, modelName, apply } = useModelSettings();
   const [switching, setSwitching] = useState(false);
-  const effectiveName = configured
-    ? taskModelName?.trim() || modelName || "未配置模型"
-    : "未配置模型";
+  const taskOverride = taskModelName?.trim() || "";
+  const effectiveName = configured ? taskOverride || modelName || "未配置模型" : "未配置模型";
 
   const handlePick = async (item: (typeof QUICK_MODELS)[number]) => {
     if (!configured || switching) {
@@ -79,6 +78,26 @@ export function ComposerModelBadge({
         <Cpu size={14} className="shrink-0 text-danger" />
         <span className="max-w-[190px] truncate font-medium text-danger" title="未配置模型">
           未配置模型
+        </span>
+      </button>
+    );
+  }
+
+  if (taskOverride) {
+    return (
+      <button
+        type="button"
+        aria-label="当前模型与切换"
+        title={`当前任务指定模型 ${taskOverride}；全局快捷切换不会影响此任务，可在模型设置页调整全局默认，或在草稿编辑中清空任务级模型名称。`}
+        onClick={() => navigate("/app/settings/model")}
+        className="flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-colors hover:bg-muted"
+      >
+        <Cpu size={14} className="shrink-0 text-ink3" />
+        <span className="max-w-[190px] truncate font-medium text-ink2" title={effectiveName}>
+          {effectiveName}
+        </span>
+        <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[11px] text-ink3">
+          任务指定
         </span>
       </button>
     );

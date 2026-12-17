@@ -25,6 +25,8 @@ export interface ChatPanelProps {
   onSend: (content: string) => Promise<boolean>;
   onStop: () => void;
   review: ReviewSummaryResponse | null;
+  reviewError?: string | null;
+  onRetryReview?: () => void;
   busy: boolean;
   actionError: ActionError | null;
   onOpenSettings: () => void;
@@ -39,6 +41,7 @@ export interface ChatPanelProps {
     max_repair_rounds?: number;
     max_execute_turns?: number;
     max_tokens?: number;
+    max_seconds?: number;
   }) => void;
   onRedeliver: () => void;
   onStart: (description: string) => Promise<boolean>;
@@ -64,6 +67,8 @@ export function ChatPanel(props: ChatPanelProps) {
     onSend,
     onStop,
     review,
+    reviewError,
+    onRetryReview,
     busy,
     actionError,
     onOpenSettings,
@@ -146,6 +151,7 @@ export function ChatPanel(props: ChatPanelProps) {
       onInputChange={setInput}
       centered={centered}
       streaming={streaming}
+      historyLoading={messagesLoading}
       modelConfigured={modelConfigured}
       busy={busy}
       onSend={onSend}
@@ -197,6 +203,8 @@ export function ChatPanel(props: ChatPanelProps) {
             task={task}
             run={run}
             review={review}
+            reviewError={reviewError}
+            onRetryReview={onRetryReview}
             handlers={{
               busy,
               onApprove: props.onApprove,

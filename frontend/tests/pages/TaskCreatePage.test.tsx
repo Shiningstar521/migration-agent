@@ -286,12 +286,12 @@ describe("TaskCreatePage", () => {
     await user.type(timeoutInput, "99999");
     const filesInput = screen.getByLabelText("上下文文件上限");
     await user.clear(filesInput);
-    await user.type(filesInput, "501");
+    await user.type(filesInput, "101");
     await user.click(screen.getByRole("button", { name: /创建任务/ }));
     expect(createDraft).not.toHaveBeenCalled();
     expect(await screen.findByText("请修正表单中的错误后再提交。")).toBeInTheDocument();
     expect(screen.getByText("超时秒数需在 1–7200 之间")).toBeInTheDocument();
-    expect(screen.getByText("上下文文件上限需为 1–500 的整数")).toBeInTheDocument();
+    expect(screen.getByText("上下文文件上限需为 1–100 的整数")).toBeInTheDocument();
   });
 
   it("deletes a draft from edit mode after confirmation", async () => {

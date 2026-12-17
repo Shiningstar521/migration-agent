@@ -73,16 +73,10 @@ export function Sidebar({
     >
       {resizable ? (
         <div
-          role="separator"
           aria-label="调整侧边栏宽度"
-          aria-orientation="vertical"
           title="拖拽调整宽度，双击恢复默认"
-          tabIndex={0}
           className="resize-handle right-0"
           onDoubleClick={reset}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") reset();
-          }}
           {...handleProps}
         />
       ) : null}

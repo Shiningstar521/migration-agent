@@ -26,6 +26,12 @@ function limitView(run: Run): LimitView {
       return { label: "工具调用", current: usage.toolCalls, limit: usage.maxToolCalls };
     case "max_tokens":
       return { label: "Token", current: usage.totalTokens, limit: usage.maxTokens };
+    case "max_seconds":
+      return {
+        label: "时间（秒）",
+        current: Math.round(usage.elapsedSeconds ?? 0),
+        limit: Math.round(usage.maxSeconds ?? 0),
+      };
     default:
       return fallback;
   }

@@ -130,12 +130,12 @@ export function validateTaskFormNumbers(form: TaskFormValues): Record<string, st
     errors.timeoutSeconds = "超时秒数需在 1–7200 之间";
   }
   const files = Number(form.maxContextFiles);
-  if (!Number.isInteger(files) || files < 1 || files > 500) {
-    errors.maxContextFiles = "上下文文件上限需为 1–500 的整数";
+  if (!Number.isInteger(files) || files < 1 || files > 100) {
+    errors.maxContextFiles = "上下文文件上限需为 1–100 的整数";
   }
   const bytes = Number(form.maxContextBytes);
-  if (!Number.isInteger(bytes) || bytes < 1 || bytes > 5_000_000) {
-    errors.maxContextBytes = "上下文字节上限需为 1–5000000 的整数";
+  if (!Number.isInteger(bytes) || bytes < 1 || bytes > 1_000_000) {
+    errors.maxContextBytes = "上下文字节上限需为 1–1000000 的整数";
   }
   const budget = form.budget;
   const integerRules: [keyof Budget, number, number, string][] = [

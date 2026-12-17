@@ -36,6 +36,8 @@ export function TaskWorkspacePage() {
     run,
     events,
     review,
+    reviewError,
+    refreshRun,
     runMissing,
     loading,
     pageError,
@@ -51,6 +53,7 @@ export function TaskWorkspacePage() {
     initialCursor: latestEventId,
     active: streamActive,
     onEvent: handleStreamEvent,
+    onClosed: refreshRun,
   });
 
   const task = loadedTask && loadedTask.id === id ? loadedTask : null;
@@ -185,6 +188,8 @@ export function TaskWorkspacePage() {
           onSend={chat.send}
           onStop={chat.stop}
           review={review}
+          reviewError={reviewError}
+          onRetryReview={refreshRun}
           busy={busy}
           actionError={actionError}
           onOpenSettings={() => navigate("/app/settings/model")}

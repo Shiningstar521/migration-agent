@@ -25,10 +25,27 @@ const REASON_TO_FIELD: Record<string, { key: LimitKey; label: string; amount: nu
   turn_limit: { key: "max_execute_turns", label: "执行轮次", amount: 10 },
 };
 
+const MAX_INCREMENT_BY_FIELD: Record<LimitKey, number> = {
+  max_model_calls: 1_000,
+  max_tool_calls: 5_000,
+  max_repair_rounds: 50,
+  max_tokens: 20_000_000,
+  max_execute_turns: 1_000,
+  max_seconds: 7_200,
+};
+
+function clampIncrement(entry: { key: LimitKey; label: string; amount: number }) {
+  return {
+    ...entry,
+    amount: Math.min(entry.amount, MAX_INCREMENT_BY_FIELD[entry.key]),
+  };
+}
+
 function parseExhausted(stopReason: string | null): { key: LimitKey; label: string; amount: number } | null {
   if (!stopReason) return null;
   const reason = stopReason.split(":")[1] ?? "";
-  return REASON_TO_FIELD[reason] ?? null;
+  const entry = REASON_TO_FIELD[reason];
+  return entry ? clampIncrement(entry) : null;
 }
 
 /** Fallback when the reason is missing: pick the closest-to-full visible budget. */
@@ -40,9 +57,9 @@ function suggestIncrement(usage: RunUsage | null): { key: LimitKey; label: strin
       [{ key: "max_tool_calls", label: "工具调用", amount: 40 }, usage.maxToolCalls > 0 ? usage.toolCalls / usage.maxToolCalls : 0],
     ];
     ratios.sort((a, b) => b[1] - a[1]);
-    return ratios[0][0];
+    return clampIncrement(ratios[0][0]);
   }
-  return { key: "max_tokens", label: "Token", amount: 300_000 };
+  return clampIncrement({ key: "max_tokens", label: "Token", amount: 300_000 });
 }
 
 export function BudgetTopupCard({

@@ -320,6 +320,8 @@ export interface RunUsage {
   maxModelCalls: number;
   maxToolCalls: number;
   maxTokens: number;
+  elapsedSeconds?: number;
+  maxSeconds?: number;
 }
 
 export interface Run {

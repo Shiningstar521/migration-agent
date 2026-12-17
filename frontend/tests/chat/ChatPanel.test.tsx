@@ -168,32 +168,17 @@ describe("ChatPanel", () => {
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
-  it("shows the task model override and quick-switches with full provider/base_url", async () => {
+  it("shows a task model override read-only and links to model settings", async () => {
     vi.mocked(getModelSettings).mockResolvedValue(modelSettingsResponse());
-    vi.mocked(updateModelSettings).mockResolvedValue(
-      modelSettingsResponse({
-        provider: "openai",
-        model: "gpt-4o-mini",
-        baseUrl: "https://api.openai.com/v1",
-      }),
-    );
     const user = userEvent.setup();
     renderChat(props({ run: runWith("running"), task: { ...task, modelName: "deepseek-chat" } }));
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "当前模型与切换" })).toHaveTextContent(
-        "deepseek-chat",
-      ),
-    );
-    await user.click(screen.getByRole("button", { name: "当前模型与切换" }));
-    await user.click(await screen.findByRole("menuitem", { name: /gpt-4o-mini/ }));
-    await waitFor(() => expect(updateModelSettings).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(updateModelSettings).mock.calls[0][0]).toEqual({
-      provider: "openai",
-      model: "gpt-4o-mini",
-      base_url: "https://api.openai.com/v1",
-    });
-    // Task-level override still takes precedence for the effective badge label.
-    expect(screen.getByRole("button", { name: "当前模型与切换" })).toHaveTextContent("deepseek-chat");
+    const badge = await screen.findByRole("button", { name: "当前模型与切换" });
+    await waitFor(() => expect(badge).toHaveTextContent("deepseek-chat"));
+    expect(badge).toHaveTextContent("任务指定");
+    expect(badge).toHaveAttribute("title", expect.stringContaining("全局快捷切换不会影响此任务"));
+    await user.click(badge);
+    expect(await screen.findByText("模型设置页")).toBeInTheDocument();
+    expect(updateModelSettings).not.toHaveBeenCalled();
   });
 
   it("navigates to model settings when unconfigured", async () => {

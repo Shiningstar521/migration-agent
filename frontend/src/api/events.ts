@@ -1,5 +1,5 @@
 import { getToken } from "../lib/token";
-import { apiBase, authHeaders, parseErrorResponse, readErrorBody } from "./client";
+import { ApiClientError, apiBase, authHeaders, parseErrorResponse, readErrorBody } from "./client";
 import type { EventModel } from "./types";
 
 export interface SseFrame {
@@ -147,15 +147,14 @@ export async function consumeRunEventStream(options: RunEventStreamOptions): Pro
   const sleep = options.sleep ?? defaultSleep;
   const tokenGetter = options.getToken ?? getToken;
   let cursor = initialAfterId;
-  const seen = new Set<number>();
   let backoff = INITIAL_BACKOFF_MS;
 
   const emit = (event: EventModel) => {
-    if (signal.aborted || event.id <= cursor || seen.has(event.id)) {
+    if (signal.aborted || event.id <= cursor) {
       return;
     }
-    seen.add(event.id);
     cursor = event.id;
+    backoff = INITIAL_BACKOFF_MS;
     onEvent(event);
   };
 
@@ -187,7 +186,6 @@ export async function consumeRunEventStream(options: RunEventStreamOptions): Pro
       if (!response.ok) {
         throw parseErrorResponse(response.status, await readErrorBody(response));
       }
-      backoff = INITIAL_BACKOFF_MS;
       if (response.body) {
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -224,6 +222,10 @@ export async function consumeRunEventStream(options: RunEventStreamOptions): Pro
       }
     } catch (error) {
       if (signal.aborted) {
+        return;
+      }
+      if (error instanceof ApiClientError && error.status >= 400 && error.status < 500) {
+        onError?.(error);
         return;
       }
       onError?.(error);

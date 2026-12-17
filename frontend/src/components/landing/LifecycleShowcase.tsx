@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { CheckCircle2, ShieldCheck } from "lucide-react";
 
 import { useMediaQuery } from "../../hooks/useMediaQuery";
@@ -106,14 +106,17 @@ const PANEL_LABELS = [
   "review · diff 导出",
 ];
 const SLIDE_OFFSET = [
-  "translate-x-0",
-  "-translate-x-[14.2857%]",
-  "-translate-x-[28.5714%]",
-  "-translate-x-[42.8571%]",
-  "-translate-x-[57.1429%]",
-  "-translate-x-[71.4286%]",
-  "-translate-x-[85.7143%]",
+  "lifecycle-offset-0",
+  "lifecycle-offset-1",
+  "lifecycle-offset-2",
+  "lifecycle-offset-3",
+  "lifecycle-offset-4",
+  "lifecycle-offset-5",
+  "lifecycle-offset-6",
 ];
+const AUTO_ADVANCE_MS = 3_200;
+const RESET_DELAY_MS = 1_500;
+const SETTLE_MS = 50;
 const CAROUSEL_STEPS = [...LIFECYCLE_STEPS, LIFECYCLE_STEPS[0]];
 const CAROUSEL_PREVIEWS = [...PREVIEWS, PREVIEWS[0]];
 const CAROUSEL_LABELS = [...PANEL_LABELS, PANEL_LABELS[0]];
@@ -124,6 +127,30 @@ export function LifecycleShowcase() {
   const [instant, setInstant] = useState(false);
   const [paused, setPaused] = useState(false);
   const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const activeStep = active % LIFECYCLE_STEPS.length;
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const selectStep = (index: number) => {
+    const next = (index + LIFECYCLE_STEPS.length) % LIFECYCLE_STEPS.length;
+    setActive(next);
+    tabRefs.current[next]?.focus();
+  };
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      event.preventDefault();
+      selectStep(index + 1);
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      event.preventDefault();
+      selectStep(index - 1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      selectStep(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      selectStep(LIFECYCLE_STEPS.length - 1);
+    }
+  };
 
   useEffect(() => {
     if (paused || reduceMotion) {
@@ -133,10 +160,10 @@ export function LifecycleShowcase() {
       const reset = window.setTimeout(() => {
         setInstant(true);
         setActive(0);
-      }, 1500);
+      }, RESET_DELAY_MS);
       return () => window.clearTimeout(reset);
     }
-    const next = window.setTimeout(() => setActive(active + 1), 3200);
+    const next = window.setTimeout(() => setActive(active + 1), AUTO_ADVANCE_MS);
     return () => window.clearTimeout(next);
   }, [active, paused, reduceMotion]);
 
@@ -144,12 +171,21 @@ export function LifecycleShowcase() {
     if (!instant) {
       return;
     }
-    const settle = window.setTimeout(() => setInstant(false), 50);
+    const settle = window.setTimeout(() => setInstant(false), SETTLE_MS);
     return () => window.clearTimeout(settle);
   }, [instant]);
 
   return (
-    <div onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)}>
+    <div
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocusCapture={() => setPaused(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setPaused(false);
+        }
+      }}
+    >
       <div className="mb-8 text-center">
         <p className="font-mono text-xs tracking-widest text-accent">LIFECYCLE</p>
         <h2 className="mt-2 text-[26px] font-semibold tracking-tight text-ink sm:text-[32px]">
@@ -160,7 +196,7 @@ export function LifecycleShowcase() {
       <div className="overflow-hidden">
         <div
           className={cn(
-            "flex w-[700%] transition-transform duration-[1400ms] ease-out motion-reduce:transition-none",
+            "flex w-[var(--lifecycle-track-width)] transition-transform duration-[var(--lifecycle-slide-duration)] ease-out motion-reduce:transition-none",
             !instant && SLIDE_OFFSET[active],
             instant && "transition-none",
           )}
@@ -169,7 +205,16 @@ export function LifecycleShowcase() {
             const Icon = step.icon;
             const Preview = CAROUSEL_PREVIEWS[index];
             return (
-              <div key={`${step.title}-${index}`} className="w-1/7 shrink-0">
+              <div
+                key={`${step.title}-${index}`}
+                role={index < LIFECYCLE_STEPS.length ? "tabpanel" : undefined}
+                id={index < LIFECYCLE_STEPS.length ? `lifecycle-panel-${index}` : undefined}
+                aria-labelledby={
+                  index < LIFECYCLE_STEPS.length ? `lifecycle-tab-${index}` : undefined
+                }
+                aria-hidden={index !== active}
+                className="w-1/7 shrink-0"
+              >
                 <div className="mx-auto grid max-w-[1080px] gap-6 px-6 sm:px-10 lg:grid-cols-[0.9fr_1.1fr] lg:items-center">
                   <div className="min-w-0 lg:pl-6">
                     <div className="mb-2 flex items-center gap-2 text-accent">
@@ -197,7 +242,7 @@ export function LifecycleShowcase() {
                         </span>
                         <span className="ml-1 font-mono text-[11px] text-ink3">{CAROUSEL_LABELS[index]}</span>
                       </div>
-                      <div className="min-h-[228px] p-4 text-[12px] leading-6 text-ink2 sm:p-5">
+                      <div className="min-h-[var(--lifecycle-preview-min-height)] p-4 text-[12px] leading-6 text-ink2 sm:p-5">
                         <Preview />
                       </div>
                     </div>
@@ -213,14 +258,21 @@ export function LifecycleShowcase() {
         {LIFECYCLE_STEPS.map((step, index) => (
           <button
             key={step.title}
+            ref={(node) => {
+              tabRefs.current[index] = node;
+            }}
+            id={`lifecycle-tab-${index}`}
             type="button"
             role="tab"
             aria-label={step.title}
-            aria-selected={index === active}
+            aria-controls={`lifecycle-panel-${index}`}
+            aria-selected={index === activeStep}
+            tabIndex={index === activeStep ? 0 : -1}
             onClick={() => setActive(index)}
+            onKeyDown={(event) => handleTabKeyDown(event, index)}
             className={cn(
               "h-2 rounded-full transition-all",
-              index === active ? "w-6 bg-accent" : "w-2 bg-line2 hover:opacity-70",
+              index === activeStep ? "w-6 bg-accent" : "w-2 bg-line2 hover:opacity-70",
             )}
           />
         ))}

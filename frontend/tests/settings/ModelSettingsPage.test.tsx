@@ -184,14 +184,12 @@ describe("ModelSettingsPage", () => {
     vi.mocked(getModelSettings)
       .mockResolvedValueOnce(modelSettingsResponse())
       .mockResolvedValueOnce(modelSettingsResponse({ model: "deepseek-chat" }));
-    const user = userEvent.setup();
     renderPage();
     const modelInput = await screen.findByLabelText(/^模型名称/);
     expect(modelInput).toHaveValue("deepseek-flash");
     now += 10_001;
     fireEvent.focus(window);
     await waitFor(() => expect(modelInput).toHaveValue("deepseek-chat"));
-    expect(user).toBeTruthy();
     vi.restoreAllMocks();
   });
 

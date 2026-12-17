@@ -22,7 +22,11 @@ export function EventPanel({
   variant?: "panel" | "drawer";
   onClose?: () => void;
 }) {
-  const [collapsed, setCollapsed] = usePersistentState("ma.events", false);
+  const [collapsed, setCollapsed] = usePersistentState(
+    "ma.events",
+    false,
+    (value): value is boolean => typeof value === "boolean",
+  );
   const meta = statusMeta(status);
   const isDrawer = variant === "drawer";
   const resizable = !isDrawer && !collapsed;
@@ -68,16 +72,10 @@ export function EventPanel({
     >
       {resizable ? (
         <div
-          role="separator"
           aria-label="调整执行事件栏宽度"
-          aria-orientation="vertical"
           title="拖拽调整宽度，双击恢复默认"
-          tabIndex={0}
           className="resize-handle left-0"
           onDoubleClick={reset}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") reset();
-          }}
           {...handleProps}
         />
       ) : null}

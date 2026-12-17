@@ -65,8 +65,8 @@ describe("taskForm", () => {
     const form = emptyTaskForm();
     expect(validateTaskFormNumbers(form)).toEqual({});
     form.timeoutSeconds = "7201";
-    form.maxContextFiles = "501";
-    form.maxContextBytes = "5000001";
+    form.maxContextFiles = "101";
+    form.maxContextBytes = "1000001";
     form.budget = {
       ...form.budget,
       max_model_calls: 1001,
@@ -75,8 +75,8 @@ describe("taskForm", () => {
     };
     const errors = validateTaskFormNumbers(form);
     expect(errors.timeoutSeconds).toBe("超时秒数需在 1–7200 之间");
-    expect(errors.maxContextFiles).toBe("上下文文件上限需为 1–500 的整数");
-    expect(errors.maxContextBytes).toBe("上下文字节上限需为 1–5000000 的整数");
+    expect(errors.maxContextFiles).toBe("上下文文件上限需为 1–100 的整数");
+    expect(errors.maxContextBytes).toBe("上下文字节上限需为 1–1000000 的整数");
     expect(errors["budget.max_model_calls"]).toContain("0–1000");
     expect(errors["budget.max_seconds"]).toBe("时间上限需在 1–7200 秒之间");
     expect(errors["budget.max_context_chars"]).toContain("1000–5000000");

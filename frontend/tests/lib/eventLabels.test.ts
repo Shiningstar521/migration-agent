@@ -92,5 +92,11 @@ describe("eventLabels", () => {
     expect(
       eventSummary({ type: "checkpoint", payload: { checkpoint: "abcdef1234567890" } }),
     ).toBe("工作区检查点 abcdef1234");
+    expect(
+      eventSummary({
+        type: "run_end",
+        payload: { status: "paused", stop_reason: "budget_topup:model_call_limit" },
+      }),
+    ).toBe("运行结束：已暂停 / 预算耗尽（达到模型调用上限）");
   });
 });

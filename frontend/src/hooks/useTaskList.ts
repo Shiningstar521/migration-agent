@@ -12,22 +12,29 @@ export function useTaskList() {
   const [error, setError] = useState<string | null>(null);
   const aliveRef = useRef(true);
   const inFlightRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
 
   const refresh = useCallback(async () => {
     if (inFlightRef.current) {
+      pendingRefreshRef.current = true;
       return;
     }
     inFlightRef.current = true;
     try {
-      const next = await listTasks(50, 0);
-      if (aliveRef.current) {
-        setTasks(next);
-        setError(null);
-      }
-    } catch (caught) {
-      if (aliveRef.current) {
-        setError(errorMessage(caught, "加载任务列表失败"));
-      }
+      do {
+        pendingRefreshRef.current = false;
+        try {
+          const next = await listTasks(50, 0);
+          if (aliveRef.current) {
+            setTasks(next);
+            setError(null);
+          }
+        } catch (caught) {
+          if (aliveRef.current) {
+            setError(errorMessage(caught, "加载任务列表失败"));
+          }
+        }
+      } while (pendingRefreshRef.current && aliveRef.current);
     } finally {
       inFlightRef.current = false;
       if (aliveRef.current) {
