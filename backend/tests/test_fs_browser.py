@@ -84,3 +84,95 @@ def test_nested_directory_inside_root_is_allowed(client: TestClient, tmp_path: P
     response = client.get("/fs/browse", params={"path": str(nested)})
     assert response.status_code == 200
     assert response.json()["directories"] == ["child"]
+
+
+def test_resolve_native_dir_by_name_and_fingerprint(client: TestClient, tmp_path: Path) -> None:
+    source = tmp_path / "workspace" / "pydantic-v2" / "source"
+    source.mkdir(parents=True)
+    (source / "pyproject.toml").write_text("[project]", encoding="utf-8")
+    (source / "app").mkdir()
+    (source / "app" / "main.py").write_text("x = 1", encoding="utf-8")
+    response = client.post(
+        "/fs/resolve-native",
+        json={
+            "name": "source",
+            "kind": "dir",
+            "samples": ["pyproject.toml", "app/main.py"],
+            "file_size": None,
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["candidates"] == [str(source)]
+
+
+def test_resolve_native_dir_disambiguates_by_fingerprint(
+    client: TestClient, tmp_path: Path
+) -> None:
+    first = tmp_path / "a" / "source"
+    second = tmp_path / "b" / "source"
+    first.mkdir(parents=True)
+    second.mkdir(parents=True)
+    (first / "pyproject.toml").write_text("a", encoding="utf-8")
+    (second / "setup.py").write_text("b", encoding="utf-8")
+    response = client.post(
+        "/fs/resolve-native",
+        json={"name": "source", "kind": "dir", "samples": ["pyproject.toml"], "file_size": None},
+    )
+    assert response.status_code == 200
+    assert response.json()["candidates"] == [str(first)]
+
+
+def test_resolve_native_prefers_shallowest_match(client: TestClient, tmp_path: Path) -> None:
+    canonical = tmp_path / "source"
+    canonical.mkdir()
+    (canonical / "app.py").write_text("x = 1", encoding="utf-8")
+    duplicate = tmp_path / "artifacts" / "run" / "source"
+    duplicate.mkdir(parents=True)
+    (duplicate / "app.py").write_text("x = 1", encoding="utf-8")
+    response = client.post(
+        "/fs/resolve-native",
+        json={"name": "source", "kind": "dir", "samples": ["app.py"]},
+    )
+    assert response.status_code == 200
+    assert response.json()["candidates"] == [str(canonical)]
+
+
+def test_resolve_native_file_uses_name_and_size(client: TestClient, tmp_path: Path) -> None:
+    contract = tmp_path / "acceptance" / "test_contract.py"
+    contract.parent.mkdir()
+    contract.write_text("def test_ok(): pass", encoding="utf-8")
+    response = client.post(
+        "/fs/resolve-native",
+        json={
+            "name": "test_contract.py",
+            "kind": "file",
+            "samples": [],
+            "file_size": len(contract.read_bytes()),
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["candidates"] == [str(contract)]
+
+    wrong_size = client.post(
+        "/fs/resolve-native",
+        json={"name": "test_contract.py", "kind": "file", "samples": [], "file_size": 999999},
+    )
+    assert wrong_size.json()["candidates"] == []
+
+
+def test_resolve_native_never_returns_paths_outside_roots(
+    client: TestClient, tmp_path: Path
+) -> None:
+    outside = tmp_path.parent / "outside-source"
+    outside.mkdir(exist_ok=True)
+    try:
+        (outside / "pyproject.toml").write_text("x", encoding="utf-8")
+        response = client.post(
+            "/fs/resolve-native",
+            json={"name": "outside-source", "kind": "dir", "samples": ["pyproject.toml"]},
+        )
+        assert response.status_code == 200
+        assert response.json()["candidates"] == []
+    finally:
+        (outside / "pyproject.toml").unlink(missing_ok=True)
+        outside.rmdir()

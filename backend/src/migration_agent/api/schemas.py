@@ -523,6 +523,25 @@ class DirectoryBrowseResponse(BaseModel):
     files: list[str] = Field(default_factory=list)
 
 
+class NativePickResolveRequest(BaseModel):
+    """Fingerprint of a native picker selection, resolved to an allowed-root path."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=512)
+    kind: Literal["dir", "file"] = "dir"
+    samples: list[str] = Field(default_factory=list, max_length=64)
+    file_size: int | None = Field(default=None, ge=0)
+
+
+class NativePickResolveResponse(BaseModel):
+    """Absolute candidate paths inside the allowed roots matching the fingerprint."""
+
+    path: str = ""
+    roots: list[str] = Field(default_factory=list)
+    candidates: list[str] = Field(default_factory=list)
+
+
 class ReviewSummaryResponse(BaseModel):
     """Summary used by the completion card and review overlay."""
 

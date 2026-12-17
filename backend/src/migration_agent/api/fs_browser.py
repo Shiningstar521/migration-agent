@@ -73,3 +73,91 @@ def browse(path: str | None) -> dict[str, object]:
         "directories": directories,
         "files": files,
     }
+
+
+MAX_RESOLVE_DEPTH = 12
+MAX_RESOLVE_DIRS = 20_000
+
+
+def resolve_picked(
+    name: str,
+    samples: list[str],
+    *,
+    kind: str = "dir",
+    file_size: int | None = None,
+) -> dict[str, object]:
+    """Resolve a native picker selection to an absolute path inside the allowed roots.
+
+    Browsers hide absolute paths for security, so the client sends only the picked
+    entry's ``name`` plus a fingerprint of relative child names (dirs) or the file
+    name and size. We walk the allowed roots and return every candidate that
+    matches, letting the UI disambiguate when a name is not unique.
+    """
+    roots = _configured_roots()
+    wanted_name = Path(name).name
+    if not wanted_name:
+        raise ApiError(422, "invalid_path", "name must not be empty")
+
+    # Browser paths use forward slashes; normalize and reject traversal.
+    relative_samples: list[Path] = []
+    for item in samples:
+        parts = [part for part in item.replace("\\", "/").split("/") if part not in {"", ".", ".."}]
+        if parts:
+            relative_samples.append(Path(*parts))
+
+    # (candidate path, depth from its root) — shallower matches win so generated
+    # artifact copies do not outrank the canonical source tree.
+    candidates: list[tuple[str, int]] = []
+
+    for root in roots:
+        if not root.is_dir():
+            continue
+        visited = 0
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            current = Path(dirpath)
+            dirnames[:] = [
+                child
+                for child in dirnames
+                if child not in HIDDEN_DIRS and not (current / child).is_symlink()
+            ]
+            visited += 1
+            if visited > MAX_RESOLVE_DIRS:
+                break
+
+            depth = len(current.relative_to(root).parts) if current != root else 0
+            if depth >= MAX_RESOLVE_DEPTH:
+                dirnames[:] = []
+                continue
+
+            if kind == "dir":
+                if current.name != wanted_name:
+                    continue
+                # A fingerprint matches when every sampled relative path exists under
+                # this candidate. With no samples, fall back to name-only matching.
+                if relative_samples and not all(
+                    (current / sample).exists() for sample in relative_samples
+                ):
+                    continue
+                resolved = str(current)
+            else:
+                if wanted_name not in filenames:
+                    continue
+                picked = current / wanted_name
+                if picked.is_symlink():
+                    continue
+                if file_size is not None:
+                    try:
+                        if picked.stat().st_size != file_size:
+                            continue
+                    except OSError:
+                        continue
+                resolved = str(picked)
+
+            if all(resolved != existing for existing, _ in candidates):
+                candidates.append((resolved, depth))
+
+    if not candidates:
+        return {"path": "", "roots": [str(root) for root in roots], "candidates": []}
+    shallowest = min(depth for _, depth in candidates)
+    ranked = [path for path, depth in candidates if depth == shallowest]
+    return {"path": "", "roots": [str(root) for root in roots], "candidates": ranked[:10]}

@@ -33,6 +33,8 @@ from migration_agent.api.schemas import (
     ModelSettingsResponse,
     ModelSettingsUpdateRequest,
     ModelTestResponse,
+    NativePickResolveRequest,
+    NativePickResolveResponse,
     PauseResponse,
     QueuedResponse,
     ReviewSummaryResponse,
@@ -55,6 +57,19 @@ router = APIRouter(dependencies=[Depends(require_auth)])
 def browse_directories(path: str | None = Query(default=None)) -> DirectoryBrowseResponse:
     """List child directories within the allowed boundary for the path picker."""
     return DirectoryBrowseResponse(**fs_browser.browse(path))
+
+
+@router.post("/fs/resolve-native", response_model=NativePickResolveResponse)
+def resolve_native_pick(payload: NativePickResolveRequest) -> NativePickResolveResponse:
+    """Resolve a native OS picker fingerprint to absolute paths inside the allowed roots."""
+    return NativePickResolveResponse(
+        **fs_browser.resolve_picked(
+            payload.name,
+            payload.samples,
+            kind=payload.kind,
+            file_size=payload.file_size,
+        )
+    )
 
 
 @router.post("/tasks", response_model=QueuedResponse, status_code=status.HTTP_202_ACCEPTED)
