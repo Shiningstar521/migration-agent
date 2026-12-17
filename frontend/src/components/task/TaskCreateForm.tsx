@@ -11,6 +11,7 @@ import {
   selectCls,
   textareaCls,
 } from "../ui";
+import { DirectoryPicker } from "./DirectoryPicker";
 import { TaskAdvancedFields } from "./TaskAdvancedFields";
 
 export function TaskCreateForm({
@@ -79,12 +80,15 @@ export function TaskCreateForm({
           error={errors.source}
           hint="运行 worker 的本机上的仓库路径，只读不改。"
         >
-          <input
-            value={form.source}
-            onChange={(event) => onChange("source", event.target.value)}
-            placeholder="/path/to/repository…"
-            className={inputCls}
-          />
+          <div className="flex items-center gap-2">
+            <input
+              value={form.source}
+              onChange={(event) => onChange("source", event.target.value)}
+              placeholder="/path/to/repository…"
+              className={inputCls}
+            />
+            <DirectoryPicker value={form.source} onSelect={(path) => onChange("source", path)} />
+          </div>
         </Field>
         <Field
           label="验收契约路径"
@@ -92,12 +96,21 @@ export function TaskCreateForm({
           error={errors.acceptance}
           hint="独立验收阶段执行的测试契约文件。"
         >
-          <input
-            value={form.acceptance}
-            onChange={(event) => onChange("acceptance", event.target.value)}
-            placeholder="/path/to/test_contract.py…"
-            className={inputCls}
-          />
+          <div className="flex items-center gap-2">
+            <input
+              value={form.acceptance}
+              onChange={(event) => onChange("acceptance", event.target.value)}
+              placeholder="/path/to/test_contract.py…"
+              className={inputCls}
+            />
+            <DirectoryPicker
+              value={form.acceptance}
+              onSelect={(path) => onChange("acceptance", path)}
+              label="浏览文件"
+              mode="file"
+              extensions={[".py"]}
+            />
+          </div>
         </Field>
       </div>
 
@@ -145,12 +158,18 @@ export function TaskCreateForm({
             : "docker 模式可留空，使用验收镜像内的 Python 环境。"
         }
       >
-        <input
-          value={form.targetProject}
-          onChange={(event) => onChange("targetProject", event.target.value)}
-          placeholder="/path/to/target-environment…"
-          className={inputCls}
-        />
+        <div className="flex items-center gap-2">
+          <input
+            value={form.targetProject}
+            onChange={(event) => onChange("targetProject", event.target.value)}
+            placeholder="/path/to/target-environment…"
+            className={inputCls}
+          />
+          <DirectoryPicker
+            value={form.targetProject}
+            onSelect={(path) => onChange("targetProject", path)}
+          />
+        </div>
       </Field>
 
       <div className="border-t border-line pt-4">

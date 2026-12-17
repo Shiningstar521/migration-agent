@@ -69,11 +69,12 @@ describe("ChatPanel", () => {
     vi.clearAllMocks();
   });
 
-  it("uses draft input as supplementary description and disables send until started", async () => {
+  it("allows consulting the agent in draft and still starts with the input as description", async () => {
     vi.mocked(getModelSettings).mockResolvedValue(modelSettingsResponse());
     const onStart = vi.fn(async () => true);
+    const onSend = vi.fn(async () => true);
     const user = userEvent.setup();
-    renderChat(props({ onStart }));
+    renderChat(props({ onStart, onSend }));
     expect(screen.getByText("这个任务要做什么？")).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "当前模型与切换" })).toHaveTextContent(
@@ -81,10 +82,14 @@ describe("ChatPanel", () => {
       ),
     );
     const send = screen.getByRole("button", { name: "发送消息" });
-    expect(send).toBeDisabled();
-    expect(send).toHaveAttribute("title", "开始任务后可向 Agent 提问");
+    expect(send).toHaveAttribute("title", "向 Agent 咨询这个迁移任务（Enter）");
 
-    const input = screen.getByPlaceholderText(/补充任务说明/);
+    const input = screen.getByPlaceholderText(/向 Agent 咨询这个迁移/);
+    await user.type(input, "这个仓库要怎么迁移？");
+    await user.click(send);
+    expect(onSend).toHaveBeenCalledWith("这个仓库要怎么迁移？");
+    await waitFor(() => expect((input as HTMLTextAreaElement).value).toBe(""));
+
     await user.type(input, "补充说明内容");
     await user.click(screen.getByRole("button", { name: /开始任务/ }));
     expect(onStart).toHaveBeenCalledWith("补充说明内容");

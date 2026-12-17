@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 
 import type { TaskSummary } from "../../api/types";
+import { useResizablePanel } from "../../hooks/useResizablePanel";
 import { cn } from "../../lib/cn";
 import { LogoMark } from "./Logo";
 import { SidebarTaskItem } from "./SidebarTaskItem";
@@ -52,15 +53,39 @@ export function Sidebar({
   onNavigate,
 }: SidebarProps) {
   const dense = collapsed && !isNarrow;
+  const resizable = !isNarrow && !dense;
+  const { panelStyle, handleProps, reset } = useResizablePanel({
+    storageKey: "ma.sidebar.width",
+    defaultWidth: 260,
+    minWidth: 200,
+    maxWidth: 420,
+    handleEdge: "end",
+  });
 
   return (
     <aside
       className={cn(
-        "flex h-full shrink-0 flex-col border-r border-line bg-sidebar",
-        isNarrow ? "w-[min(280px,85vw)]" : dense ? "w-16" : "w-[240px] xl:w-[260px]",
+        "relative flex h-full shrink-0 flex-col border-r border-line bg-sidebar",
+        isNarrow ? "w-[min(280px,85vw)]" : dense ? "w-16" : "w-[var(--panel-w)]",
       )}
+      style={resizable ? panelStyle : undefined}
       aria-label="侧边栏"
     >
+      {resizable ? (
+        <div
+          role="separator"
+          aria-label="调整侧边栏宽度"
+          aria-orientation="vertical"
+          title="拖拽调整宽度，双击恢复默认"
+          tabIndex={0}
+          className="resize-handle right-0"
+          onDoubleClick={reset}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") reset();
+          }}
+          {...handleProps}
+        />
+      ) : null}
       <div className={cn("flex items-center gap-2.5 px-4 pb-2 pt-4", dense && "flex-col gap-2 px-2")}>
         <LogoMark />
         {!dense ? (

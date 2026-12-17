@@ -182,7 +182,7 @@ describe("TaskWorkspacePage", () => {
     const user = userEvent.setup();
     renderWorkspace();
     expect(await screen.findByText("这个任务要做什么？")).toBeInTheDocument();
-    await user.type(screen.getByPlaceholderText(/补充任务说明/), "补充说明");
+    await user.type(screen.getByPlaceholderText(/向 Agent 咨询这个迁移/), "补充说明");
     await user.click(screen.getByRole("button", { name: /开始任务/ }));
     await waitFor(() =>
       expect(updateDraft).toHaveBeenCalledWith("t1", { description: "补充说明" }),
@@ -202,7 +202,7 @@ describe("TaskWorkspacePage", () => {
     const user = userEvent.setup();
     renderWorkspace();
     expect(await screen.findByText("原有说明")).toBeInTheDocument();
-    await user.type(screen.getByPlaceholderText(/补充任务说明/), "补充说明");
+    await user.type(screen.getByPlaceholderText(/向 Agent 咨询这个迁移/), "补充说明");
     await user.click(screen.getByRole("button", { name: /开始任务/ }));
     await waitFor(() =>
       expect(updateDraft).toHaveBeenCalledWith("t1", {

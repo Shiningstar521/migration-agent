@@ -423,3 +423,10 @@ export interface ReviewData {
   validation: ValidationArtifact | null;
   warnings: string[];
 }
+
+export interface DirectoryBrowseResponse {
+  path: string;
+  roots: string[];
+  directories: string[];
+  files: string[];
+}

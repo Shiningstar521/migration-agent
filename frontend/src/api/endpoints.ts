@@ -11,6 +11,7 @@ import type {
   ArtifactListResponse,
   CancelResponse,
   ChatMessageListResponse,
+  DirectoryBrowseResponse,
   DraftPayload,
   EventListResponse,
   ModelSettings,
@@ -176,6 +177,11 @@ export async function fetchArtifactBlob(runId: string, kind: string): Promise<Bl
 export async function fetchArtifactText(runId: string, kind: string): Promise<string> {
   const blob = await fetchArtifactBlob(runId, kind);
   return blob.text();
+}
+
+export async function browseDirectories(path?: string): Promise<DirectoryBrowseResponse> {
+  const query = path ? `?path=${encodeURIComponent(path)}` : "";
+  return apiFetch<DirectoryBrowseResponse>(`/fs/browse${query}`);
 }
 
 export async function getModelSettings(): Promise<ModelSettings> {

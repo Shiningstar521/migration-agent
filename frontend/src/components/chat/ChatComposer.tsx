@@ -59,9 +59,6 @@ export function ChatComposer({
   const runActions = availableRunActions(run);
 
   const handleSend = async () => {
-    if (draftMode) {
-      return;
-    }
     const accepted = await onSend(input);
     if (accepted) {
       onInputChange("");
@@ -120,14 +117,13 @@ export function ChatComposer({
       <Play size={14} />
     ) : undefined;
 
-  const sendDisabled =
-    !input.trim() || draftMode || streaming || !modelConfigured || !run;
-  const sendTitle = !run || draftMode
-    ? "开始任务后可向 Agent 提问"
-    : !modelConfigured
-      ? "请先完成模型设置"
-      : streaming
-        ? "正在生成回复…"
+  const sendDisabled = !input.trim() || streaming || !modelConfigured || busy;
+  const sendTitle = !modelConfigured
+    ? "请先完成模型设置"
+    : streaming
+      ? "正在生成回复…"
+      : draftMode
+        ? "向 Agent 咨询这个迁移任务（Enter）"
         : "发送（Enter）";
 
   const rows = Math.min(6, Math.max(2, input.split("\n").length));
@@ -144,19 +140,18 @@ export function ChatComposer({
           onChange={(event) => onInputChange(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
-              if (draftMode) {
-                return;
-              }
               event.preventDefault();
               void handleSend();
             }
           }}
           placeholder={
-            centered || draftMode
-              ? "补充任务说明（可选），或直接点击「开始任务」让 Agent 先生成迁移计划…"
-              : "问问 Agent：现在执行到哪个阶段了？出现了什么状态？"
+            draftMode
+              ? "填写任务说明后点「开始任务」，或按 Enter 先向 Agent 咨询这个迁移…"
+              : centered
+                ? "问问 Agent：这个迁移要怎么做？"
+                : "问问 Agent：现在执行到哪个阶段了？出现了什么状态？"
           }
-          className="block max-h-40 w-full resize-none border-0 bg-transparent px-1.5 py-1 text-[14px] leading-6 text-ink placeholder:text-ink3 focus:outline-none"
+          className="block max-h-40 w-full resize-none border-0 bg-transparent px-1.5 py-1 text-[14px] leading-6 text-ink placeholder:text-ink3 focus:outline-none focus-visible:outline-none"
         />
         <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
           <ComposerModelBadge taskModelName={task.modelName} onError={onModelError} />

@@ -11,6 +11,7 @@
   --color-ink3: #8796a8;
   --color-line: #dde4ed;
   --color-line2: #c5d0de;
+  --color-focus: #8fa3bd;
   --color-accent: #a67c00;
   --color-accent-hover: #8a6800;
   --color-accent-soft: #f7f0d9;
@@ -63,6 +64,7 @@
   --color-ink3: #8090a5;
   --color-line: #2c3d54;
   --color-line2: #42556f;
+  --color-focus: #7d93b3;
   --color-accent: #e8c766;
   --color-accent-hover: #f2d98a;
   --color-accent-soft: #353017;
@@ -111,7 +113,7 @@ button:disabled {
 }
 
 :focus-visible {
-  outline: 2px solid var(--color-accent);
+  outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
 
@@ -222,4 +224,36 @@ button:disabled {
 .progress-bar::-moz-progress-bar {
   background: var(--color-accent);
   border-radius: 999px;
+}
+
+/* Drag-to-resize side panels. */
+body.is-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 5;
+}
+
+.resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+
+.resize-handle:hover::after,
+.resize-handle:focus-visible::after {
+  background: var(--color-focus);
 }
