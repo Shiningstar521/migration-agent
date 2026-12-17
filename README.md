@@ -1,6 +1,6 @@
 # 面向 Python 仓库的依赖升级与迁移 Agent 平台
 
-[![CI](https://github.com/OWNER/REPO/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/OWNER/REPO/actions/workflows/ci.yml)
+[![CI](https://github.com/Shiningstar521/migration-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Shiningstar521/migration-agent/actions)
 
 面向 Python 仓库的依赖升级与迁移 Agent 平台：只读静态分析、预算与上下文控制、有界工具与独立验收隔离，通过 DeepSeek + LangGraph 执行 Pydantic V1 → V2 迁移任务，并提供任务持久化、Celery/SSE 与 React 工作台。
 
@@ -74,7 +74,7 @@ flowchart LR
 | Playwright E2E | **24 passed**（8 个 spec；本地系统 Chrome/Edge，不在 GitHub Actions 中运行） |
 | 前端构建 | `npm run build` 通过（本地打包 Monaco，有 >500kB chunk 提示） |
 | 依赖安全 | `npm audit` **0 vulnerabilities**（`overrides` 将 dompurify 从 3.4.17 固定到 3.5.1，替代修复会降级 Monaco 到 0.53.0 的方案） |
-| CI | `.github/workflows/ci.yml` 已配置 backend/frontend 两个 job；当前仓库尚无 remote，**推送验证与徽章 `OWNER/REPO` 替换待阶段 5** |
+| CI | `.github/workflows/ci.yml` 已配置 backend/frontend 两个 job，推送到 GitHub 后由 Actions 运行（徽章见页面顶部） |
 | 数据迁移 | Alembic 已应用到 `0006_chat_messages`，`alembic check` 无待生成操作 |
 
 ## 截图
@@ -348,4 +348,4 @@ E2E 使用系统 Chrome/Edge（`PLAYWRIGHT_BROWSER_PATH` 可覆盖，不下载 P
 
 ## License
 
-[MIT](LICENSE) © 2026 Shiningstar
+[MIT](LICENSE) © 2026 Shiningstar521
