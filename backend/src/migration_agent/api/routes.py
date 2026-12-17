@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
+from migration_agent.api import fs_browser
 from migration_agent.api import service_adapter as adapter
 from migration_agent.api.deps import ChatServiceDep, DispatcherDep, ServiceDep
 from migration_agent.api.schemas import (
@@ -26,6 +27,7 @@ from migration_agent.api.schemas import (
     ChatMessageListResponse,
     ChatMessageRequest,
     ConfirmRequest,
+    DirectoryBrowseResponse,
     EventListResponse,
     EventModel,
     ModelSettingsResponse,
@@ -47,6 +49,12 @@ from migration_agent.api.security import require_auth
 from migration_agent.storage.repository import TASK_LIST_DEFAULT_LIMIT, TASK_LIST_MAX_LIMIT
 
 router = APIRouter(dependencies=[Depends(require_auth)])
+
+
+@router.get("/fs/browse", response_model=DirectoryBrowseResponse)
+def browse_directories(path: str | None = Query(default=None)) -> DirectoryBrowseResponse:
+    """List child directories within the allowed boundary for the path picker."""
+    return DirectoryBrowseResponse(**fs_browser.browse(path))
 
 
 @router.post("/tasks", response_model=QueuedResponse, status_code=status.HTTP_202_ACCEPTED)

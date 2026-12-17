@@ -514,6 +514,15 @@ class ReviewChangedFile(BaseModel):
     deletions: int
 
 
+class DirectoryBrowseResponse(BaseModel):
+    """Safe directory listing for the task-creation path picker."""
+
+    path: str
+    roots: list[str] = Field(default_factory=list)
+    directories: list[str] = Field(default_factory=list)
+    files: list[str] = Field(default_factory=list)
+
+
 class ReviewSummaryResponse(BaseModel):
     """Summary used by the completion card and review overlay."""
 

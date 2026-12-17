@@ -58,7 +58,9 @@ Rules:
 PLAN_INSTRUCTION = """Submit your migration plan now using the submit_plan tool.
 Describe the files you will change, the concrete migration steps, the validation command,
 and the main risks. The selected files are already in context; inspect only missing files.
-Do not edit any file yet."""
+Do not edit any file yet.
+Write all natural-language fields (summary, steps, validation, risks) in Simplified Chinese
+(简体中文). Keep file paths, commands, tool names and code identifiers in their original form."""
 
 
 class ConfirmationDecision(BaseModel):

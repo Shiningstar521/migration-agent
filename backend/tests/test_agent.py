@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from migration_agent.agent.budget import AgentBudget
 from migration_agent.agent.graph import (
     OMITTED_TOOL_RESULT,
+    PLAN_INSTRUCTION,
     SYSTEM_PROMPT,
     ConfirmationDecision,
     _shrink_messages,
@@ -155,6 +156,11 @@ def _config(tmp_path: Path, source: Path, contract: Path, **kwargs) -> AgentRunC
 def test_system_prompt_forbids_debug_scaffolding():
     assert "Do not add debug code" in SYSTEM_PROMPT
     assert "acceptance contract is the definition of done" in SYSTEM_PROMPT
+
+
+def test_plan_instruction_requires_simplified_chinese():
+    assert "简体中文" in PLAN_INSTRUCTION
+    assert "Simplified Chinese" in PLAN_INSTRUCTION
 
 
 def test_confirmation_decision_is_strict():

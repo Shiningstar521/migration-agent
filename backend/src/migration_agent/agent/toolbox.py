@@ -137,11 +137,29 @@ SUBMIT_PLAN_SCHEMA = _function(
     {
         "type": "object",
         "properties": {
-            "summary": {"type": "string"},
-            "files": {"type": "array", "items": {"type": "string"}},
-            "steps": {"type": "array", "items": {"type": "string"}},
-            "validation": {"type": "string"},
-            "risks": {"type": "array", "items": {"type": "string"}},
+            "summary": {
+                "type": "string",
+                "description": "用简体中文写一句话概述本次迁移。",
+            },
+            "files": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "仓库相对文件路径，保留原始路径文本。",
+            },
+            "steps": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "用简体中文描述每一步具体迁移操作，代码标识符保留原文。",
+            },
+            "validation": {
+                "type": "string",
+                "description": "用简体中文说明验收方式，命令保留原文。",
+            },
+            "risks": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "用简体中文描述主要风险，技术术语保留原文。",
+            },
         },
         "required": ["summary", "files", "steps", "validation", "risks"],
         "additionalProperties": False,
