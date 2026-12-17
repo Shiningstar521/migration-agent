@@ -1,8 +1,35 @@
 import { AlertTriangle, FileSearch, MessageCircle, RotateCcw } from "lucide-react";
 
 import type { Run } from "../../api/types";
+import { retryBudgetField } from "../../lib/budgetRetry";
 import { formatNumber } from "../../lib/format";
 import { Badge, Button } from "../ui";
+
+interface LimitView {
+  label: string;
+  current: number;
+  limit: number;
+}
+
+/** Pick the budget item that actually hit its limit, using the run's stop reason. */
+function limitView(run: Run): LimitView {
+  const usage = run.usage;
+  const field = retryBudgetField(run.stopReason);
+  const fallback: LimitView = {
+    label: "模型调用",
+    current: usage?.modelCalls ?? 0,
+    limit: usage?.maxModelCalls ?? 0,
+  };
+  if (!usage) return fallback;
+  switch (field) {
+    case "max_tool_calls":
+      return { label: "工具调用", current: usage.toolCalls, limit: usage.maxToolCalls };
+    case "max_tokens":
+      return { label: "Token", current: usage.totalTokens, limit: usage.maxTokens };
+    default:
+      return fallback;
+  }
+}
 
 export function BudgetFailureCard({
   run,
@@ -18,10 +45,10 @@ export function BudgetFailureCard({
   canReview: boolean;
 }) {
   const usage = run.usage;
+  const limit = limitView(run);
   const percent =
-    usage && usage.maxModelCalls > 0
-      ? Math.min(100, Math.round((usage.modelCalls / usage.maxModelCalls) * 100))
-      : 100;
+    limit.limit > 0 ? Math.min(100, Math.round((limit.current / limit.limit) * 100)) : 100;
+
   return (
     <div
       id="failure-card"
@@ -43,21 +70,16 @@ export function BudgetFailureCard({
       {usage ? (
         <div className="mt-4 rounded-xl bg-surface/80 p-3.5">
           <div className="flex items-center justify-between text-[12.5px]">
-            <span className="text-ink2">模型调用（触顶项）</span>
+            <span className="text-ink2">{limit.label}（触顶项）</span>
             <span className="font-medium tabular-nums text-warning">
-              {usage.modelCalls} / {usage.maxModelCalls || "—"} 次
+              {formatNumber(limit.current)} / {formatNumber(limit.limit)} 次
             </span>
           </div>
-          <progress className="progress-bar mt-2" value={percent} max={100} aria-label="模型调用进度" />
+          <progress className="progress-bar mt-2" value={percent} max={100} aria-label={`${limit.label}进度`} />
           <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums text-ink3">
-            <span>
-              工具调用 {usage.toolCalls}
-              {usage.maxToolCalls ? `/${usage.maxToolCalls}` : ""}
-            </span>
-            <span>
-              Token {formatNumber(usage.totalTokens)}
-              {usage.maxTokens ? ` / ${formatNumber(usage.maxTokens)}` : ""}
-            </span>
+            <span>模型调用 {usage.modelCalls}/{usage.maxModelCalls || "—"}</span>
+            <span>工具调用 {usage.toolCalls}{usage.maxToolCalls ? `/${usage.maxToolCalls}` : ""}</span>
+            <span>Token {formatNumber(usage.totalTokens)}{usage.maxTokens ? ` / ${formatNumber(usage.maxTokens)}` : ""}</span>
           </div>
         </div>
       ) : null}

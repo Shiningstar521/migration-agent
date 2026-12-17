@@ -1,8 +1,9 @@
 import type { Budget } from "../../api/types";
+import { BUDGET_PRESETS, BUDGET_PRESET_LABELS } from "../../lib/budgetPresets";
 import type { RetryableBudgetField } from "../../lib/budgetRetry";
 import { cn } from "../../lib/cn";
 import type { TaskFormValues } from "../../lib/taskForm";
-import { Field, inputCls, textareaCls } from "../ui";
+import { Button, Field, inputCls, textareaCls } from "../ui";
 
 export const BUDGET_FIELDS: { key: keyof Budget; label: string }[] = [
   { key: "max_model_calls", label: "模型调用上限" },
@@ -86,7 +87,27 @@ export function TaskAdvancedFields({
       </div>
 
       <div>
-        <p className="mb-2 text-[13px] font-medium text-ink">预算上限</p>
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <p className="text-[13px] font-medium text-ink">预算上限</p>
+          <span className="text-xs text-ink3">一键预设：</span>
+          {(Object.keys(BUDGET_PRESETS) as (keyof typeof BUDGET_PRESETS)[]).map((name) => (
+            <Button
+              key={name}
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                const preset = BUDGET_PRESETS[name];
+                for (const field of BUDGET_FIELDS) {
+                  onBudgetChange(field.key, String(preset[field.key]));
+                }
+              }}
+            >
+              {BUDGET_PRESET_LABELS[name]}
+            </Button>
+          ))}
+          <span className="text-xs text-ink3">复杂仓库可选「高预算」，避免反复手调</span>
+        </div>
         <div className="grid gap-3 sm:grid-cols-3">
           {BUDGET_FIELDS.map((field) => {
             const highlighted = highlightedField === field.key;

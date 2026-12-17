@@ -49,6 +49,7 @@ export interface BudgetRequest {
   max_plan_attempts: number;
   max_tool_failures: number;
   max_context_chars: number;
+  max_repeated_calls: number;
 }
 
 export interface RunConfig {

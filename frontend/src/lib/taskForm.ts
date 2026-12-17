@@ -10,6 +10,7 @@ export const DEFAULT_BUDGET: Budget = {
   max_plan_attempts: 2,
   max_tool_failures: 4,
   max_context_chars: 120_000,
+  max_repeated_calls: 3,
 };
 
 export interface TaskFormValues {

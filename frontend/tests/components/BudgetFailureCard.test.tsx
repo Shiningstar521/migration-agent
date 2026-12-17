@@ -52,6 +52,42 @@ describe("BudgetFailureCard", () => {
     expect(onAsk).toHaveBeenCalledTimes(1);
   });
 
+  it("highlights the tool budget when tool calls hit the limit", () => {
+    const toolRun: Run = {
+      ...run,
+      stopReason: "tool_call_limit",
+      usage: { ...run.usage!, modelCalls: 21, toolCalls: 120, maxToolCalls: 120 },
+    };
+    render(
+      <BudgetFailureCard
+        run={toolRun}
+        canReview={false}
+        onRetry={() => undefined}
+        onOpenReview={() => undefined}
+      />,
+    );
+    expect(screen.getByText("工具调用（触顶项）")).toBeInTheDocument();
+    expect(screen.getByText("120 / 120 次")).toBeInTheDocument();
+    expect(screen.queryByText("模型调用（触顶项）")).not.toBeInTheDocument();
+  });
+
+  it("highlights the token budget when tokens hit the limit", () => {
+    const tokenRun: Run = {
+      ...run,
+      stopReason: "token_limit",
+      usage: { ...run.usage!, totalTokens: 200_000, maxTokens: 200_000 },
+    };
+    render(
+      <BudgetFailureCard
+        run={tokenRun}
+        canReview={false}
+        onRetry={() => undefined}
+        onOpenReview={() => undefined}
+      />,
+    );
+    expect(screen.getByText("Token（触顶项）")).toBeInTheDocument();
+  });
+
   it("hides the review action when there is no diff artifact", () => {
     render(
       <BudgetFailureCard
