@@ -133,7 +133,7 @@ export async function resumeRun(runId: string): Promise<QueuedResponse> {
 
 export async function topupBudget(
   runId: string,
-  increments: Partial<Record<"max_model_calls" | "max_tool_calls" | "max_repair_rounds" | "max_tokens" | "max_seconds", number>>,
+  increments: Partial<Record<"max_model_calls" | "max_tool_calls" | "max_repair_rounds" | "max_tokens" | "max_execute_turns" | "max_seconds", number>>,
 ): Promise<QueuedResponse> {
   return apiFetch<QueuedResponse>(`/runs/${idPart(runId)}/budget-topup`, jsonRequest("POST", increments));
 }

@@ -37,6 +37,7 @@ export interface ChatPanelProps {
     max_model_calls?: number;
     max_tool_calls?: number;
     max_repair_rounds?: number;
+    max_execute_turns?: number;
     max_tokens?: number;
   }) => void;
   onRedeliver: () => void;

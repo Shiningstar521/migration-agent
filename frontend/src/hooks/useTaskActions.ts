@@ -167,7 +167,8 @@ export function useTaskActions({
   }, [errorPayload, exclusive, onTasksChanged, refreshRunById, run, setActionError]);
 
   const topupBudget = useCallback(
-    (increments: { max_model_calls?: number; max_tool_calls?: number; max_repair_rounds?: number; max_tokens?: number; max_seconds?: number }) => {
+    (increments: { max_model_calls?: number; max_tool_calls?: number; max_repair_rounds?: number;
+    max_execute_turns?: number; max_tokens?: number; max_seconds?: number }) => {
       if (!run) {
         return;
       }

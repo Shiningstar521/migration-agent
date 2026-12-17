@@ -4,51 +4,64 @@ import type { RunUsage } from "../../api/types";
 import { formatNumber } from "../../lib/format";
 import { Button } from "../ui";
 
-type Increment = {
+export type BudgetIncrement = {
   max_model_calls?: number;
   max_tool_calls?: number;
   max_repair_rounds?: number;
   max_tokens?: number;
+  max_execute_turns?: number;
+  max_seconds?: number;
 };
 
-/** Pick the budget line that is closest to exhaustion for the suggested topup. */
-function suggestIncrement(usage: RunUsage | null): Increment {
-  if (!usage) {
-    return { max_tokens: 300_000 };
+type LimitKey = keyof BudgetIncrement;
+
+/** The backend records the exact exhausted budget as budget_topup:<reason>. */
+const REASON_TO_FIELD: Record<string, { key: LimitKey; label: string; amount: number }> = {
+  model_call_limit: { key: "max_model_calls", label: "模型调用", amount: 20 },
+  tool_call_limit: { key: "max_tool_calls", label: "工具调用", amount: 40 },
+  token_limit: { key: "max_tokens", label: "Token", amount: 300_000 },
+  time_limit: { key: "max_seconds", label: "时间（秒）", amount: 300 },
+  max_repair_rounds: { key: "max_repair_rounds", label: "修复轮次", amount: 5 },
+  turn_limit: { key: "max_execute_turns", label: "执行轮次", amount: 10 },
+};
+
+function parseExhausted(stopReason: string | null): { key: LimitKey; label: string; amount: number } | null {
+  if (!stopReason) return null;
+  const reason = stopReason.split(":")[1] ?? "";
+  return REASON_TO_FIELD[reason] ?? null;
+}
+
+/** Fallback when the reason is missing: pick the closest-to-full visible budget. */
+function suggestIncrement(usage: RunUsage | null): { key: LimitKey; label: string; amount: number } {
+  if (usage) {
+    const ratios: [{ key: LimitKey; label: string; amount: number }, number][] = [
+      [{ key: "max_tokens", label: "Token", amount: 300_000 }, usage.maxTokens > 0 ? usage.totalTokens / usage.maxTokens : 0],
+      [{ key: "max_model_calls", label: "模型调用", amount: 20 }, usage.maxModelCalls > 0 ? usage.modelCalls / usage.maxModelCalls : 0],
+      [{ key: "max_tool_calls", label: "工具调用", amount: 40 }, usage.maxToolCalls > 0 ? usage.toolCalls / usage.maxToolCalls : 0],
+    ];
+    ratios.sort((a, b) => b[1] - a[1]);
+    return ratios[0][0];
   }
-  const ratios: [Increment, number][] = [
-    [{ max_tokens: 300_000 }, usage.maxTokens > 0 ? usage.totalTokens / usage.maxTokens : 0],
-    [
-      { max_model_calls: 20 },
-      usage.maxModelCalls > 0 ? usage.modelCalls / usage.maxModelCalls : 0,
-    ],
-    [
-      { max_tool_calls: 40 },
-      usage.maxToolCalls > 0 ? usage.toolCalls / usage.maxToolCalls : 0,
-    ],
-  ];
-  ratios.sort((a, b) => b[1] - a[1]);
-  return ratios[0][0];
+  return { key: "max_tokens", label: "Token", amount: 300_000 };
 }
 
 export function BudgetTopupCard({
+  reason,
   usage,
   busy,
   onTopup,
   onStop,
 }: {
+  reason: string | null;
   usage: RunUsage | null;
   busy: boolean;
-  onTopup: (increments: Increment) => void;
+  onTopup: (increments: BudgetIncrement) => void;
   onStop: () => void;
 }) {
-  const suggestion = suggestIncrement(usage);
-  const incrementLabel =
-    "max_tokens" in suggestion
-      ? `追加 ${formatNumber(suggestion.max_tokens ?? 0)} token`
-      : "max_model_calls" in suggestion
-        ? `追加 ${suggestion.max_model_calls} 次模型调用`
-        : `追加 ${suggestion.max_tool_calls} 次工具调用`;
+  const exhausted = parseExhausted(reason) ?? suggestIncrement(usage);
+  const amount =
+    exhausted.key === "max_tokens" ? formatNumber(exhausted.amount) : String(exhausted.amount);
+  const incrementLabel = `追加 ${amount} ${exhausted.label}并继续`;
 
   return (
     <div className="animate-fade-up rounded-2xl border border-warning/30 bg-warning-soft/45 p-5">
@@ -59,7 +72,8 @@ export function BudgetTopupCard({
         <div className="min-w-0 flex-1">
           <h3 className="text-[15px] font-semibold text-ink">预算已用尽 · 任务已暂停</h3>
           <p className="mt-0.5 text-xs leading-relaxed text-ink3">
-            已完成的修改与检查点均已保留。可追加预算从中断处继续，无需重新创建任务。
+            <span className="font-medium text-warning">{exhausted.label}已达上限</span>
+            ，这是本次暂停的原因。已完成的修改与检查点均已保留，可直接从中断处继续。
           </p>
           {usage ? (
             <p className="mt-2 text-xs tabular-nums text-ink3">
@@ -77,9 +91,9 @@ export function BudgetTopupCard({
           variant="primary"
           size="sm"
           disabled={busy}
-          onClick={() => onTopup(suggestion)}
+          onClick={() => onTopup({ [exhausted.key]: exhausted.amount })}
         >
-          {incrementLabel}并继续
+          {incrementLabel}
         </Button>
         <Button variant="secondary" size="sm" disabled={busy} onClick={onStop}>
           停止并保留产物
