@@ -15,10 +15,10 @@ class BudgetRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    max_model_calls: int = Field(default=12, ge=0, le=1_000)
-    max_tool_calls: int = Field(default=30, ge=0, le=5_000)
-    max_repair_rounds: int = Field(default=2, ge=0, le=50)
-    max_tokens: int = Field(default=200_000, ge=0, le=20_000_000)
+    max_model_calls: int = Field(default=12, ge=-1, le=1_000)
+    max_tool_calls: int = Field(default=30, ge=-1, le=5_000)
+    max_repair_rounds: int = Field(default=2, ge=-1, le=50)
+    max_tokens: int = Field(default=200_000, ge=-1, le=20_000_000)
     max_seconds: float = Field(default=600.0, gt=0, le=7_200)
     max_execute_turns: int = Field(default=10, ge=1, le=1_000)
     max_plan_attempts: int = Field(default=2, ge=1, le=100)
@@ -164,6 +164,18 @@ class RunResultResponse(BaseModel):
     finished_at: str | None = None
     trace: str | None = None
     result: str | None = None
+
+
+class BudgetTopupRequest(BaseModel):
+    """Additions to a paused run's budget before resuming from its checkpoint."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_model_calls: int = Field(default=0, ge=0, le=1_000)
+    max_tool_calls: int = Field(default=0, ge=0, le=5_000)
+    max_repair_rounds: int = Field(default=0, ge=0, le=50)
+    max_tokens: int = Field(default=0, ge=0, le=20_000_000)
+    max_seconds: float = Field(default=0, ge=0, le=7_200)
 
 
 class QueuedResponse(BaseModel):

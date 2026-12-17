@@ -48,6 +48,7 @@ from migration_agent.api.errors import ApiError
 from migration_agent.api.schemas import (
     ArtifactListResponse,
     ArtifactModel,
+    BudgetTopupRequest,
     CancelResponse,
     ChatMessageListResponse,
     ChatMessageModel,
@@ -395,6 +396,23 @@ def confirm_run(
         )
     result = service.request_confirmation(run_id, approved=False)
     return RunResultResponse(**result)
+
+
+def topup_budget(
+    service: AgentService,
+    run_id: UUID,
+    request: BudgetTopupRequest,
+    dispatcher: JobDispatcher,
+) -> QueuedResponse:
+    """Raise a budget-paused run's limits and resume it from its checkpoint."""
+    run = service.repository.get_run(run_id)
+    if run.status != "paused" or run.stop_reason != "budget_topup":
+        raise ApiError(409, "run_not_budget_paused", "run is not paused for a budget topup")
+    increments = {key: value for key, value in request.model_dump().items() if value > 0}
+    if not increments:
+        raise ApiError(422, "empty_topup", "at least one budget increment must be positive")
+    service.repository.raise_task_budget(run.task_id, increments)
+    return resume_run(service, run_id, dispatcher)
 
 
 def resume_run(

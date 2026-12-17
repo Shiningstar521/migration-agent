@@ -23,6 +23,7 @@ from migration_agent.api import service_adapter as adapter
 from migration_agent.api.deps import ChatServiceDep, DispatcherDep, ServiceDep
 from migration_agent.api.schemas import (
     ArtifactListResponse,
+    BudgetTopupRequest,
     CancelResponse,
     ChatMessageListResponse,
     ChatMessageRequest,
@@ -312,6 +313,20 @@ def confirm_run(
     result = adapter.confirm_run(service, run_id, request, dispatcher)
     if request.approved:
         response.status_code = status.HTTP_202_ACCEPTED
+    return result
+
+
+@router.post("/runs/{run_id}/budget-topup", response_model=QueuedResponse)
+def budget_topup(
+    run_id: UUID,
+    request: BudgetTopupRequest,
+    service: ServiceDep,
+    dispatcher: DispatcherDep,
+    response: Response,
+) -> QueuedResponse:
+    """Raise limits on a budget-paused run and resume from its checkpoint."""
+    result = adapter.topup_budget(service, run_id, request, dispatcher)
+    response.status_code = status.HTTP_202_ACCEPTED
     return result
 
 

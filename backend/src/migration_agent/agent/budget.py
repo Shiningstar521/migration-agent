@@ -25,14 +25,15 @@ class AgentBudget:
     max_repeated_calls: int = 3
 
     def __post_init__(self) -> None:
-        if self.max_model_calls < 0:
-            raise ValueError("max_model_calls cannot be negative.")
-        if self.max_tool_calls < 0:
-            raise ValueError("max_tool_calls cannot be negative.")
-        if self.max_repair_rounds < 0:
-            raise ValueError("max_repair_rounds cannot be negative.")
-        if self.max_tokens < 0:
-            raise ValueError("max_tokens cannot be negative.")
+        # -1 means unlimited; any other negative value is invalid.
+        if self.max_model_calls < -1:
+            raise ValueError("max_model_calls must be -1 (unlimited) or non-negative.")
+        if self.max_tool_calls < -1:
+            raise ValueError("max_tool_calls must be -1 (unlimited) or non-negative.")
+        if self.max_repair_rounds < -1:
+            raise ValueError("max_repair_rounds must be -1 (unlimited) or non-negative.")
+        if self.max_tokens < -1:
+            raise ValueError("max_tokens must be -1 (unlimited) or non-negative.")
         if self.max_seconds <= 0:
             raise ValueError("max_seconds must be positive.")
         if self.max_execute_turns < 1:
@@ -84,16 +85,17 @@ class BudgetTracker:
         )
 
     def check_model_call(self) -> str | None:
-        if self.model_calls >= self.budget.max_model_calls:
+        # A limit of -1 means unlimited; 0 still means "stop immediately".
+        if self.budget.max_model_calls >= 0 and self.model_calls >= self.budget.max_model_calls:
             return "model_call_limit"
-        if self.usage.total_tokens >= self.budget.max_tokens:
+        if self.budget.max_tokens >= 0 and self.usage.total_tokens >= self.budget.max_tokens:
             return "token_limit"
         if self.elapsed_seconds() > self.budget.max_seconds:
             return "time_limit"
         return None
 
     def check_tool_call(self) -> str | None:
-        if self.tool_calls >= self.budget.max_tool_calls:
+        if self.budget.max_tool_calls >= 0 and self.tool_calls >= self.budget.max_tool_calls:
             return "tool_call_limit"
         if self.elapsed_seconds() > self.budget.max_seconds:
             return "time_limit"

@@ -1052,7 +1052,7 @@ class AgentService:
             current = self.repository.get_run(run.id)
         except Exception:
             current = run
-        if reason == "paused":
+        if reason in {"paused", "budget_topup"}:
             if snapshot is None:
                 snapshot_path = artifacts_dir / "initial-snapshot.json"
                 if snapshot_path.is_file():
@@ -1088,10 +1088,11 @@ class AgentService:
                 usage=usage,
                 source_unchanged=source_unchanged,
                 result_checkpoint=result_checkpoint,
+                stop_reason=reason,
             )
             if paused_run is None:
                 return self._lease_lost_result(run)
-            final = {"status": "paused", "stop_reason": "paused"}
+            final = {"status": "paused", "stop_reason": reason}
             return self._write_summary(
                 task,
                 paused_run,
@@ -1106,7 +1107,7 @@ class AgentService:
                 final,
                 source_fingerprint_path,
                 status_override="paused",
-                stop_reason_override="paused",
+                stop_reason_override=reason,
                 precomputed_diff=(changed_files, patch),
                 precomputed_source_unchanged=source_unchanged,
             )
@@ -1857,6 +1858,54 @@ class AgentService:
             )
 
         graph_status = str(final.get("status") or "unknown")
+        validation = final.get("validation")
+        validation_passed = isinstance(validation, dict) and bool(validation.get("passed"))
+        # If validation already passed, the work is done even if the budget
+        # was consumed on the final call. Only pause when work is unfinished.
+        if graph_status == "budget_exhausted" and validation_passed:
+            graph_status = "success"
+            final = {**final, "status": "success"}
+        # Budget exhaustion becomes a resumable pause instead of a terminal
+        # failure: the user can raise the budget and continue from the checkpoint.
+        if graph_status == "budget_exhausted":
+            stop_reason = str(final.get("stop_reason") or "budget_exhausted")
+            trace.record(
+                "budget_topup", node="finalize", reason=stop_reason, usage=budget.snapshot()
+            )
+            if snapshot is None:
+                snapshot_path = artifacts_dir / "initial-snapshot.json"
+                if snapshot_path.is_file():
+                    try:
+                        snapshot = load_snapshot(snapshot_path)
+                    except Exception:
+                        snapshot = None
+            source_fingerprint_path = source_fingerprint_path
+            paused_run = self.repository.mark_paused(
+                run.id,
+                usage=budget.snapshot(),
+                source_unchanged=self._source_unchanged(source, source_fingerprint_path),
+                result_checkpoint=final.get("checkpoint") or run.result_checkpoint,
+                stop_reason="budget_topup",
+            )
+            if paused_run is None:
+                paused_run = self.repository.get_run(run.id)
+            return self._write_summary(
+                task,
+                paused_run,
+                config,
+                source,
+                task_directory,
+                repository,
+                artifacts_dir,
+                snapshot,
+                trace,
+                budget,
+                final,
+                source_fingerprint_path,
+                status_override="paused",
+                stop_reason_override="budget_topup",
+            )
+
         finish_status = RunStatus.SUCCEEDED if graph_status == "success" else RunStatus.FAILED
         run = self.repository.finish_run(
             run.id,

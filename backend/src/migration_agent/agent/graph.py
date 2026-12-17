@@ -26,6 +26,25 @@ from migration_agent.tools import create_checkpoint, generate_diff
 OMITTED_TOOL_RESULT = "[earlier tool result omitted to bound context]"
 
 
+def _tool_reference(call_id: str, refs: dict[str, tuple[str, str]]) -> str:
+    """Build a precise, re-readable placeholder for an omitted tool result.
+
+    File content is still on disk in the task repository, so keeping the tool
+    name and target path lets the agent re-read exactly what was dropped.
+    """
+    name, arguments = refs.get(call_id, ("tool", ""))
+    detail = ""
+    try:
+        parsed = json.loads(arguments) if arguments else {}
+        if isinstance(parsed, dict):
+            target = parsed.get("path") or parsed.get("pattern") or parsed.get("query")
+            if target:
+                detail = f" ({target})"
+    except (ValueError, TypeError):
+        pass
+    return f"[{name} result omitted; re-read{detail} with the same tool if needed]"
+
+
 SYSTEM_PROMPT = """You are a careful dependency migration agent working on a disposable task copy.
 
 Your job is to migrate a Python repository from the source dependency/API version to the
@@ -198,6 +217,16 @@ def _shrink_messages(
     total = sum(_message_chars(message) for message in messages)
     if total <= limit:
         return messages, 0, False
+    # Map tool-call ids to their name + arguments so an omitted result keeps a
+    # precise pointer to what can be re-read from disk.
+    refs: dict[str, tuple[str, str]] = {}
+    for message in messages:
+        for call in message.get("tool_calls", ()):
+            fn = call.get("function", {})
+            refs[str(call.get("id", ""))] = (
+                str(fn.get("name", "tool")),
+                str(fn.get("arguments", "")),
+            )
     shrunk = [dict(message) for message in messages]
     omitted = 0
     for message in shrunk:
@@ -206,12 +235,13 @@ def _shrink_messages(
         if message.get("role") != "tool":
             continue
         content = str(message.get("content", ""))
-        if content == OMITTED_TOOL_RESULT:
+        if content.startswith("[") and "omitted" in content:
             continue
         if len(content) <= len(OMITTED_TOOL_RESULT):
             continue
-        total -= len(content) - len(OMITTED_TOOL_RESULT)
-        message["content"] = OMITTED_TOOL_RESULT
+        placeholder = _tool_reference(str(message.get("tool_call_id", "")), refs)
+        total -= len(content) - len(placeholder)
+        message["content"] = placeholder
         omitted += 1
     return shrunk, omitted, total > limit
 
@@ -761,16 +791,15 @@ def build_graph(
                 result["workspace_checkpoint"] = checkpoint
             return result
         repair_round = int(state.get("repair_round", 0))
-        can_repair = (
-            previous_status
-            not in {
-                "budget_exhausted",
-                "tool_failure",
-                "tool_loop",
-                "model_error",
-                "context_limit",
-            }
-            and repair_round < deps.budget.budget.max_repair_rounds
+        can_repair = previous_status not in {
+            "budget_exhausted",
+            "tool_failure",
+            "tool_loop",
+            "model_error",
+            "context_limit",
+        } and (
+            deps.budget.budget.max_repair_rounds < 0
+            or repair_round < deps.budget.budget.max_repair_rounds
         )
         if can_repair:
             messages = list(state.get("messages", []))

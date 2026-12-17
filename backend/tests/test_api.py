@@ -1288,3 +1288,67 @@ def test_sqlite_timestamps_serialize_with_utc_offset(api_factory) -> None:
     assert status["run"]["created_at"].endswith("+00:00")
     assert status["run"]["started_at"].endswith("+00:00")
     assert status["events"][0]["created_at"].endswith("+00:00")
+
+
+def test_budget_topup_resumes_paused_run(api_factory, monkeypatch) -> None:
+    """A budget-paused run resumes from its checkpoint after a topup."""
+    monkeypatch.setattr(
+        service_module,
+        "resolve_model_config",
+        lambda repository=None: SimpleNamespace(configured=True),
+    )
+    harness = api_factory([_plan_reply(), _patch_reply(), _done_reply()])
+    started = harness.start(budget={"max_model_calls": 10, "max_tokens": 100_000})
+    run_id = started["run_id"]
+    harness.execute_start(run_id)  # stops at plan confirmation, checkpoint saved
+    harness.client.post(f"/runs/{run_id}/confirm", json={"approved": True})
+
+    # Simulate the budget-paused state that _finalize produces on exhaustion.
+    from uuid import UUID as _UUID
+
+    from sqlalchemy import update
+
+    from migration_agent.storage.models import Run as RunModel
+    from migration_agent.storage.models import Task as TaskModel
+
+    with harness.database.sessions.begin() as session:
+        session.execute(
+            update(RunModel)
+            .where(RunModel.id == _UUID(run_id))
+            .values(status="paused", stop_reason="budget_topup")
+        )
+        session.execute(
+            update(TaskModel)
+            .where(TaskModel.id == _UUID(started["task_id"]))
+            .values(status="paused")
+        )
+
+    topup = harness.client.post(f"/runs/{run_id}/budget-topup", json={"max_tokens": 1000})
+    assert topup.status_code == 202, topup.text
+    assert topup.json()["enqueued"] == "resume"
+    task = harness.repository.get_task(started["task_id"])
+    assert task.budget["max_tokens"] == 101_000
+
+    resumed = harness.execute_resume(run_id)
+    assert resumed["status"] == "success", resumed
+
+
+def test_plan_budget_exhaustion_pauses_with_topup_reason(api_factory) -> None:
+    """Budget exhaustion during planning pauses the run (not a terminal failure)."""
+    harness = api_factory([_plan_reply()])
+    started = harness.start(budget={"max_model_calls": 0})
+    result = harness.execute_start(started["run_id"])
+
+    assert result["status"] == "paused"
+    run = harness.repository.get_run(started["run_id"])
+    assert run.status == "paused"
+    assert run.stop_reason == "budget_topup"
+
+
+def test_budget_topup_rejects_non_budget_paused_run(api_factory) -> None:
+    harness = api_factory([_plan_reply()])
+    started = harness.start()
+    harness.execute_start(started["run_id"])  # awaiting_confirmation
+
+    topup = harness.client.post(f"/runs/{started['run_id']}/budget-topup", json={"max_tokens": 100})
+    assert topup.status_code == 409

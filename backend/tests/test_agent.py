@@ -8,7 +8,6 @@ from pydantic import ValidationError
 
 from migration_agent.agent.budget import AgentBudget
 from migration_agent.agent.graph import (
-    OMITTED_TOOL_RESULT,
     PLAN_INSTRUCTION,
     SYSTEM_PROMPT,
     ConfirmationDecision,
@@ -866,9 +865,36 @@ def test_shrink_messages_replaces_long_tool_results():
 
     shrunk, omitted, over_limit = _shrink_messages(messages, 60)
 
-    assert shrunk[0]["content"] == OMITTED_TOOL_RESULT
+    assert "omitted" in shrunk[0]["content"]
+    assert "re-read" in shrunk[0]["content"]
     assert omitted == 1
     assert over_limit is False
+
+
+def test_shrink_messages_keeps_precise_reread_reference():
+    messages = [
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {
+                        "name": "read_file",
+                        "arguments": '{"path": "src/app.py"}',
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call-1", "content": "file contents " * 20},
+    ]
+
+    shrunk, omitted, _ = _shrink_messages(messages, 60)
+
+    assert omitted == 1
+    assert "read_file" in shrunk[1]["content"]
+    assert "src/app.py" in shrunk[1]["content"]
+    assert "re-read" in shrunk[1]["content"]
 
 
 def test_agent_stops_before_model_when_context_cannot_fit(tmp_path: Path):

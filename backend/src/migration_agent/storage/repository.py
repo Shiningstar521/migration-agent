@@ -140,6 +140,28 @@ class TaskRepository:
                 raise NotFoundError(f"task not found: {task_id}")
             return task
 
+    def raise_task_budget(
+        self, task_id: UUID | str, increments: Mapping[str, int | float]
+    ) -> dict[str, Any]:
+        """Add amounts to selected budget fields of a running task's config."""
+        identifier = _uuid(task_id)
+        with self._sessions.begin() as session:
+            task = session.get(Task, identifier, with_for_update=True)
+            if task is None:
+                raise NotFoundError(f"task not found: {task_id}")
+            budget = dict(task.budget or {})
+            for key, amount in increments.items():
+                current = budget.get(key)
+                if not isinstance(current, (int, float)) or isinstance(current, bool):
+                    continue
+                if current < 0:  # already unlimited
+                    continue
+                budget[key] = max(current + amount, 0)
+            task.budget = budget
+            task.updated_at = _now()
+            session.flush()
+            return budget
+
     def list_tasks(self, *, limit: int = TASK_LIST_DEFAULT_LIMIT, offset: int = 0) -> list[Task]:
         with self._sessions() as session:
             statement = (
@@ -1088,6 +1110,7 @@ class TaskRepository:
         usage: Mapping[str, Any] | None = None,
         source_unchanged: bool | None = None,
         result_checkpoint: str | None = None,
+        stop_reason: str = "paused",
     ) -> Run | None:
         """CAS running -> paused while the worker still owns a valid lease."""
         identifier = _uuid(run_id)
@@ -1129,7 +1152,7 @@ class TaskRepository:
                         if result_checkpoint is not None
                         else run.result_checkpoint
                     ),
-                    stop_reason="paused",
+                    stop_reason=stop_reason,
                 )
                 .execution_options(synchronize_session=False)
             )
