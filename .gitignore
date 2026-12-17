@@ -17,6 +17,9 @@ frontend/e2e/.tmp/
 artifacts/
 work/
 
+# Local Celery beat runtime state
+celerybeat-schedule*
+
 # Local configuration and credentials
 .env
 .env.*

@@ -1,15 +1,18 @@
 # 面向 Python 仓库的依赖升级与迁移 Agent 平台
 
-当前已完成阶段 2 的可复现基线、阶段 3 的静态分析与上下文选择、阶段 4 的工具接口与 Docker 隔离执行、阶段 5 的模型客户端、工具协议、LangGraph 单任务流程和验收、阶段 6 的持久化与任务模型（interrupt、跨进程 AgentService/CLI、preflight 对账、FastAPI 契约层、Celery/Redis 调度、心跳租约、幂等恢复、对账重排、trace 入库、协作式取消与故障注入），以及阶段 7 的 React/TypeScript 前端与端到端交互。在此之上，已按 `全量改版实施方案`（v1.6）完成 P0–P3 全量改版：模型设置、任务草稿与标题、暂停/继续、对话 Agent、审查汇总接口，以及基于 `原型/` 重建的新前端（Landing、工作区、模型设置、三栏任务对话页、事件栏、结果审查覆盖层/全页、窄屏抽屉、真实 API/SSE 接入），并补充单元测试、Playwright E2E、375/768/1024/1280/1440 视觉截图与文档。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，更新日期为 2026-12-16。
+当前已完成阶段 2 的可复现基线、阶段 3 的静态分析与上下文选择、阶段 4 的工具接口与 Docker 隔离执行、阶段 5 的模型客户端、工具协议、LangGraph 单任务流程和验收、阶段 6 的持久化与任务模型（interrupt、跨进程 AgentService/CLI、preflight 对账、FastAPI 契约层、Celery/Redis 调度、心跳租约、幂等恢复、对账重排、trace 入库、协作式取消与故障注入）、阶段 7 的 React/TypeScript 前端与端到端交互，以及阶段 8 的系统评测、部署与展示：扩充固定任务集（3 个构造 fixture + 1 个固定提交历史仓库）、对比直接升级/规则转换工具/一次性模型方案/完整 Agent 的重复实验、真实 PostgreSQL + Redis + Celery + API + 前端业务流验收、备份恢复校验与演示材料。在此之上，已按 `全量改版实施方案`（v1.6）完成 P0–P3 全量改版：模型设置、任务草稿与标题、暂停/继续、对话 Agent、审查汇总接口，以及基于页面原型重建的新前端（原型目录已在改版完成后移除，保留在 Git 历史）（Landing、工作区、模型设置、三栏任务对话页、事件栏、结果审查覆盖层/全页、窄屏抽屉、真实 API/SSE 接入），并补充单元测试、Playwright E2E、375/768/1024/1280/1440 视觉截图与文档。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，更新日期为 2026-12-17。
 
-后端测试：不带数据库/Redis 环境变量 **325 passed, 18 skipped**；带 `.env`（PostgreSQL + Redis 集成）**342 passed, 1 skipped**。前端单测 **25 files / 138 tests passed**，Playwright E2E **20 passed**。Alembic 已应用到 `0006_chat_messages`，`alembic check` 无待生成操作。
+后端测试：不带数据库/Redis 环境变量 **350 passed, 18 skipped**；带 `.env`（PostgreSQL + Redis 集成）**367 passed, 1 skipped**。前端单测 **29 files / 158 tests passed**，Playwright E2E **24 passed**。Alembic 已应用到 `0006_chat_messages`，`alembic check` 无待生成操作。阶段 8 评测结果、失败分类、部署与备份恢复验证见 `docs/阶段8/`。
 
 本项目目标是交付一个具备完整使用流程、可验证工程能力和可复现实验结果的应用。
 
 ## 文档入口
 
-- [前端改版说明](docs/改版说明/全量改版说明.md)记录基于 `原型/` 重建的前端：路由（含旧路由重定向、`?run=`、`?review=1`）、响应式断点与抽屉布局、设计 token、事件标签表、SSE/动作锁/对话流实现、E2E 清单与 375/768/1024/1280/1440 截图清单（截图见 `docs/改版说明/截图/`）。
-- 全量改版实施方案记录 P0–P3 的设计依据与文末“实施记录与偏差”；配套页面原型在 `原型/`。
+- [阶段 8 系统评测报告](docs/阶段8/系统评测报告.md)记录固定任务集（3 个构造 fixture + fastapi-pagination 历史仓库）、四种方案对照、3 次重复实验、失败分类、指标与费用口径、已知局限和复现命令；原始结果见[评测结果](docs/阶段8/评测结果.json)。
+- [阶段 8 部署与运维](docs/阶段8/部署与运维.md)记录本机真实部署拓扑、启动步骤、部署验收、PostgreSQL 备份恢复流程与本机备份校验、回归结果和发布前检查；结构化部署记录见[部署验收结果](docs/阶段8/部署验收结果.json)。
+- [阶段 8 演示操作脚本](docs/阶段8/演示操作脚本.md)提供页面主流程、人工确认、结果审查/导出、预算耗尽与收尾检查的操作脚本。
+- [前端改版说明](docs/改版说明/全量改版说明.md)记录基于页面原型重建的前端：路由（含旧路由重定向、`?run=`、`?review=1`）、响应式断点与抽屉布局、设计 token、事件标签表、SSE/动作锁/对话流实现、E2E 清单与 375/768/1024/1280/1440 截图清单（截图见 `docs/改版说明/截图/`）。
+- 全量改版实施方案记录 P0–P3 的设计依据与文末“实施记录与偏差”；配套页面原型已在改版完成后移除，仅保留在 Git 历史。
 - [阶段 7 前端与端到端交互](docs/阶段7/前端与端到端交互.md)保留改版前阶段 7 的前端验收记录；当前前端以 `docs/改版说明/全量改版说明.md` 为准。
 - [阶段 6 持久化、任务模型与 interrupt](docs/阶段6/持久化与任务模型.md)记录任务、运行、事件和产物表、状态机、事务性仓储、租约、Alembic 迁移、LangGraph interrupt、checkpointer、2B 恢复持久化、2C 跨进程 AgentService/CLI、2D `preflight_resume` 对账、第 3～4 步的 Celery/Redis、心跳恢复、trace 入库、协作式取消、6.5 故障注入验收，以及 SSE 事件流、`POST /runs/{run_id}/resume` 与 API 加固。
 - [故障注入验收结果](docs/阶段6/故障注入验收结果.json)记录三类中断点的真实 worker 进程实验、恢复动作、DB/图/工作区/产物一致性与重复投递结果；脱敏日志与验收摘要见[故障注入证据](docs/阶段6/故障注入证据/README.md)。
@@ -38,7 +41,7 @@
 
 按真实开发顺序推进需求、实现、测试和交付，由助手持续完成项目。文档记录设计和验证结果，用户在开发过程中自主学习。学习检查作为可选参考。
 
-阶段 1–7 均已按计划完成并在 `docs/` 中记录验收结果；改版 P0–P3 已完成前端重建、后端接口补齐、测试与文档更新。下一步进入阶段 8 系统评测、部署与展示（原计划范围见 `docs/阶段计划与待确认事项.md`）。
+阶段 1–8 均已按计划完成并在 `docs/` 中记录验收结果；改版 P0–P3 已完成前端重建、后端接口补齐、测试与文档更新。阶段 8 已完成固定任务集扩充、方案对照评测、真实部署业务流验收、备份恢复校验与演示材料。后续可选加固：outbox/事务消息、公网 PyPI 重锁 `uv.lock`、Linux worker Docker 模式部署与 Nginx 生产反代实测（原计划范围见 `docs/阶段计划与待确认事项.md`）。
 
 后续开发与文档更新均在当前项目目录进行，文档统一放在 `docs/` 下。
 
@@ -55,7 +58,7 @@
   docs/             阶段文档与截图
   README.md
   CLAUDE.md
-               全量改版实施方案与页面原型
+               全量改版实施方案（设计依据与实施偏差记录）
 ```
 
 ### 1. 后端依赖与数据库
@@ -168,8 +171,8 @@ $env:VITE_API_TARGET = "http://127.0.0.1:8765"; npm run dev -- --host 127.0.0.1 
 ```powershell
 uv sync --locked
 uv run --locked migration-agent --help
-uv run --locked pytest -q          # 325 passed, 18 skipped
-uv run --locked --env-file .env pytest -q   # 342 passed, 1 skipped
+uv run --locked pytest -q          # 350 passed, 18 skipped
+uv run --locked --env-file .env pytest -q   # 367 passed, 1 skipped
 uv run --locked ruff check
 uv run --locked ruff format --check
 uv run --locked --env-file .env alembic upgrade head
@@ -192,14 +195,14 @@ uv run --locked --env-file .env migration-agent agent resume <run_id>
 
 `confirm` 批准路径和 `resume` 需要模型已配置（页面模型设置或 `DEEPSEEK_API_KEY`）；`--reject` 和 `status` 不需要。`agent run --yes` 会在同一进程内自动批准并 resume。
 
-前端命令从 `frontend/` 执行（Node 24 / npm 11）：
+前端命令从 `frontend/` 执行（本机实测 Node 22.23.4 / npm 11，Vite 8 与 React Router 8 要求 Node ≥20.19 或 ≥22.12）：
 
 ```powershell
 npm run lint        # oxlint（exit 0；存在少量非阻塞风格 warning）
 npm run typecheck   # tsc --noEmit
-npm run test        # Vitest：25 files / 138 tests passed
+npm run test        # Vitest：29 files / 158 tests passed
 npm run build       # tsc --noEmit && vite build（本地打包 Monaco，有 >500kB chunk 提示）
-npm run test:e2e    # Playwright：20 passed（flows / controls / resilience / visual）
+npm run test:e2e    # Playwright：24 passed（flows / controls / resilience / theme / visual）
 ```
 
 E2E 使用系统 Chrome/Edge（`PLAYWRIGHT_BROWSER_PATH` 可覆盖，不下载 Playwright Chromium）；`playwright.config.ts` 自动启动确定性后端 `backend/scripts/frontend_e2e_server.py`（端口 8765，SQLite + InMemorySaver + 脚本化模型 + 真实 host 验收）和 Vite（端口 5173，`VITE_API_TARGET=http://127.0.0.1:8765`）。截图验收可用 `CAPTURE_SCREENSHOTS=1 npx playwright test e2e/visual.spec.ts` 重新生成到 `docs/改版说明/截图/`。完整前端说明见 `frontend/README.md` 与 `docs/改版说明/全量改版说明.md`。
