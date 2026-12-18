@@ -2,15 +2,37 @@
 
 [![CI](https://github.com/Shiningstar521/migration-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Shiningstar521/migration-agent/actions)
 
-面向 Python 仓库的依赖升级与迁移 Agent 平台：只读静态分析、预算与上下文控制、有界工具与独立验收隔离，通过 DeepSeek + LangGraph 执行 Pydantic V1 → V2 迁移任务，并提供任务持久化、Celery/SSE 与 React 工作台。
+将 Python 仓库从 Pydantic V1 迁移到 V2。Agent 用 AST 分析定位受影响的代码，提交计划供人工确认，在任务副本内执行补丁，再用独立的 pytest 契约检验业务行为。可以在 React 工作台追踪运行、继续中断任务和审查 Diff。
 
-## 项目简介
+## 无密钥演示
 
-当前已完成阶段 2 的可复现基线、阶段 3 的静态分析与上下文选择、阶段 4 的工具接口与 Docker 隔离执行、阶段 5 的模型客户端、工具协议、LangGraph 单任务流程和验收、阶段 6 的持久化与任务模型（interrupt、跨进程 AgentService/CLI、preflight 对账、FastAPI 契约层、Celery/Redis 调度、心跳租约、幂等恢复、对账重排、trace 入库、协作式取消与故障注入）、阶段 7 的 React/TypeScript 前端与端到端交互，以及阶段 8 的系统评测、部署与展示：扩充固定任务集（3 个构造 fixture + 1 个固定提交历史仓库）、对比直接升级/规则转换工具/一次性模型方案/完整 Agent 的重复实验、真实 PostgreSQL + Redis + Celery + API + 前端业务流验收、备份恢复校验与演示材料。在此之上，已按全量改版实施方案（v1.6）完成 P0–P3 全量改版：模型设置、任务草稿与标题、暂停/继续、对话 Agent、审查汇总接口，以及基于页面原型重建的新前端（原型目录已在改版完成后移除）（Landing、工作区、模型设置、三栏任务对话页、事件栏、结果审查覆盖层/全页、窄屏抽屉、真实 API/SSE 接入），并补充单元测试、Playwright E2E、375/768/1024/1280/1440 视觉截图与文档。fastapi-pagination 真实仓库的 8 项契约已通过端到端迁移，更新日期为 2026-12-17。
+在仓库根目录执行。所需工具为 Git、uv 和 Python 3.12，首次运行会同步锁定依赖。命令显式指定主项目锁文件使用的 PyPI 索引，兼容本机配置了 uv 镜像的环境。
 
-本项目目标是交付一个具备完整使用流程、可验证工程能力和可复现实验结果的应用，覆盖只读静态分析、预算与上下文、有界工具、独立验收、持久化调度与前端工作台；文档记录设计、实现和验证结果。
+```sh
+cd backend
+uv run --locked --default-index https://pypi.org/simple python scripts/run_agent_replay.py --repair
+```
 
-阶段 1–8 均已按计划完成并在 `docs/` 中记录验收结果；改版 P0–P3 已完成前端重建、后端接口补齐、测试与文档更新。阶段 8 已完成固定任务集扩充、方案对照评测、真实部署业务流验收、备份恢复校验与演示材料。后续可选加固见“已知限制与后续计划”。
+脚本化模型的第一版补丁漏掉了 `nickname` 的默认值，真实契约因缺少字段而失败。LangGraph 把失败输出交给执行节点，第二版补丁补上 `= None`，最终 **10 项契约通过**。终端结果包含 `repair_round: 1`、`source_unchanged: true`、Diff 与轨迹路径。完整服务见 [Quickstart](#quickstart)。
+
+将 `--repair` 替换为 `--compare-repair` 可重放同一份初始补丁。关闭修复后有 2 项契约失败，开启修复后 10 项全部通过。 [对照结果与口径](docs/阶段8/系统评测报告.md#无密钥对照)
+
+![结果审查页的迁移 Diff 与验收结果](docs/改版说明/截图/review-result.png)
+
+## 真实仓库评测
+
+固定任务集包含 3 个构造样例和历史提交的 `fastapi-pagination` 核心范围。一次性模型与完整 Agent 使用 `deepseek-flash`，每任务各重复 3 次。
+
+| 方案 | 通过次数 | `fastapi-pagination` | 估算费用合计（非峰 / 峰） |
+| --- | ---: | ---: | ---: |
+| 直接升级 | 0/4 | 0/1 | ¥0 |
+| `bump-pydantic` | 1/4 | 0/1 | ¥0 |
+| 单次模型调用 | 8/12 | 0/3 | ¥0.83 / ¥1.66 |
+| 完整 Agent | 12/12 | 3/3 | ¥4.64 / ¥9.27 |
+
+`fastapi-pagination` 的一次性方案有一轮通过 7 项契约，另一项因自定义参数默认值处理触发 `KeyError: '__module__'`。完整 Agent 的三轮均通过 8 项契约，验收后修复轮数均为 0。费用基于历史费率估算。 [逐次结果与复现命令](docs/阶段8/系统评测报告.md)
+
+另做了一轮真实对照。关闭验收后修复轮的方案通过全部 8 项契约，完整组遇到模型 API 连接错误。 [单轮结果](docs/阶段8/系统评测报告.md#单轮真实结果)
 
 ## 架构概览
 
@@ -41,16 +63,14 @@ flowchart LR
 ## 核心能力
 
 - **只读影响分析**：AST 提取 Pydantic V1 候选、位置、规则和不确定性，不导入或修改源码；结合本地导入/继承/调用证据与固定版本文档索引。
-- **预算与上下文**：按文件数/字节预算读取上下文并支持 `scope` 过滤与 `core_files` 优先；默认档 40 模型调用 / 80 工具调用 / 25 修复轮 / 1.3M token / 900s，`max_repeated_calls=3`（`-1` 表示不限）；支持上下文无损压缩、工具循环检测、预算耗尽暂停与原地追加预算续跑。
+- **预算与上下文**。按文件数和字节选择上下文，支持 `scope` 与 `core_files`。默认预算为 40 次模型调用、80 次工具调用、25 个修复轮、130 万 Token 和 900 秒。Token 预算在发起下一次调用前检查，单次调用可能超额。重复工具调用阈值 `max_repeated_calls` 默认为 3，HTTP API 接受 2–50。达到可追加的预算阈值时，可在原任务中追加预算并继续。
 - **有界工具与独立验收**：`read_file`、`search_text`、`list_files`、`apply_patch`、`replace_text`、`run_tests`、`generate_diff`、`create_checkpoint` 统一返回 `ToolResult`；强制路径在任务副本与 scope 内，禁止修改测试基础设施；验收包装器先导入 pytest 并把任务仓库加入 `sys.path`。
 - **LangGraph Agent**：`plan → confirm → execute → verify → finalize`，`interrupt` 人工确认、修复轮、检查点、preflight 对账、租约心跳与故障恢复；系统提示要求小改动优先 `replace_text`、多 hunk 用 `apply_patch`，验收契约即完成标准。
 - **任务持久化与恢复**：`tasks`、`runs`、`events`、`artifacts`、`app_settings`、`chat_messages` 六张表；CAS 状态机、活动 run 部分唯一索引、worker 租约心跳、`running→queued` 释放、对账重排、trace 投影去重、协作式取消。
 - **Celery/Redis 与 SSE**：Celery 消息只传 `run_id`，不配置 result backend；FastAPI 提供 REST、SSE 事件流（`Last-Event-ID`/`after_id`、heartbeat、终态关闭）与 pause/resume/cancel/budget-topup 端点；前端使用 `fetch` 流式携带 Bearer 与游标。
-- **前端工作台**：React 19 + Vite 8 + TypeScript + Tailwind CSS v4 + Radix 原语 + 本地 Monaco；包含 Landing、模型设置、草稿新建/编辑、三栏任务对话页、实时事件栏、结果审查覆盖层/全页、响应式抽屉、深浅主题与旧路由重定向。
+- **前端工作台**。React 19 + Vite 8 + TypeScript + Tailwind CSS v4 + Radix。工作台支持草稿、模型设置、任务对话与实时事件，打开代码差异时才加载本地 Monaco。
 - **对话 Agent**：任务对话 SSE 流（`user_message`/`delta`/`done`/`error`）、最近事件与指导上下文、停止生成/中止标记、模型徽标快捷切换与预算追加卡片。
 - **系统评测**：固定任务集 `sample`/`ledger`/`catalog`/`pagination`，对比直接升级、`bump-pydantic`、一次性模型与完整 Agent，独立验收与费用口径见 [系统评测报告](docs/阶段8/系统评测报告.md)。
-
-近期收尾改动：新增只读目录浏览/原生选择指纹反查（`GET /fs/browse`、`POST /fs/resolve-native`，未配置 `MIGRATION_AGENT_ALLOWED_ROOTS` 时默认限制用户 home，过滤点目录/隐藏文件与链接）；预算默认档为 40 模型调用 / 80 工具调用 / 25 修复轮 / 1.3M token / 900s，`max_repeated_calls=3` 且 `-1` 表示不限，预算耗尽转为 `paused`（`stop_reason=budget_topup:<reason>`）并通过 `POST /runs/{run_id}/budget-topup` 在同一任务追加预算原地续跑；上下文无损压缩（旧工具结果替换为可重读占位符）、工具循环检测（`tool_loop`）、SQL 聚合的实时用量、草稿态对话、可拖拽/键盘调宽侧栏与事件栏、带 `webkitdirectory` 能力探测的原生文件选择及「手动浏览」入口、新事件标签与审查刷新失败重试提示；SSE 按游标去重、空 200 退避、4xx（含 429）不重试。
 
 ## 技术栈
 
@@ -69,12 +89,11 @@ flowchart LR
 | --- | --- |
 | 后端全量测试 | **406 passed, 19 skipped**（不带数据库/Redis 环境变量；集成项跳过） |
 | 后端 Ruff | `ruff check` 与 `ruff format --check` 通过 |
-| 后端集成测试 | **需自备 PostgreSQL/Redis 环境（本地/CI 均未执行）**；带 `.env` 历史记录 396 passed, 2 skipped（来源待确认，本轮未复跑，以 CI 为准） |
 | 前端单测 | **41 files / 227 tests passed**（`npx vitest run`） |
 | Playwright E2E | **24 passed**（8 个 spec；本地系统 Chrome/Edge，不在 GitHub Actions 中运行） |
 | 前端构建 | `npm run build` 通过（本地打包 Monaco，有 >500kB chunk 提示） |
 | 依赖安全 | `npm audit` **0 vulnerabilities**（`overrides` 将 dompurify 从 3.4.17 固定到 3.5.1，替代修复会降级 Monaco 到 0.53.0 的方案） |
-| CI | `.github/workflows/ci.yml` 已配置 backend/frontend 两个 job，推送到 GitHub 后由 Actions 运行（徽章见页面顶部） |
+| CI | 后端和前端检查，以及使用 PostgreSQL、Redis 和真 Celery worker 的故障恢复验收 |
 | 数据迁移 | Alembic 已应用到 `0006_chat_messages`，`alembic check` 无待生成操作 |
 
 ## 截图
@@ -85,10 +104,6 @@ flowchart LR
 
 *任务工作台：三栏布局、运行结果卡片与实时执行事件*
 
-![结果审查页：Monaco Diff 与独立验收结果](docs/改版说明/截图/review-result.png)
-
-*结果审查：Monaco Diff、变更文件与独立验收结果*
-
 ![预算耗尽暂停态与预算追加卡片](docs/改版说明/截图/budget-topup.png)
 
 *预算耗尽暂停态：`BudgetTopupCard` 可原地追加预算并继续*
@@ -98,6 +113,8 @@ flowchart LR
 ## Quickstart
 
 后端源码、测试、依赖配置和虚拟环境统一位于 `backend/`，前端位于 `frontend/`，项目文档位于 `docs/`。
+
+若通过 `UV_DEFAULT_INDEX` 配置了镜像，可在执行下列步骤前用 `Remove-Item Env:UV_DEFAULT_INDEX -ErrorAction SilentlyContinue` 清除当前 PowerShell 会话中的覆盖，使 uv 使用锁文件中的索引。
 
 ```text
 项目根目录/
@@ -184,7 +201,7 @@ npm run build       # tsc --noEmit && vite build（本地打包 Monaco，有 >50
 uv sync --locked
 uv run --locked migration-agent --help
 uv run --locked pytest -q          # 406 passed, 19 skipped
-uv run --locked --env-file .env pytest -q   # 历史记录 396 passed, 2 skipped（来源待确认，以 CI 为准；需自备 PostgreSQL/Redis 环境，本地/CI 均未执行）
+uv run --locked --env-file .env pytest -q   # 使用专用测试库和 Redis 执行可选集成用例
 uv run --locked ruff check
 uv run --locked ruff format --check
 uv run --locked --env-file .env alembic upgrade head
@@ -282,26 +299,20 @@ E2E 使用系统 Chrome/Edge（`PLAYWRIGHT_BROWSER_PATH` 可覆盖，不下载 P
 - 后端：`uv run --locked pytest -q` **406 passed, 19 skipped**（不设置 DB/Redis 环境变量；跳过项为需要自备环境的 PostgreSQL/Redis 集成测试、Windows 不支持的 POSIX 权限位与符号链接创建测试等）；`ruff check` 与 `ruff format --check` 通过。
 - 前端：`npx vitest run` **41 files / 227 tests passed**；`npm run typecheck`、`npm run lint`（exit 0，仅少量既有 warning）、`npm run build` 通过；`npm run test:e2e` **24 passed**。
 - 依赖安全：`npm audit` **0 vulnerabilities**；dompurify 通过 `overrides` 固定为 3.5.1（修复原 3.4.17 的 high/moderate 告警；不使用会降级 Monaco 的 `npm audit fix --force`）。
-- CI：`.github/workflows/ci.yml` 已新增并完成 YAML 语法与本地等价命令验证；当前无 remote，推送后的 Actions 运行待阶段 5 验证。
 
-### 需自备环境的集成测试
+### Worker 恢复验收
 
-- `uv run --locked --env-file .env pytest -q` 需要可写的独立 PostgreSQL 测试库（模板 `migration_agent_test`）与 Redis 测试库（建议 DB index `/15`）；**PostgreSQL/Redis 集成测试需自备环境运行（本地/CI 均未执行）**。
-- 历史记录：带 `.env` 为 **396 passed, 2 skipped**（来源待确认，本轮未复跑，以 CI 为准；跳过项为 Windows 不支持的 POSIX 权限位与符号链接创建测试）。
-- 未设置 `MIGRATION_AGENT_TEST_DATABASE_URL` / `MIGRATION_AGENT_TEST_REDIS_URL` 时，对应集成测试自动跳过；生产与部署细节见 [部署与运维](docs/阶段8/部署与运维.md)。
+CI 使用临时的 PostgreSQL 和 Redis，批准脚本化任务后，在补丁写入工作区、图检查点尚未更新时终止 worker。第二个 worker 对账恢复，验收必须通过，Git HEAD 必须与结果检查点一致，重复投递必须在 worker 完成后确认没有新增模型调用。
 
-### 系统评测（阶段 8）
+在已有专用测试库和 Redis、完成 Alembic 初始化与 checkpointer 初始化的环境中，可从 `backend/` 运行同一实验。
 
-固定任务集为 3 个构造 fixture（`sample`/`ledger`/`catalog`）与固定提交的 `fastapi-pagination` 核心范围；模型方案 `deepseek-flash` 每任务重复 3 次，独立验收结果：
+```sh
+uv run --locked --env-file .env python scripts/run_fault_injection.py --modes after_tool --output-dir work/ci-recovery
+```
 
-| 方案 | 通过数 | 独立验收通过率 | 说明 |
-| --- | --- | --- | --- |
-| `direct_upgrade` | 0/4 | 0.0% | 直接升级到目标环境，暴露失败 |
-| `codemod`（`bump-pydantic 0.8.0`） | 1/4 | 25.0% | 仅 `sample` 通过 |
-| `one_shot`（单次模型调用） | 8/12 | 66.7% | `pagination` 0/3 |
-| `agent`（完整 Agent） | 12/12 | 100.0% | 带工具、验收反馈、修复轮与预算 |
+该命令使用 `.env` 中的 `MIGRATION_AGENT_DATABASE_URL` 和 `MIGRATION_AGENT_REDIS_URL`，请指向专用测试实例。pytest 中的其他服务集成用例由 `MIGRATION_AGENT_TEST_DATABASE_URL` 和 `MIGRATION_AGENT_TEST_REDIS_URL` 启用。 [部署与运维](docs/阶段8/部署与运维.md)
 
-费用估算（非实际账单，按 2026-12-16 官方价目、缓存未命中保守估算）：一次性方案 12 次约 ¥0.83（非峰）/ ¥1.66（峰），完整 Agent 12 次约 ¥4.64（非峰）/ ¥9.27（峰）。完整方法、逐次结果、失败分类与复现命令见 [阶段 8 系统评测报告](docs/阶段8/系统评测报告.md) 与 [评测结果 JSON](docs/阶段8/评测结果.json)。
+模型连接失败或超时在客户端重试用尽后会暂停持久化任务。执行阶段会先保存已完成的编辑与对话，再停在检查点。模型服务恢复后，可从工作台点击「继续任务」，或用 CLI 执行 `migration-agent agent resume <run_id>`。模型鉴权和格式错误沿用失败状态。
 
 ## 已知限制与后续计划
 

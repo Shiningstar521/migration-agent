@@ -48,6 +48,7 @@ if (!Element.prototype.releasePointerCapture) {
 
 // Monaco is replaced with a lightweight DOM stub in unit tests (jsdom has no
 // canvas/worker support); E2E covers the real editor.
+vi.mock("../src/monaco", () => ({}));
 vi.mock("@monaco-editor/react", () => ({
   DiffEditor: (props: {
     original: string;

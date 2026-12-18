@@ -1,7 +1,6 @@
 import { createRoot } from "react-dom/client";
 
 import "./styles/theme.css";
-import "./monaco";
 import App from "./App";
 import { applyResolvedTheme, readThemePreference, resolveTheme } from "./lib/theme";
 import { ThemeProvider } from "./providers/ThemeProvider";

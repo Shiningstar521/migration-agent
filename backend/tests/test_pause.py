@@ -13,7 +13,13 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from migration_agent.agent import service as service_module
 from migration_agent.agent.budget import AgentBudget
-from migration_agent.agent.model import ModelReply, TokenUsage, ToolCall
+from migration_agent.agent.model import (
+    ModelConnectionError,
+    ModelError,
+    ModelReply,
+    TokenUsage,
+    ToolCall,
+)
 from migration_agent.agent.runner import AgentRunConfig
 from migration_agent.agent.service import AgentService, ServiceError
 from migration_agent.agent.validation import ValidationOutcome
@@ -28,7 +34,7 @@ from migration_agent.storage.models import Base
 
 
 class ScriptedModel:
-    def __init__(self, replies: list[ModelReply]) -> None:
+    def __init__(self, replies: list[ModelReply | ModelError]) -> None:
         self.replies = list(replies)
         self.on_complete = None
 
@@ -37,7 +43,10 @@ class ScriptedModel:
             self.on_complete()
         if not self.replies:
             raise AssertionError("scripted model ran out of replies")
-        return self.replies.pop(0)
+        reply = self.replies.pop(0)
+        if isinstance(reply, ModelError):
+            raise reply
+        return reply
 
 
 class ScriptedValidation:
@@ -130,6 +139,47 @@ def test_paused_is_active_and_state_transitions_are_allowed() -> None:
     assert "paused" in ACTIVE_RUN_STATUSES
     assert TaskStatus.PAUSED.value == "paused"
     assert RunStatus.PAUSED.value == "paused"
+
+
+def test_model_connection_loss_preserves_completed_edits_and_resumes_same_run(env) -> None:
+    service = env["service"]
+    validation = ScriptedValidation()
+    model = ScriptedModel(
+        [_plan_reply(), _patch_reply(), ModelConnectionError("connection lost"), _done_reply()]
+    )
+    started = service.start(env["config"], model=model)
+    run_id = started["run_id"]
+    paused = service.confirm(run_id, approved=True, model=model, validation_runner=validation)
+    assert paused["status"] == "paused"
+    assert paused["stop_reason"] == "model_unavailable"
+    assert paused["usage"]["model_calls"] == 2
+    assert paused["usage"]["tool_calls"] == 1
+    assert validation.calls == 0
+
+    stored = env["repository"].get_run(run_id)
+    assert stored.result_checkpoint and stored.result_checkpoint != stored.start_checkpoint
+    assert (Path(stored.workspace_path) / "app.py").read_text(encoding="utf-8") == "value = 2\n"
+    assert service.request_resume(run_id)["enqueued"] == "resume"
+    resumed = service.resume(run_id, model=model, validation_runner=validation)
+    assert resumed["run_id"] == run_id
+    assert resumed["status"] == "success"
+    assert resumed["changed_files"] == ["app.py"]
+    assert resumed["usage"]["model_calls"] == 3
+    assert resumed["usage"]["tool_calls"] == 1
+    assert validation.calls == 1
+
+
+def test_model_connection_loss_before_approval_requeues_planning(env) -> None:
+    service = env["service"]
+    model = ScriptedModel([ModelConnectionError("connection lost"), _plan_reply()])
+    paused = service.start(env["config"], model=model)
+    run_id = paused["run_id"]
+    assert paused["status"] == "paused"
+    assert paused["stop_reason"] == "model_unavailable"
+    assert service.request_resume(run_id)["enqueued"] == "start"
+    resumed = service.execute_start(run_id, model=model)
+    assert resumed["run_id"] == run_id
+    assert resumed["status"] == "awaiting_confirmation"
 
 
 def test_repository_pause_requeue_revert_and_cancel_rules(env) -> None:

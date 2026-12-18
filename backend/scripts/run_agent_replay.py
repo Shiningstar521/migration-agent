@@ -9,6 +9,8 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import subprocess
+from dataclasses import replace
 from difflib import unified_diff
 from pathlib import Path
 
@@ -53,13 +55,22 @@ class ScriptedModel:
         return self.replies.pop(0)
 
 
-def _patch() -> str:
+def _patches(*, repair: bool) -> tuple[str, ...]:
     workflow = _load_workflow()
     models = (SOURCE / "sample_app" / "models.py").read_text(encoding="utf-8")
     service = (SOURCE / "sample_app" / "service.py").read_text(encoding="utf-8")
-    return _unified_patch("sample_app/models.py", models, workflow.MIGRATED_MODELS) + (
-        _unified_patch("sample_app/service.py", service, workflow.MIGRATED_SERVICE)
+    final_models = workflow.MIGRATED_MODELS
+    first_models = (
+        final_models.replace("nickname: Optional[str] = None", "nickname: Optional[str]")
+        if repair
+        else final_models
     )
+    first_patch = _unified_patch("sample_app/models.py", models, first_models) + _unified_patch(
+        "sample_app/service.py", service, workflow.MIGRATED_SERVICE
+    )
+    if repair:
+        return first_patch, _unified_patch("sample_app/models.py", first_models, final_models)
+    return (first_patch,)
 
 
 def _plan() -> dict[str, object]:
@@ -80,24 +91,41 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=["host", "docker"], default="host")
     parser.add_argument("--workspace", type=Path, default=BACKEND / "work" / "agent-tasks")
     parser.add_argument("--image", default="migration-agent-runner:py312")
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument(
+        "--repair", action="store_true", help="replay a failed check and its repair"
+    )
+    scenario.add_argument(
+        "--compare-repair",
+        action="store_true",
+        help="compare the same failure with repair on and off",
+    )
     args = parser.parse_args(argv)
 
-    plan = _plan()
-    model = ScriptedModel(
-        [
-            ModelReply(
-                None,
-                (ToolCall("plan-1", "submit_plan", json.dumps(plan)),),
-                TokenUsage(100, 50, 150),
-            ),
-            ModelReply(
-                None,
-                (ToolCall("patch-1", "apply_patch", json.dumps({"patch": _patch()})),),
-                TokenUsage(100, 50, 150),
-            ),
-            ModelReply("Migration complete.", (), TokenUsage(10, 5, 15)),
-        ]
-    )
+    if args.mode == "host":
+        sync = subprocess.run(["uv", "sync", "--locked", "--project", str(TARGET_ENV)], check=False)
+        if sync.returncode != 0:
+            return sync.returncode
+
+    replies = [
+        ModelReply(
+            None,
+            (ToolCall("plan-1", "submit_plan", json.dumps(_plan())),),
+            TokenUsage(100, 50, 150),
+        ),
+    ]
+    repair_rounds = int(args.repair or args.compare_repair)
+    for index, patch in enumerate(_patches(repair=bool(repair_rounds)), start=1):
+        replies.extend(
+            [
+                ModelReply(
+                    None,
+                    (ToolCall(f"patch-{index}", "apply_patch", json.dumps({"patch": patch})),),
+                    TokenUsage(100, 50, 150),
+                ),
+                ModelReply("Migration complete.", (), TokenUsage(10, 5, 15)),
+            ]
+        )
     config = AgentRunConfig(
         source=SOURCE,
         workspace_root=args.workspace,
@@ -105,12 +133,33 @@ def main(argv: list[str] | None = None) -> int:
         validation_mode=args.mode,
         target_project=TARGET_ENV if args.mode == "host" else None,
         image=args.image,
-        budget=AgentBudget(max_repair_rounds=0),
+        budget=AgentBudget(max_repair_rounds=repair_rounds),
         auto_confirm=True,
     )
-    result = run_agent(config, model=model, confirm=lambda plan: True)
+    result = run_agent(config, model=ScriptedModel(replies), confirm=lambda plan: True)
+    passed = (
+        result["status"] == "success"
+        and result["source_unchanged"]
+        and result["repair_round"] == repair_rounds
+    )
+    if args.compare_repair:
+        control_config = replace(config, budget=replace(config.budget, max_repair_rounds=0))
+        control = run_agent(control_config, model=ScriptedModel(replies), confirm=lambda plan: True)
+        passed = (
+            passed
+            and control["status"] == "validation_failed"
+            and control["stop_reason"] == "max_repair_rounds"
+            and control["source_unchanged"]
+            and control["repair_round"] == 0
+            and "nickname" in control["validation"]["stdout"]
+        )
+        fields = ("status", "repair_round", "validation", "source_unchanged", "usage", "trace")
+        result = {
+            "with_repair": {field: result[field] for field in fields},
+            "without_repair": {field: control[field] for field in fields},
+        }
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0 if result["status"] == "success" and result["source_unchanged"] else 1
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

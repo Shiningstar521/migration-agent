@@ -142,7 +142,7 @@ export function validateTaskFormNumbers(form: TaskFormValues): Record<string, st
     ["max_model_calls", -1, 1000, "模型调用上限需为 -1（不限）或 0–1000 的整数"],
     ["max_tool_calls", -1, 5000, "工具调用上限需为 -1（不限）或 0–5000 的整数"],
     ["max_repair_rounds", -1, 50, "修复轮数上限需为 -1（不限）或 0–50 的整数"],
-    ["max_tokens", -1, 20_000_000, "Token 上限需为 -1（不限）或 0–20000000 的整数"],
+    ["max_tokens", -1, 20_000_000, "Token 预算需为 -1（不限）或 0–20000000 的整数"],
     ["max_execute_turns", 1, 1000, "执行轮数上限需为 1–1000 的整数"],
     ["max_plan_attempts", 1, 100, "计划尝试上限需为 1–100 的整数"],
     ["max_tool_failures", 1, 100, "工具失败上限需为 1–100 的整数"],

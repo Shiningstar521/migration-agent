@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict
 
 from migration_agent.agent.budget import BudgetTracker
 from migration_agent.agent.control import RunStopped
-from migration_agent.agent.model import ChatModel, ModelError, ModelReply
+from migration_agent.agent.model import ChatModel, ModelConnectionError, ModelError, ModelReply
 from migration_agent.agent.state import AgentState
 from migration_agent.agent.toolbox import SUBMIT_PLAN_SCHEMA, Toolbox
 from migration_agent.agent.trace import TraceRecorder
@@ -102,6 +102,7 @@ class AgentDependencies:
     trace: TraceRecorder
     artifacts_dir: Path
     stop_check: Callable[[], str | None] | None = None
+    allow_model_resume: bool = False
 
 
 def _check_stop(deps: AgentDependencies) -> None:
@@ -321,6 +322,9 @@ def build_graph(
                 reply = deps.model.complete(request_messages, tools=[SUBMIT_PLAN_SCHEMA])
             except ModelError as error:
                 deps.trace.record("model_error", node="plan", message=str(error))
+                if deps.allow_model_resume and isinstance(error, ModelConnectionError):
+                    _check_stop(deps)
+                    raise RunStopped("model_unavailable") from error
                 return {
                     "messages": messages,
                     "status": "model_error",
@@ -488,7 +492,8 @@ def build_graph(
             repeated_signature = None
             repeated_count = 0
 
-        for turn in range(1, deps.budget.budget.max_execute_turns + 1):
+        first_turn = state.get("completed_execute_turns", 0) + 1
+        for turn in range(first_turn, deps.budget.budget.max_execute_turns + 1):
             _check_stop(deps)
             stop = deps.budget.check_model_call()
             if stop is not None:
@@ -517,14 +522,19 @@ def build_graph(
                 reply = deps.model.complete(request_messages, tools=deps.toolbox.schemas())
             except ModelError as error:
                 deps.trace.record("model_error", node="execute", message=str(error))
+                can_resume = deps.allow_model_resume and isinstance(error, ModelConnectionError)
+                if can_resume:
+                    _check_stop(deps)
+                status = "model_unavailable" if can_resume else "model_error"
                 return {
                     "messages": messages,
-                    "status": "model_error",
-                    "stop_reason": "model_error",
+                    "status": status,
+                    "stop_reason": status,
                     "tool_failures": tool_failures,
+                    "completed_execute_turns": turn - 1 if can_resume else 0,
                     "repeated_call_signature": repeated_signature,
                     "repeated_call_count": repeated_count,
-                    "error": str(error),
+                    "error": None if can_resume else str(error),
                 }
             deps.budget.record_model_call(reply.usage)
             deps.trace.record(
@@ -674,7 +684,7 @@ def build_graph(
         }
 
     def execute_node(state: AgentState) -> AgentState:
-        result = _execute_node(state)
+        result: AgentState = {"completed_execute_turns": 0, **_execute_node(state)}
         checkpoint_result = create_checkpoint(
             deps.toolbox.repository,
             message="Agent execution turn",
@@ -698,6 +708,10 @@ def build_graph(
         )
         result["workspace_checkpoint"] = checkpoint
         return result
+
+    def resume_model_node(_state: AgentState) -> AgentState:
+        interrupt({"reason": "model_unavailable"})
+        return {"status": "executing", "stop_reason": None}
 
     def verify_node(state: AgentState) -> AgentState:
         _check_stop(deps)
@@ -854,6 +868,9 @@ def build_graph(
     def after_confirm(state: AgentState) -> str:
         return "execute" if state.get("confirmed") else "finalize"
 
+    def after_execute(state: AgentState) -> str:
+        return "resume_model" if state.get("status") == "model_unavailable" else "verify"
+
     def after_verify(state: AgentState) -> str:
         return "execute" if state.get("status") == "repairing" else "finalize"
 
@@ -861,6 +878,7 @@ def build_graph(
     builder.add_node("plan", plan_node)
     builder.add_node("confirm", confirm_node)
     builder.add_node("execute", execute_node)
+    builder.add_node("resume_model", resume_model_node)
     builder.add_node("verify", verify_node)
     builder.add_node("finalize", finalize_node)
     builder.add_edge(START, "plan")
@@ -874,7 +892,10 @@ def build_graph(
         after_confirm,
         {"execute": "execute", "finalize": "finalize"},
     )
-    builder.add_edge("execute", "verify")
+    builder.add_conditional_edges(
+        "execute", after_execute, {"resume_model": "resume_model", "verify": "verify"}
+    )
+    builder.add_edge("resume_model", "execute")
     builder.add_conditional_edges(
         "verify",
         after_verify,

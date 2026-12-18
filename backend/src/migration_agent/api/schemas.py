@@ -24,7 +24,12 @@ class BudgetRequest(BaseModel):
     max_model_calls: int = Field(default=40, ge=-1, le=1_000)
     max_tool_calls: int = Field(default=80, ge=-1, le=5_000)
     max_repair_rounds: int = Field(default=25, ge=-1, le=50)
-    max_tokens: int = Field(default=1_300_000, ge=-1, le=20_000_000)
+    max_tokens: int = Field(
+        default=1_300_000,
+        ge=-1,
+        le=20_000_000,
+        description="Checked before each model call. A completed call can exceed the threshold.",
+    )
     max_seconds: float = Field(default=900.0, gt=0, le=7_200)
     max_execute_turns: int = Field(default=25, ge=1, le=1_000)
     max_plan_attempts: int = Field(default=2, ge=1, le=100)

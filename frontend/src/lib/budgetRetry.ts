@@ -58,7 +58,7 @@ const RETRY_RULES: Record<string, RetryRule> = {
 const FIELD_LABELS: Record<RetryableBudgetField, string> = {
   max_model_calls: "模型调用上限",
   max_tool_calls: "工具调用上限",
-  max_tokens: "Token 上限",
+  max_tokens: "Token 预算",
   max_seconds: "时间上限（秒）",
 };
 

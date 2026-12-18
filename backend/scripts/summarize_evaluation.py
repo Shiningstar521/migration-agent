@@ -7,7 +7,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-METHOD_ORDER = ["direct_upgrade", "codemod", "one_shot", "agent"]
+MODEL_METHODS = ("one_shot", "agent", "agent_no_repair")
+METHOD_ORDER = ("direct_upgrade", "codemod", *MODEL_METHODS)
 
 
 def _pad(value: Any, places: int = 2) -> str:
@@ -99,7 +100,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         ]
     )
     for run in report.get("runs", []):
-        if run["method"] not in {"one_shot", "agent"}:
+        if run["method"] not in MODEL_METHODS:
             continue
         cost = run["estimated_cost_cny"]
         lines.append(

@@ -104,9 +104,9 @@ describe("TaskCreatePage", () => {
     it("adjusts token_limit to the next multiple of 1000", async () => {
       renderCreate("/app/tasks/new?from=t-budget&retryReason=token_limit");
       expect(
-        await screen.findByText("已将「Token 上限」从 200000 提高到 300000，可继续手动调整后提交。"),
+        await screen.findByText("已将「Token 预算」从 200000 提高到 300000，可继续手动调整后提交。"),
       ).toBeInTheDocument();
-      expect((screen.getByLabelText("Token 上限") as HTMLInputElement).value).toBe("300000");
+      expect((screen.getByLabelText("Token 预算") as HTMLInputElement).value).toBe("300000");
     });
 
     it("shows a warning and does not adjust when the stop reason is unknown", async () => {

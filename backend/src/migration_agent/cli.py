@@ -266,7 +266,12 @@ def main(argv: list[str] | None = None) -> int:
                 if args.agent_command == "resume":
                     if not require_model_configured():
                         return 2
-                    result = service.resume(args.run_id)
+                    queued = service.request_resume(args.run_id)
+                    result = (
+                        service.execute_start(args.run_id)
+                        if queued["enqueued"] == "start"
+                        else service.resume(args.run_id)
+                    )
                     print(json.dumps(result, ensure_ascii=False, indent=2))
                     return _agent_exit_code(result)
                 if args.agent_command == "status":

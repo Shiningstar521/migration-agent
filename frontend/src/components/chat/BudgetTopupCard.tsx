@@ -89,7 +89,9 @@ export function BudgetTopupCard({
         <div className="min-w-0 flex-1">
           <h3 className="text-[15px] font-semibold text-ink">预算已用尽 · 任务已暂停</h3>
           <p className="mt-0.5 text-xs leading-relaxed text-ink3">
-            <span className="font-medium text-warning">{exhausted.label}已达上限</span>
+            <span className="font-medium text-warning">
+              {exhausted.key === "max_tokens" ? "已达到 Token 预算" : `${exhausted.label}已达上限`}
+            </span>
             ，这是本次暂停的原因。已完成的修改与检查点均已保留，可直接从中断处继续。
           </p>
           {usage ? (

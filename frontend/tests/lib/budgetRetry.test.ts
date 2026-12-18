@@ -147,7 +147,7 @@ describe("applyBudgetRetry", () => {
 describe("budgetFieldLabel", () => {
   it("provides Chinese labels for all four retryable fields", () => {
     expect(budgetFieldLabel("max_model_calls")).toBe("模型调用上限");
-    expect(budgetFieldLabel("max_tokens")).toBe("Token 上限");
+    expect(budgetFieldLabel("max_tokens")).toBe("Token 预算");
     expect(budgetFieldLabel("max_tool_calls")).toBe("工具调用上限");
     expect(budgetFieldLabel("max_seconds")).toBe("时间上限（秒）");
   });

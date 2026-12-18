@@ -20,11 +20,14 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from fault_worker import FileScriptedModel
 
 from migration_agent.agent.budget import AgentBudget
 from migration_agent.agent.runner import AgentRunConfig
@@ -122,8 +125,11 @@ def _sanitize_value(value: Any) -> Any:
     return value
 
 
-def _write_evidence(mode: str, directory: Path, validation: dict[str, Any]) -> dict[str, str]:
-    target = EVIDENCE_DIR / mode
+def _write_evidence(
+    mode: str, directory: Path, validation: dict[str, Any], evidence_dir: Path
+) -> dict[str, str]:
+    target = evidence_dir / mode
+    path_root = BACKEND.parent if evidence_dir == EVIDENCE_DIR else evidence_dir.parent
     target.mkdir(parents=True, exist_ok=True)
     paths: dict[str, str] = {}
     for key, filename in (("crash", "worker-crash.log"), ("recovery", "worker-recovery.log")):
@@ -132,7 +138,7 @@ def _write_evidence(mode: str, directory: Path, validation: dict[str, Any]) -> d
             sanitized = _sanitize_text(source.read_text(encoding="utf-8", errors="replace"))
             destination = target / filename
             destination.write_text(sanitized.rstrip() + "\n", encoding="utf-8")
-            paths[key] = str(destination.relative_to(BACKEND.parent)).replace("\\", "/")
+            paths[key] = destination.relative_to(path_root).as_posix()
     validation_payload = {
         "passed": validation.get("passed"),
         "returncode": validation.get("returncode"),
@@ -149,7 +155,7 @@ def _write_evidence(mode: str, directory: Path, validation: dict[str, Any]) -> d
         json.dumps(validation_payload, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-    paths["validation"] = str(validation_path.relative_to(BACKEND.parent)).replace("\\", "/")
+    paths["validation"] = validation_path.relative_to(path_root).as_posix()
     return paths
 
 
@@ -191,7 +197,7 @@ def _git_dirty(workspace: Path) -> bool:
         ["git", "-C", str(workspace), "status", "--porcelain", "--untracked-files=no"],
         capture_output=True,
         text=True,
-        check=False,
+        check=True,
     )
     return bool(result.stdout.strip())
 
@@ -214,10 +220,9 @@ def _event_summary(events: list) -> dict[str, Any]:
     }
 
 
-def run_mode(mode: str, *, lease: float = 6.0) -> dict[str, Any]:
-    stamp = datetime.now(UTC).strftime("%H%M%S")
-    directory = WORK / f"{mode}-{stamp}"
-    directory.mkdir(parents=True, exist_ok=True)
+def run_mode(mode: str, *, lease: float = 6.0, evidence_dir: Path = EVIDENCE_DIR) -> dict[str, Any]:
+    WORK.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix=f"{mode}-", dir=WORK))
     replies_path = directory / "replies.json"
     state_path = directory / "model-state.json"
     replies_path.write_text(json.dumps(REPLIES[mode]), encoding="utf-8")
@@ -225,7 +230,7 @@ def run_mode(mode: str, *, lease: float = 6.0) -> dict[str, Any]:
 
     database = open_database()
     repository = TaskRepository(database.sessions)
-    service = AgentService(repository)
+    service = AgentService(repository, model=FileScriptedModel(replies_path, state_path))
     config = AgentRunConfig(
         source=SOURCE,
         workspace_root=directory / "tasks",
@@ -292,18 +297,32 @@ def run_mode(mode: str, *, lease: float = 6.0) -> dict[str, Any]:
             )
             run = repository.get_run(run_id)
             before_calls = json.loads(state_path.read_text(encoding="utf-8"))["calls"]
+            duplicate_id = f"resume-dup:{run_id}"
             app.tasks[TASK_EXECUTE_RESUME].apply_async(
-                args=[run_id], task_id=f"resume-dup:{run_id}", queue=QUEUE_RESUME
+                args=[run_id], task_id=duplicate_id, queue=QUEUE_RESUME
             )
-            time.sleep(3)
+            completion = f"Task {TASK_EXECUTE_RESUME}[{duplicate_id}] succeeded"
+            _wait_for(
+                lambda: (
+                    completion in second_log.read_text(encoding="utf-8", errors="replace") or None
+                ),
+                30,
+                "duplicate delivery to complete",
+            )
             after_calls = json.loads(state_path.read_text(encoding="utf-8"))["calls"]
             after_run = repository.get_run(run_id)
             result_data = json.loads(
                 (workspace.parent / "artifacts/agent-result.json").read_text(encoding="utf-8")
             )
             validation = result_data.get("validation") or {}
-            events = repository.list_events(run_id=run_id)
-            evidence = _write_evidence(mode, directory, validation)
+            events = _event_summary(repository.list_events(run_id=run_id))
+            head = subprocess.check_output(
+                ["git", "-C", str(workspace), "rev-parse", "HEAD"], text=True
+            ).strip()
+            checkpoint_matches = head == run.result_checkpoint == result_data.get(
+                "checkpoint"
+            ) and not _git_dirty(workspace)
+            evidence = _write_evidence(mode, directory, validation, evidence_dir)
             record = {
                 "mode": mode,
                 "run_id": run_id,
@@ -320,8 +339,9 @@ def run_mode(mode: str, *, lease: float = 6.0) -> dict[str, Any]:
                     "changed_files": result_data.get("changed_files"),
                     "validation_passed": validation.get("passed"),
                     "validation_returncode": validation.get("returncode"),
+                    "checkpoint_matches": checkpoint_matches,
                     "artifacts": sorted(item.kind for item in repository.list_artifacts(run.id)),
-                    "events": _event_summary(events),
+                    "events": events,
                 },
                 "duplicate_delivery": {
                     "status_after": after_run.status,
@@ -339,6 +359,11 @@ def run_mode(mode: str, *, lease: float = 6.0) -> dict[str, Any]:
                         run.source_unchanged is True,
                         validation.get("passed") is True,
                         validation.get("returncode") == 0,
+                        checkpoint_matches,
+                        set(result_data.get("changed_files") or ())
+                        == {"sample_app/models.py", "sample_app/service.py"},
+                        events["types"].count("run_finished") == 1,
+                        mode != "after_tool" or events["workspace_restored"] == 1,
                         before_calls == after_calls,
                         after_run.status == final_status,
                         intermediate["worker_id_set"],
@@ -357,11 +382,18 @@ def run_mode(mode: str, *, lease: float = 6.0) -> dict[str, Any]:
     return record
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES))
     parser.add_argument("--lease", type=float, default=6.0)
+    parser.add_argument("--output-dir", type=Path, help="write fresh evidence outside the archive")
     args = parser.parse_args()
+    output = OUTPUT
+    evidence_dir = EVIDENCE_DIR
+    if args.output_dir is not None:
+        output_dir = args.output_dir.resolve()
+        output = output_dir / "result.json"
+        evidence_dir = output_dir / "evidence"
 
     redis_url = redis_url_from_env()
     if not redis_url:
@@ -374,7 +406,9 @@ def main() -> None:
     finally:
         client.close()
 
-    experiments = [run_mode(mode, lease=args.lease) for mode in args.modes]
+    experiments = [
+        run_mode(mode, lease=args.lease, evidence_dir=evidence_dir) for mode in args.modes
+    ]
     result = {
         "generated_at": datetime.now(UTC).isoformat(),
         "environment": {
@@ -395,16 +429,17 @@ def main() -> None:
             "modes": [item["mode"] for item in experiments],
         },
     }
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     for item in experiments:
         print(
             f"{item['mode']}: passed={item['passed']} status={item['final']['status']} "
             f"restored={item['final']['events']['workspace_restored']} "
             f"model_calls={item['final']['model_calls']}"
         )
-    print(f"result: {OUTPUT.relative_to(BACKEND.parent)}")
+    print(f"result: {output}")
+    return 0 if result["summary"]["all_passed"] else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

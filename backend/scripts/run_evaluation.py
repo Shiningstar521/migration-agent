@@ -5,6 +5,7 @@ Methods:
 - codemod: bump-pydantic conversion, then the same independent contract.
 - one_shot: one DeepSeek call returns full-file replacements; no tools or feedback.
 - agent: the full LangGraph agent with tools, plan/approval and acceptance repair.
+- agent_no_repair: the same agent with the post-acceptance repair loop disabled.
 
 All methods use the same fixed source snapshot, independent acceptance contract and
 target environment. Raw artifacts stay in backend/artifacts/evaluation/<run>.
@@ -25,7 +26,7 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,7 @@ from migration_agent.tools import sanitized_env
 BACKEND = Path(__file__).resolve().parents[1]
 BENCHMARK = BACKEND / "benchmarks" / "pydantic-v2"
 DEFAULT_OUTPUT = BACKEND / "artifacts" / "evaluation"
+AGENT_METHODS = ("agent", "agent_no_repair")
 PAGINATION_URL = "https://github.com/uriyyo/fastapi-pagination.git"
 PAGINATION_COMMIT = "9c47b84e2af9dcca70c349e7567808d7ea5fc9c6"
 PAGINATION_ARCHIVE_SHA256 = "d19b662e36a736f33395d16f83ff166570654a8fa8abe343be388b1a745fbbe6"
@@ -832,10 +834,14 @@ def run_agent(
     attempt: Path,
     timeout: float,
     model_name: str | None,
+    *,
+    method: str = "agent",
 ) -> dict[str, Any]:
     started = time.monotonic()
-    record = _base_record(task, "agent", None)
+    record = _base_record(task, method, None)
     budget = BUDGETS[task.budget_profile]
+    if method == "agent_no_repair":
+        budget = replace(budget, max_repair_rounds=0)
     max_files, max_bytes = CONTEXT_LIMITS[task.budget_profile]
     config = AgentRunConfig(
         source=candidate,
@@ -1050,6 +1056,10 @@ def run_experiment(args: argparse.Namespace) -> dict[str, Any]:
                 "single response with all in-scope Python files; returns full modified files; "
                 "no tools, acceptance feedback or repair"
             ),
+            "agent_no_repair": (
+                "same agent, tools, context, budgets and final acceptance; "
+                "only max_repair_rounds is set to zero"
+            ),
             "cost_basis": PRICING,
             "failure_taxonomy": FAILURE_TAXONOMY,
         },
@@ -1066,8 +1076,6 @@ def run_experiment(args: argparse.Namespace) -> dict[str, Any]:
         report["environment_locks"] = _ensure_environments(run_dir, env)
         model_config = ModelConfig.from_env(require_key=False)
         if args.model:
-            from dataclasses import replace
-
             model_config = replace(model_config, model=args.model)
         report["methodology"]["model"] = model_config.model
         report["methodology"]["base_url"] = _redacted_base_url(model_config.base_url)
@@ -1135,7 +1143,7 @@ def run_experiment(args: argparse.Namespace) -> dict[str, Any]:
                                 env,
                                 model_config,
                             )
-                        elif method == "agent":
+                        elif method in AGENT_METHODS:
                             record = run_agent(
                                 task,
                                 candidate,
@@ -1143,6 +1151,7 @@ def run_experiment(args: argparse.Namespace) -> dict[str, Any]:
                                 attempt,
                                 args.timeout,
                                 args.model or None,
+                                method=method,
                             )
                         else:
                             raise RuntimeError(f"unknown method: {method}")
@@ -1250,16 +1259,18 @@ def main(argv: list[str] | None = None) -> int:
     unknown_tasks = set(args.tasks) - set(TASKS)
     if unknown_tasks:
         parser.error(f"unknown tasks: {sorted(unknown_tasks)}")
-    allowed_methods = {"direct_upgrade", "codemod", "one_shot", "agent"}
+    model_methods = {"one_shot", *AGENT_METHODS}
+    allowed_methods = {"direct_upgrade", "codemod", *model_methods}
     unknown_methods = set(args.methods) - allowed_methods
     if unknown_methods:
         parser.error(f"unknown methods: {sorted(unknown_methods)}")
     if args.repeats < 1:
         parser.error("--repeats must be >= 1")
-    if {"one_shot", "agent"} & set(args.methods) and not os.environ.get(
-        "DEEPSEEK_API_KEY", ""
-    ).strip():
-        parser.error("DEEPSEEK_API_KEY is required for one_shot/agent methods")
+    if (
+        model_methods.intersection(args.methods)
+        and not os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    ):
+        parser.error("DEEPSEEK_API_KEY is required for model-based methods")
     report = run_experiment(args)
     return 0 if report["status"] == "completed" else 1
 

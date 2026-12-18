@@ -7,7 +7,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from openai import OpenAI
+from openai import APIConnectionError, OpenAI
 
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-flash"
@@ -16,6 +16,10 @@ DEFAULT_MAX_RETRIES = 3
 
 class ModelError(RuntimeError):
     """A model request could not be completed."""
+
+
+class ModelConnectionError(ModelError):
+    """The model transport failed after the client's retries."""
 
 
 @dataclass(frozen=True)
@@ -147,6 +151,8 @@ class OpenAICompatibleChatModel:
             request["tool_choice"] = "auto"
         try:
             response = self._client.chat.completions.create(**request)
+        except APIConnectionError as error:
+            raise ModelConnectionError(self._error_message(error)) from error
         except Exception as error:
             raise ModelError(self._error_message(error)) from error
         if not response.choices:

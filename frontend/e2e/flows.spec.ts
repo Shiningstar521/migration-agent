@@ -62,6 +62,7 @@ test("flow 2: landing page has no settings request and enters the workspace", as
   await page.goto("/app");
   await page.getByRole("button", { name: "新建任务" }).click();
   await expect(page).toHaveURL(/\/app\/tasks\/new$/);
+  expect(requests.some((url) => /(?:\/monaco\.ts(?:\?|$)|monaco-editor)/.test(url))).toBe(false);
 });
 
 test("flow 3: draft lifecycle, sidebar edit/delete, centered empty state, start/approve/success", async ({
@@ -297,7 +298,7 @@ test("flow 11: legacy routes redirect and preserve query parameters", async ({ p
     new RegExp(`/app/tasks/new\\?from=${taskId}&retryReason=token_limit$`),
   );
   await expect(
-    page.getByText("已将「Token 上限」从 200000 提高到 300000，可继续手动调整后提交。"),
+    page.getByText("已将「Token 预算」从 200000 提高到 300000，可继续手动调整后提交。"),
   ).toBeVisible();
   await page.goto(`/tasks/${taskId}`);
   await expect(page).toHaveURL(new RegExp(`/app/tasks/${taskId}$`));

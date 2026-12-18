@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 
@@ -24,6 +25,35 @@ def test_task_registry_has_four_tasks_with_existing_contracts():
         assert contract.is_file(), name
         if task.source is not None:
             assert task.source.is_dir(), name
+
+
+def test_agent_no_repair_changes_only_the_post_acceptance_repair_limit(tmp_path, monkeypatch):
+    evaluator = load_evaluator()
+    task = evaluator.TASKS["sample"]
+    configs = []
+
+    def capture_run(config):
+        configs.append(config)
+        return {
+            "status": "validation_failed",
+            "stop_reason": "max_repair_rounds",
+            "source_unchanged": True,
+            "validation": {"passed": False, "returncode": 1},
+        }
+
+    monkeypatch.setattr(evaluator, "run_agent_flow", capture_run)
+    contract = evaluator.BENCHMARK / "acceptance" / task.contract_name
+    for method in ("agent", "agent_no_repair"):
+        result = evaluator.run_agent(
+            task, task.source, contract, tmp_path, 60.0, "deepseek-flash", method=method
+        )
+        assert result["method"] == method
+        assert result["contract"]["returncode"] == 1
+        assert result["passed"] is False
+
+    full, no_repair = configs
+    assert full.budget.max_repair_rounds > 0
+    assert no_repair == replace(full, budget=replace(full.budget, max_repair_rounds=0))
 
 
 def test_one_shot_output_parser_accepts_fenced_json_and_direct_mapping():

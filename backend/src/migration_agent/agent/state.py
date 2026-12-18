@@ -17,6 +17,7 @@ class AgentState(TypedDict, total=False):
     checkpoint: str | None
     workspace_checkpoint: str | None
     tool_failures: int
+    completed_execute_turns: int
     repeated_call_signature: str | None
     repeated_call_count: int
     error: str | None

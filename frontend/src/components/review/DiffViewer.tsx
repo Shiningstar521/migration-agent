@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { DiffEditor } from "@monaco-editor/react";
 import { AlertTriangle } from "lucide-react";
 
+import "../../monaco";
 import type { ReviewFileView } from "../../api/types";
 import { languageForPath } from "../../lib/reviewBuild";
 import {

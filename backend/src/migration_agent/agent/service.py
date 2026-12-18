@@ -791,10 +791,14 @@ class AgentService:
                         Command(resume={"approved": True}),
                         graph_config,
                     )
+                elif interrupts and next_nodes == ("resume_model",):
+                    final = graph.invoke(Command(resume=True), graph_config)
                 elif self._graph_has_pending_work(state):
                     final = graph.invoke(None, graph_config)
                 else:
                     final = values
+            if final.get("status") == "model_unavailable":
+                raise RunStopped("model_unavailable")
             return self._finalize(
                 task,
                 claimed,
@@ -1099,7 +1103,9 @@ class AgentService:
             current = self.repository.get_run(run.id)
         except Exception:
             current = run
-        if pause_reason in {"paused"} or pause_reason.startswith("budget_topup"):
+        if pause_reason in {"paused", "model_unavailable"} or pause_reason.startswith(
+            "budget_topup"
+        ):
             if snapshot is None:
                 snapshot_path = artifacts_dir / "initial-snapshot.json"
                 if snapshot_path.is_file():
@@ -1915,6 +1921,7 @@ class AgentService:
             trace=trace,
             artifacts_dir=artifacts_dir,
             stop_check=stop_check,
+            allow_model_resume=True,
         )
 
     def _model(self, config: AgentRunConfig, model: ChatModel | None) -> ChatModel:

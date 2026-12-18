@@ -69,6 +69,20 @@ def test_agent_confirm_reject_does_not_need_model_key(tmp_path: Path, monkeypatc
     assert repository.get_run(run.id).status == RunStatus.CANCELLED.value
 
 
+def test_agent_resume_routes_paused_planning_to_start(tmp_path: Path, monkeypatch, capsys):
+    _repository, _task, run = _sqlite_task(tmp_path, monkeypatch)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setattr(AgentService, "request_resume", lambda self, run_id: {"enqueued": "start"})
+    monkeypatch.setattr(
+        AgentService,
+        "execute_start",
+        lambda self, run_id: {"status": "awaiting_confirmation", "run_id": str(run_id)},
+    )
+
+    assert main(["agent", "resume", str(run.id)]) == 3
+    assert json.loads(capsys.readouterr().out)["run_id"] == str(run.id)
+
+
 def test_agent_run_pauses_then_yes_confirms(tmp_path: Path, monkeypatch, capsys):
     url = f"sqlite+pysqlite:///{(tmp_path / 'run.db').as_posix()}"
     monkeypatch.setenv("MIGRATION_AGENT_DATABASE_URL", url)

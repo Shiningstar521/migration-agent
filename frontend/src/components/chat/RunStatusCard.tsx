@@ -125,7 +125,13 @@ export function RunStatusCard({
     );
   }
   if (run.status === "paused") {
-    return <PausedCard onResume={handlers.onResume} busy={handlers.busy} />;
+    return (
+      <PausedCard
+        onResume={handlers.onResume}
+        busy={handlers.busy}
+        modelUnavailable={run.stopReason === "model_unavailable"}
+      />
+    );
   }
   if (run.status === "interrupted") {
     return <InterruptedCard />;

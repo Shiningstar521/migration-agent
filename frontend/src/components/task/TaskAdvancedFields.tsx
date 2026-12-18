@@ -1,11 +1,5 @@
-import { useState } from "react";
-
 import type { Budget } from "../../api/types";
-import {
-  BUDGET_PRESETS,
-  BUDGET_PRESET_LABELS,
-  type BudgetPresetName,
-} from "../../lib/budgetPresets";
+import { BUDGET_PRESETS, BUDGET_PRESET_LABELS } from "../../lib/budgetPresets";
 import type { RetryableBudgetField } from "../../lib/budgetRetry";
 import { cn } from "../../lib/cn";
 import type { TaskFormValues } from "../../lib/taskForm";
@@ -15,7 +9,7 @@ export const BUDGET_FIELDS: { key: keyof Budget; label: string }[] = [
   { key: "max_model_calls", label: "模型调用上限" },
   { key: "max_tool_calls", label: "工具调用上限" },
   { key: "max_repair_rounds", label: "修复轮数上限" },
-  { key: "max_tokens", label: "Token 上限" },
+  { key: "max_tokens", label: "Token 预算" },
   { key: "max_seconds", label: "时间上限（秒）" },
   { key: "max_execute_turns", label: "执行轮数上限" },
   { key: "max_plan_attempts", label: "计划尝试上限" },
@@ -38,8 +32,6 @@ export function TaskAdvancedFields({
   onChange: <K extends keyof TaskFormValues>(key: K, value: TaskFormValues[K]) => void;
   onBudgetChange: (key: keyof Budget, raw: string) => void;
 }) {
-  const [activePreset, setActivePreset] = useState<BudgetPresetName | null>(null);
-
   return (
     <div className="mt-4 space-y-5 rounded-xl bg-muted/50 p-4">
       <div className="grid gap-4 sm:grid-cols-2">
@@ -96,7 +88,7 @@ export function TaskAdvancedFields({
 
       <div>
         <div className="mb-2 flex flex-wrap items-center gap-2">
-          <p className="text-[13px] font-medium text-ink">预算上限</p>
+          <p className="text-[13px] font-medium text-ink">运行预算</p>
           <span className="text-xs text-ink3">一键预设：</span>
           {(Object.keys(BUDGET_PRESETS) as (keyof typeof BUDGET_PRESETS)[]).map((name) => (
             <Button
@@ -109,19 +101,15 @@ export function TaskAdvancedFields({
                 for (const field of BUDGET_FIELDS) {
                   onBudgetChange(field.key, String(preset[field.key]));
                 }
-                setActivePreset(name);
               }}
             >
               {BUDGET_PRESET_LABELS[name]}
             </Button>
           ))}
-          <span className="text-xs text-ink3">默认高预算，实测可覆盖真实仓库；-1 表示不限</span>
         </div>
-        {activePreset === "unlimited" ? (
-          <p className="mb-2 rounded-lg bg-warning-soft/50 px-3 py-2 text-xs text-warning">
-            无限制档仅受时间上限约束，可能持续消耗 token 且不会自动停止，请谨慎使用。
-          </p>
-        ) : null}
+        <p className="mb-2 text-xs text-ink3">
+          每次模型调用前检查已用 Token，最后一次调用可能超出预算。「不限调用和 Token」仍保留时间和轮数限制。
+        </p>
         <div className="grid gap-3 sm:grid-cols-3">
           {BUDGET_FIELDS.map((field) => {
             const highlighted = highlightedField === field.key;

@@ -3,7 +3,9 @@
 import json
 from pathlib import Path
 
+import httpx
 import pytest
+from openai import APITimeoutError
 from pydantic import ValidationError
 
 from migration_agent.agent.budget import AgentBudget
@@ -16,6 +18,7 @@ from migration_agent.agent.graph import (
 from migration_agent.agent.model import (
     DeepSeekChatModel,
     ModelConfig,
+    ModelConnectionError,
     ModelError,
     ModelReply,
     TokenUsage,
@@ -303,6 +306,17 @@ def test_model_config_defaults_to_three_retries(monkeypatch):
     monkeypatch.setenv("DEEPSEEK_MAX_RETRIES", "99")
     with pytest.raises(ModelError):
         ModelConfig.from_env()
+
+
+def test_model_client_marks_connection_timeout_as_resumable(monkeypatch):
+    model = DeepSeekChatModel(ModelConfig(api_key="test-key"))
+
+    def timeout(**_request):
+        raise APITimeoutError(request=httpx.Request("POST", "https://example.com"))
+
+    monkeypatch.setattr(model._client.chat.completions, "create", timeout)
+    with pytest.raises(ModelConnectionError, match="APITimeoutError"):
+        model.complete([])
 
 
 def test_source_fingerprint_reports_unreadable_files(tmp_path: Path, monkeypatch):

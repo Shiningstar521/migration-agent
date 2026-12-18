@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
   Columns2,
@@ -20,9 +20,10 @@ import { shortId } from "../../lib/format";
 import { validationPassed } from "../../lib/validation";
 import { Alert, Badge, Button, Segmented, Spinner, StatusTag } from "../ui";
 import { ArtifactList } from "./ArtifactList";
-import { DiffViewer } from "./DiffViewer";
 import { ReviewFileList } from "./ReviewFileList";
 import { ValidationPanel } from "./ValidationPanel";
+
+const DiffViewer = lazy(() => import("./DiffViewer").then((module) => ({ default: module.DiffViewer })));
 
 export function ReviewContent({
   runId,
@@ -224,13 +225,21 @@ export function ReviewContent({
                       </Button>
                     </div>
                   </div>
-                  <DiffViewer
-                    key={`${runId}:${selected.path}`}
-                    file={selected}
-                    mode={mode}
-                    collapseUnchanged={collapse}
-                    wrap={isNarrow}
-                  />
+                  <Suspense
+                    fallback={
+                      <div role="status" className="flex items-center gap-2 p-4 text-sm text-ink3">
+                        <Spinner /> 正在加载代码差异
+                      </div>
+                    }
+                  >
+                    <DiffViewer
+                      key={`${runId}:${selected.path}`}
+                      file={selected}
+                      mode={mode}
+                      collapseUnchanged={collapse}
+                      wrap={isNarrow}
+                    />
+                  </Suspense>
                 </>
               ) : (
                 <p className="py-16 text-center text-sm text-ink3">没有可审查的代码差异。</p>

@@ -30,5 +30,5 @@ export const BUDGET_PRESETS: Record<BudgetPresetName, Budget> = {
 export const BUDGET_PRESET_LABELS: Record<BudgetPresetName, string> = {
   standard: "标准",
   high: "高预算（默认）",
-  unlimited: "无限制",
+  unlimited: "不限调用和 Token",
 };
