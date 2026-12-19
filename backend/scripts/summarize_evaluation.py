@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 MODEL_METHODS = ("one_shot", "agent", "agent_no_repair")
-METHOD_ORDER = ("direct_upgrade", "codemod", *MODEL_METHODS)
+METHOD_ORDER = ("source_baseline", "direct_upgrade", "codemod", "reference_patch", *MODEL_METHODS)
 
 
 def _pad(value: Any, places: int = 2) -> str:

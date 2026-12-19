@@ -49,6 +49,10 @@ jobs:
         run: uv run --locked pytest -q
       - name: Compare a failed contract with and without repair
         run: uv run --locked python scripts/run_agent_replay.py --compare-repair
+      - name: Verify the pinned fastapi-utils migration patch
+        run: >-
+          uv run --locked python scripts/run_evaluation.py --tasks fastapi_utils
+          --methods source_baseline,reference_patch --output-dir work/ci-fastapi-utils
       - name: Recover a worker after a patch and verify duplicate delivery
         timeout-minutes: 6
         env:

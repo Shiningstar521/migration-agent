@@ -1,11 +1,13 @@
 """Run repeatable Stage 8 migration experiments across fixed tasks and methods.
 
 Methods:
+- source_baseline: source code and Pydantic V1 environment.
 - direct_upgrade: source code unchanged, verified against the Pydantic V2 target env.
 - codemod: bump-pydantic conversion, then the same independent contract.
 - one_shot: one DeepSeek call returns full-file replacements; no tools or feedback.
 - agent: the full LangGraph agent with tools, plan/approval and acceptance repair.
 - agent_no_repair: the same agent with the post-acceptance repair loop disabled.
+- reference_patch: replay a registered, reviewed patch and run the target contract.
 
 All methods use the same fixed source snapshot, independent acceptance contract and
 target environment. Raw artifacts stay in backend/artifacts/evaluation/<run>.
@@ -28,6 +30,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -43,15 +46,18 @@ from migration_agent.agent.validation import (
     strip_test_infrastructure,
 )
 from migration_agent.scope import TaskScope
-from migration_agent.tools import sanitized_env
+from migration_agent.tools import apply_patch, create_task_workspace, sanitized_env
 
 BACKEND = Path(__file__).resolve().parents[1]
 BENCHMARK = BACKEND / "benchmarks" / "pydantic-v2"
 DEFAULT_OUTPUT = BACKEND / "artifacts" / "evaluation"
 AGENT_METHODS = ("agent", "agent_no_repair")
-PAGINATION_URL = "https://github.com/uriyyo/fastapi-pagination.git"
+DETERMINISTIC_METHODS = {"source_baseline", "direct_upgrade", "codemod", "reference_patch"}
 PAGINATION_COMMIT = "9c47b84e2af9dcca70c349e7567808d7ea5fc9c6"
 PAGINATION_ARCHIVE_SHA256 = "d19b662e36a736f33395d16f83ff166570654a8fa8abe343be388b1a745fbbe6"
+FASTAPI_UTILS_COMMIT = "af95ff4a8195caaa9edaa3dbd5b6eeb09691d9c7"
+FASTAPI_UTILS_ARCHIVE_SHA256 = "221feaf137720441a391a979f02b1c025b6e5e05ceaa9eea4f9eab48c70f99fb"
+MAX_SOURCE_ARCHIVE_DOWNLOAD_BYTES = 10_000_000
 MAX_SOURCE_ARCHIVE_EXTRACTED_BYTES = 50_000_000
 PRICING = {
     "model": "deepseek-flash",
@@ -97,19 +103,21 @@ class TaskSpec:
     budget_profile: str
     origin: dict[str, Any]
     source_commit: str | None = None
+    reference_patch: Path | None = None
+
+
+def repository_origin(slug: str, commit: str, archive_sha256: str, scope: str) -> dict[str, str]:
+    return {
+        "kind": "historical_repository",
+        "url": f"https://github.com/{slug}.git",
+        "commit": commit,
+        "archive_url": f"https://codeload.github.com/{slug}/zip/{commit}",
+        "archive_sha256": archive_sha256,
+        "scope": scope,
+    }
 
 
 def _task_specs() -> dict[str, TaskSpec]:
-    archive_origin = {
-        "kind": "historical_repository",
-        "url": PAGINATION_URL,
-        "commit": PAGINATION_COMMIT,
-        "archive_url": (
-            f"https://codeload.github.com/uriyyo/fastapi-pagination/zip/{PAGINATION_COMMIT}"
-        ),
-        "archive_sha256": PAGINATION_ARCHIVE_SHA256,
-        "scope": "core pagination package only; optional integrations excluded",
-    }
     return {
         "sample": TaskSpec(
             name="sample",
@@ -180,8 +188,31 @@ def _task_specs() -> dict[str, TaskSpec]:
                 "fastapi_pagination/default.py",
             ),
             budget_profile="large",
-            origin=archive_origin,
+            origin=repository_origin(
+                "uriyyo/fastapi-pagination",
+                PAGINATION_COMMIT,
+                PAGINATION_ARCHIVE_SHA256,
+                "core pagination package only; optional integrations excluded",
+            ),
             source_commit=PAGINATION_COMMIT,
+        ),
+        "fastapi_utils": TaskSpec(
+            name="fastapi_utils",
+            source=None,
+            contract_name="test_fastapi_utils_contract.py",
+            package="fastapi_utils",
+            scope_include=("fastapi_utils/api_model.py", "fastapi_utils/api_settings.py"),
+            scope_exclude=(),
+            core_files=("fastapi_utils/api_model.py", "fastapi_utils/api_settings.py"),
+            budget_profile="small",
+            origin=repository_origin(
+                "fastapiutils/fastapi-utils",
+                FASTAPI_UTILS_COMMIT,
+                FASTAPI_UTILS_ARCHIVE_SHA256,
+                "APIModel and APISettings; SQLAlchemy and other integrations excluded",
+            ),
+            source_commit=FASTAPI_UTILS_COMMIT,
+            reference_patch=BENCHMARK / "patches/fastapi-utils.patch",
         ),
     }
 
@@ -296,23 +327,29 @@ def _require_success(result: dict[str, Any], message: str) -> None:
         raise RuntimeError(f"{message}; see {result['log']}")
 
 
-def obtain_pagination(destination: Path) -> dict[str, str]:
-    url = f"https://codeload.github.com/uriyyo/fastapi-pagination/zip/{PAGINATION_COMMIT}"
-    archive = BACKEND / ".cache/sources" / f"fastapi-pagination-{PAGINATION_COMMIT[:7]}.zip"
-    if not archive.exists():
-        archive.parent.mkdir(parents=True, exist_ok=True)
+def obtain_repository(origin: dict[str, Any], destination: Path) -> dict[str, str]:
+    url = origin["archive_url"]
+    repo = origin["url"].removesuffix(".git").rsplit("/", 1)[1]
+    commit = origin["commit"]
+    archive = BACKEND / ".cache/sources" / f"{repo}-{commit[:7]}.zip"
+    cached = archive.is_file()
+    if cached:
+        payload = archive.read_bytes()
+    else:
         with urlopen(url, timeout=60) as response:
-            payload = response.read(10_000_001)
-        if len(payload) > 10_000_000:
-            raise RuntimeError("Source archive exceeds registered download limit")
-        archive.write_bytes(payload)
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    if digest != PAGINATION_ARCHIVE_SHA256:
+            payload = response.read(MAX_SOURCE_ARCHIVE_DOWNLOAD_BYTES + 1)
+    if len(payload) > MAX_SOURCE_ARCHIVE_DOWNLOAD_BYTES:
+        raise RuntimeError("Source archive exceeds registered download limit")
+    digest = hashlib.sha256(payload).hexdigest()
+    if digest != origin["archive_sha256"]:
         raise RuntimeError("Source archive hash differs from the registered baseline")
-    prefix = f"fastapi-pagination-{PAGINATION_COMMIT}/"
+    if not cached:
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        archive.write_bytes(payload)
+    prefix = f"{repo}-{commit}/"
     destination.mkdir()
     extracted_bytes = 0
-    with zipfile.ZipFile(archive) as bundle:
+    with zipfile.ZipFile(BytesIO(payload)) as bundle:
         for member in bundle.infolist():
             if not member.filename.startswith(prefix):
                 raise RuntimeError("Unexpected archive member prefix")
@@ -363,8 +400,7 @@ def materialize_task(task: TaskSpec, destination: Path) -> dict[str, Any]:
     if task.source is not None:
         shutil.copytree(task.source, destination, ignore=SENSITIVE_EXCLUDES)
         return {}
-    archive_info = obtain_pagination(destination)
-    return archive_info
+    return obtain_repository(task.origin, destination)
 
 
 def run_contract(
@@ -639,7 +675,7 @@ def _record_diff(candidate: Path, attempt: Path, original: Path, changed: list[s
         (attempt / "candidate.diff").write_text("".join(chunks), encoding="utf-8")
 
 
-def run_direct_or_codemod(
+def run_deterministic(
     task: TaskSpec,
     method: str,
     candidate: Path,
@@ -650,11 +686,17 @@ def run_direct_or_codemod(
 ) -> dict[str, Any]:
     started = time.monotonic()
     record = _base_record(task, method, None)
+    scope = TaskScope(task.scope_include, task.scope_exclude)
     if method == "codemod":
         init = execute(["git", "init"], candidate, attempt / "git-init.log", env, timeout=60)
         _require_success(init, "git init failed")
+        command = [str(environment_python("codemod")), "-m", "bump_pydantic"]
+        for path in sorted((candidate / task.package).rglob("*.py")):
+            relative = path.relative_to(candidate).as_posix()
+            if not scope.allows(relative):
+                command.extend(("--ignore", relative))
         conversion = execute(
-            [str(environment_python("codemod")), "-m", "bump_pydantic", task.package],
+            [*command, task.package],
             candidate,
             attempt / "conversion.log",
             env,
@@ -672,7 +714,28 @@ def run_direct_or_codemod(
                 }
             )
             return record
-    result = run_contract(environment_python("target"), candidate, contract, attempt, timeout, env)
+    elif method == "reference_patch":
+        if task.reference_patch is None:
+            raise ValueError(f"Task {task.name} has no reference patch")
+        patch = task.reference_patch.read_text(encoding="utf-8")
+        workspace = create_task_workspace(
+            candidate, attempt, scope=scope, source_commit=task.source_commit
+        )
+        if not workspace.ok or workspace.data is None:
+            message = workspace.error.message if workspace.error else "No task workspace"
+            raise RuntimeError(f"Could not create reference workspace: {message}")
+        candidate = Path(workspace.data["repository"])
+        applied = apply_patch(candidate, patch)
+        if not applied.ok or applied.data is None:
+            message = applied.error.message if applied.error else "No patch result"
+            raise RuntimeError(f"Could not apply reference patch: {message}")
+        record["changed_files"] = applied.data["changed_files"]
+        (attempt / "candidate.diff").write_text(patch, encoding="utf-8")
+        record["artifacts"]["diff"] = "candidate.diff"
+    environment = "source" if method == "source_baseline" else "target"
+    result = run_contract(
+        environment_python(environment), candidate, contract, attempt, timeout, env
+    )
     record["contract"] = {
         key: result.get(key)
         for key in (
@@ -1042,8 +1105,8 @@ def run_experiment(args: argparse.Namespace) -> dict[str, Any]:
         "run_id": run_id,
         "generated_at": datetime.now(UTC).isoformat(),
         "methodology": {
-            "task_sources": "constructed fixtures and one registered historical repository",
-            "acceptance": "external pytest contract in fixed target env (pydantic 2.10.6)",
+            "task_sources": "constructed fixtures and pinned historical repositories",
+            "acceptance": "external pytest contract in fixed source or target env",
             "model": args.model or os.environ.get("DEEPSEEK_MODEL") or "deepseek-flash",
             "temperature": 0.0,
             "repeats_model_methods": args.repeats,
@@ -1112,19 +1175,22 @@ def run_experiment(args: argparse.Namespace) -> dict[str, Any]:
             source_dir = materialized[name]
             contract = BENCHMARK / "acceptance" / task.contract_name
             for method in methods:
-                repeats = 1 if method in {"direct_upgrade", "codemod"} else args.repeats
+                deterministic = method in DETERMINISTIC_METHODS
+                repeats = 1 if deterministic else args.repeats
                 for index in range(1, repeats + 1):
                     attempt = run_dir / "runs" / name / method / f"run-{index:02d}"
                     attempt.mkdir(parents=True)
                     record = _base_record(task, method, None)
                     started = time.monotonic()
                     try:
-                        candidate = attempt / "candidate"
-                        shutil.copytree(source_dir, candidate, ignore=SENSITIVE_EXCLUDES)
+                        candidate = source_dir
+                        if method != "reference_patch":
+                            candidate = attempt / "candidate"
+                            shutil.copytree(source_dir, candidate, ignore=SENSITIVE_EXCLUDES)
                         if method == "one_shot":
                             shutil.copytree(source_dir, attempt / "original")
-                        if method in {"direct_upgrade", "codemod"}:
-                            record = run_direct_or_codemod(
+                        if deterministic:
+                            record = run_deterministic(
                                 task,
                                 method,
                                 candidate,
@@ -1164,16 +1230,7 @@ def run_experiment(args: argparse.Namespace) -> dict[str, Any]:
                                 "errors": [f"{type(error).__name__}: {error}"],
                             }
                         )
-                    record["repetition"] = (
-                        None
-                        if repeats == 1
-                        and method
-                        in {
-                            "direct_upgrade",
-                            "codemod",
-                        }
-                        else index
-                    )
+                    record["repetition"] = None if deterministic else index
                     record["attempt_dir"] = attempt.relative_to(run_dir).as_posix()
                     report["runs"].append(record)
                     print(
@@ -1260,10 +1317,14 @@ def main(argv: list[str] | None = None) -> int:
     if unknown_tasks:
         parser.error(f"unknown tasks: {sorted(unknown_tasks)}")
     model_methods = {"one_shot", *AGENT_METHODS}
-    allowed_methods = {"direct_upgrade", "codemod", *model_methods}
+    allowed_methods = DETERMINISTIC_METHODS | model_methods
     unknown_methods = set(args.methods) - allowed_methods
     if unknown_methods:
         parser.error(f"unknown methods: {sorted(unknown_methods)}")
+    if "reference_patch" in args.methods:
+        missing_references = [name for name in args.tasks if TASKS[name].reference_patch is None]
+        if missing_references:
+            parser.error(f"no reference patch registered for: {', '.join(missing_references)}")
     if args.repeats < 1:
         parser.error("--repeats must be >= 1")
     if (
@@ -1272,7 +1333,12 @@ def main(argv: list[str] | None = None) -> int:
     ):
         parser.error("DEEPSEEK_API_KEY is required for model-based methods")
     report = run_experiment(args)
-    return 0 if report["status"] == "completed" else 1
+    verified = report["status"] == "completed" and all(
+        run["passed"]
+        for run in report["runs"]
+        if run["method"] in {"source_baseline", "reference_patch"}
+    )
+    return 0 if verified else 1
 
 
 if __name__ == "__main__":

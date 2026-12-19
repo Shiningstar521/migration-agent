@@ -34,6 +34,8 @@ uv run --locked --default-index https://pypi.org/simple python scripts/run_agent
 
 另做了一轮真实对照。关闭验收后修复轮的方案通过全部 8 项契约，完整组遇到模型 API 连接错误。 [单轮结果](docs/阶段8/系统评测报告.md#单轮真实结果)
 
+第二个真实仓库案例是 **fastapi-utils 0.2.1** 的 `APIModel` 与 `APISettings`。同一份 9 项契约在直接升级时通过 3 项，`bump-pydantic` 后通过 7 项。真实 Agent 生成的补丁重新应用后 **9 项全部通过**。案例提供固定提交、实际补丁、原始运行的验收路径故障和无密钥复现命令。 [fastapi-utils 案例](docs/阶段8/fastapi-utils迁移案例.md)
+
 ## 架构概览
 
 ```mermaid
@@ -70,7 +72,7 @@ flowchart LR
 - **Celery/Redis 与 SSE**：Celery 消息只传 `run_id`，不配置 result backend；FastAPI 提供 REST、SSE 事件流（`Last-Event-ID`/`after_id`、heartbeat、终态关闭）与 pause/resume/cancel/budget-topup 端点；前端使用 `fetch` 流式携带 Bearer 与游标。
 - **前端工作台**。React 19 + Vite 8 + TypeScript + Tailwind CSS v4 + Radix。工作台支持草稿、模型设置、任务对话与实时事件，打开代码差异时才加载本地 Monaco。
 - **对话 Agent**：任务对话 SSE 流（`user_message`/`delta`/`done`/`error`）、最近事件与指导上下文、停止生成/中止标记、模型徽标快捷切换与预算追加卡片。
-- **系统评测**：固定任务集 `sample`/`ledger`/`catalog`/`pagination`，对比直接升级、`bump-pydantic`、一次性模型与完整 Agent，独立验收与费用口径见 [系统评测报告](docs/阶段8/系统评测报告.md)。
+- **系统评测**。历史固定任务集为 `sample`、`ledger`、`catalog` 和 `pagination`。新增的 `fastapi_utils` 可单独运行源环境、直接升级、规则转换和补丁复验。 [系统评测报告](docs/阶段8/系统评测报告.md) · [fastapi-utils 案例](docs/阶段8/fastapi-utils迁移案例.md)
 
 ## 技术栈
 

@@ -244,7 +244,7 @@ def run_acceptance(
     outcome = _failure("Acceptance did not run.", config.mode)
     try:
         acceptance_dir.mkdir(parents=False, exist_ok=False)
-        contract_name = f"test_agent_acceptance_{uuid.uuid4().hex[:8]}.py"
+        contract_name = f"test_{uuid.uuid4().hex[:8]}.py"
         contract_path = acceptance_dir / contract_name
         shutil.copyfile(config.contract, contract_path)
         (acceptance_dir / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")

@@ -1,0 +1,62 @@
+--- a/fastapi_utils/api_model.py
++++ b/fastapi_utils/api_model.py
+@@ -1,6 +1,6 @@
+ from functools import partial
+ 
+-from pydantic import BaseConfig, BaseModel
++from pydantic import BaseModel, ConfigDict
+ 
+ from fastapi_utils.camelcase import snake2camel
+ 
+@@ -12,14 +12,15 @@
+     Any models that inherit from this class will:
+     * accept fields using snake_case or camelCase keys
+     * use camelCase keys in the generated OpenAPI spec
+-    * have orm_mode on by default
++    * have from_attributes (formerly orm_mode) on by default
+         * Because of this, FastAPI will automatically attempt to parse returned orm instances into the model
+     """
+ 
+-    class Config(BaseConfig):
+-        orm_mode = True
+-        allow_population_by_field_name = True
+-        alias_generator = partial(snake2camel, start_lower=True)
++    model_config = ConfigDict(
++        from_attributes=True,
++        populate_by_name=True,
++        alias_generator=partial(snake2camel, start_lower=True),
++    )
+ 
+ 
+ class APIMessage(APIModel):
+--- a/fastapi_utils/api_settings.py
++++ b/fastapi_utils/api_settings.py
+@@ -1,7 +1,7 @@
+ from functools import lru_cache
+ from typing import Any, Dict
+ 
+-from pydantic import BaseSettings
++from pydantic_settings import BaseSettings, SettingsConfigDict
+ 
+ 
+ class APISettings(BaseSettings):
+@@ -17,6 +17,8 @@
+     Note that assignments to variables are also validated, ensuring that even if you make runtime-modifications
+     to the config, they should have the correct types.
+     """
++
++    model_config = SettingsConfigDict(env_prefix="api_", validate_assignment=True)
+ 
+     # fastapi.applications.FastAPI initializer kwargs
+     debug: bool = False
+@@ -51,10 +53,6 @@
+             fastapi_kwargs.update({"docs_url": None, "openapi_url": None, "redoc_url": None})
+         return fastapi_kwargs
+ 
+-    class Config:
+-        env_prefix = "api_"
+-        validate_assignment = True
+-
+ 
+ @lru_cache()
+ def get_api_settings() -> APISettings:

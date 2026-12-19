@@ -17,14 +17,16 @@ def load_evaluator():
     return module
 
 
-def test_task_registry_has_four_tasks_with_existing_contracts():
+def test_task_registry_has_contracts_for_every_task():
     evaluator = load_evaluator()
-    assert set(evaluator.TASKS) == {"sample", "ledger", "catalog", "pagination"}
+    assert set(evaluator.TASKS) == {"sample", "ledger", "catalog", "pagination", "fastapi_utils"}
     for name, task in evaluator.TASKS.items():
         contract = evaluator.BENCHMARK / "acceptance" / task.contract_name
         assert contract.is_file(), name
         if task.source is not None:
             assert task.source.is_dir(), name
+        if task.reference_patch is not None:
+            assert task.reference_patch.is_file(), name
 
 
 def test_agent_no_repair_changes_only_the_post_acceptance_repair_limit(tmp_path, monkeypatch):
