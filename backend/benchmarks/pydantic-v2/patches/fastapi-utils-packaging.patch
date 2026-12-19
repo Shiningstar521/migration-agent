@@ -1,0 +1,31 @@
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -27,17 +27,16 @@
+     "License :: OSI Approved :: MIT License",
+     "Programming Language :: Python :: 3 :: Only",
+-    "Programming Language :: Python :: 3.6",
+-    "Programming Language :: Python :: 3.7",
+-    "Programming Language :: Python :: 3.8",
++    "Programming Language :: Python :: 3.12",
+     "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+     "Topic :: Internet :: WWW/HTTP",
+     "Topic :: Utilities"
+ ]
+ 
+ [tool.poetry.dependencies]
+-python = "^3.6"
++python = ">=3.12,<3.13"
+ 
+-fastapi = "*"
+-pydantic = "^1.0"
++fastapi = ">=0.103.2"
++pydantic = ">=2.10.6,<2.11"
++pydantic-settings = ">=2.16.4,<2.17"
+ sqlalchemy = "^1.3.12"
+ 
+@@ -99,3 +98,3 @@
+ [build-system]
+-requires = ["poetry>=0.12"]
+-build-backend = "poetry.masonry.api"
++requires = ["poetry-core==2.5.0"]
++build-backend = "poetry.core.masonry.api"
